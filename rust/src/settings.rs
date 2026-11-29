@@ -116,7 +116,7 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
     let up = norm(cross(right, forward));
     let ortho = s.string("cam.projection", "pers") == "orth";
     let focus = s.num("cam.focus", 0.0);
-    let bg = s.string("bg.mode", "color");
+    let bg = s.string("bg.mode", "sky");
     let sky = match s.string("sky.mode", "uniform").as_str() {
         "uniform" => 0,
         "hdr" => 2,
@@ -137,23 +137,24 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             // Sun yaw is in MagicaVoxel units; its 0 is our -90° (src/render/params.ts SUN_YAW_OFFSET).
             sun_direction: orbit_direction(s.num("sun.yaw", 50.0) - 90.0, s.num("sun.pitch", 50.0)),
             sun_cos_radius: (rad(s.num("sun.size", 3.0).max(0.01)) / 2.0).cos(),
-            sun_color: scale(s.vec("sun.color", [1.0; 3]), s.num("sun.intensity", 0.7) * std::f64::consts::PI),
+            sun_color: mul(scale(s.vec("sun.color", [1.0; 3]), s.num("sun.intensity", 0.7) * std::f64::consts::PI), sun_through_air(s)),
             sun_enabled: s.boolean("sun.enabled", true),
             sun_disk: s.boolean("sun.disk", false),
             sky_mode: sky,
             sky_color: scale(s.vec("sky.color", [1.0; 3]), s.num("sky.intensity", 0.6)),
-            rayleigh: scale(s.vec("atm.rayleighColor", [0.24, 0.45, 1.0]), s.num("atm.rayleighDensity", 0.2)),
+            rayleigh: scale(s.vec("atm.rayleighColor", [0.24, 0.45, 1.0]), s.num("atm.rayleighDensity", 0.4)),
             mie_color: s.vec("atm.mieColor", [1.0; 3]),
-            mie_density: s.num("atm.mieDensity", 0.3),
-            mie_g: s.num("atm.mieG", 0.8),
-            atmosphere_intensity: s.num("atm.intensity", 1.0),
+            mie_density: s.num("atm.mieDensity", 0.4),
+            mie_g: s.num("atm.mieG", 0.85),
+            atmosphere_intensity: s.num("atm.intensity", 0.8),
             hdr_intensity: s.num("hdr.intensity", 1.0),
             hdr_rotation: rad(s.num("hdr.rotation", 0.0)),
             background: if bg == "color" { Some(s.vec("bg.color", [0.5; 3])) } else { None },
             ground: if s.boolean("ground.enabled", true) { Some(s.vec("ground.color", [0.078; 3])) } else { None },
             horizon_fade: s.num("ground.horizon", 1.0),
             fog_color: s.vec("fog.color", [1.0; 3]),
-            fog_density: s.num("fog.density", 0.0) * 0.05,
+            // 0.005: src/render/params.ts FOG_SCALE.
+            fog_density: s.num("fog.density", 0.0) * 0.005,
             fog_g: s.num("fog.g", 0.0),
             ground_height,
         },
@@ -238,4 +239,23 @@ pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
     s.set("cam.distance", serde_json::json!(glerp(n(a, "distance"), n(b, "distance"))));
     s.set("cam.fov", serde_json::json!(lerp(n(a, "fov"), n(b, "fov"))));
     s.set("cam.orthoSize", serde_json::json!(glerp(n(a, "orthoSize"), n(b, "orthoSize"))));
+}
+
+/// With the atmosphere sky, a low sun shines through more air and turns warm (mirrors
+/// sunThroughAir in src/render/params.ts).
+fn sun_through_air(s: &Snapshot) -> Vec3 {
+    if s.string("sky.mode", "uniform") != "atmosphere" {
+        return [1.0; 3];
+    }
+    let el = s.num("sun.pitch", 50.0).max(0.5);
+    let air = 1.0 / (rad(el).sin() + 0.50572 * (el + 6.07995).powf(-1.6364));
+    let ray = s.vec("atm.rayleighColor", [0.24, 0.45, 1.0]);
+    let rd = s.num("atm.rayleighDensity", 0.4);
+    let md = s.num("atm.mieDensity", 0.4);
+    let f = |i: usize| (-(ray[i] * rd + md * 0.2) * air * 0.1 * 3.0).exp();
+    [f(0), f(1), f(2)]
+}
+
+fn mul(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
 }

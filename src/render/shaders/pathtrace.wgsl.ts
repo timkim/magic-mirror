@@ -55,6 +55,7 @@ const GROUND_ID = 256u;
 const BIG = 1e30;
 const EPS = 1e-3;
 // Density scale for media inside voxels. TODO(match): calibrate against MagicaVoxel's _d.
+const ABSORB_SCALE = 4.0;
 const MEDIA_SCALE = 40.0;
 
 // ---------- random numbers ----------
@@ -201,7 +202,7 @@ fn isClear(m: Material) -> bool {
 // TODO(match): calibrate against MagicaVoxel's _d density.
 fn absorption(m: Material) -> vec3f {
   if (m.c.y > 0.5) { return vec3f(0.0); } // media scatter instead (see the main loop)
-  return (vec3f(1.0) - m.color.rgb) * m.c.x * 40.0;
+  return (vec3f(1.0) - m.color.rgb) * m.c.x * ABSORB_SCALE;
 }
 
 fn isMedium(m: Material) -> bool { return m.c.y > 0.5; }
@@ -353,6 +354,8 @@ fn skyRadiance(rd: vec3f) -> vec3f {
 fn backgroundRadiance(rd: vec3f) -> vec3f {
   if (P.bgColor.w > 0.5) { return P.bgColor.rgb; }
   var c = skyRadiance(rd);
+  // MagicaVoxel shows a uniform sky a little darker than the light it gives (fitted).
+  if (P.env.x < 0.5) { c *= 0.83; }
   if (P.extra.z > 0.5 && dot(rd, P.sunDir.xyz) > P.sunDir.w) {
     c += P.sunColor.rgb / max(2.0 * PI * (1.0 - P.sunDir.w), 1e-4) * 0.05;
   }
@@ -375,6 +378,9 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32) -> vec3f {
     } else {
       let m = mats[h.id];
       if (!isClear(m)) { return vec3f(0.0); }
+      // MagicaVoxel's glass casts a full shadow from the sun (fitted against its renders):
+      // no light focused through it, and no fireflies from it.
+      if (!isMedium(m)) { return vec3f(0.0); }
       T *= m.b.w;
       inside = h.id;
     }
