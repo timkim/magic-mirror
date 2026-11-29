@@ -12,7 +12,8 @@ import { applyCameraKeys, keysFromVox } from '../anim/camera';
 const scenes = new WeakMap<Settings, { file: VoxFile; grid: VoxelGrid }>();
 const watched = new WeakSet<Settings>();
 
-function applySlot(settings: Settings, slot: string) {
+/** Point the camera at a stored file camera slot ('0'-'9'), or frame the whole scene ('auto'). */
+export function applySlot(settings: Settings, slot: string) {
   const sc = scenes.get(settings);
   if (!sc) return;
   if (slot === 'auto') {
@@ -28,6 +29,7 @@ export const cameraFeature: Feature = {
       id: 'camera',
       slot: 'rail',
       label: 'Camera',
+      hidden: true, // drawn by the camera bar (src/features/ui/CameraBar.svelte, added by viewport.ts)
       defs: [
         { key: 'cam.slot', label: 'File camera', type: 'select', default: 'auto', options: [{ value: 'auto', label: 'Auto frame' }], help: "MagicaVoxel's stored camera slots (0-9)" },
         { key: 'cam.projection', label: 'Projection', type: 'select', default: 'pers', options: [{ value: 'pers', label: 'Perspective' }, { value: 'orth', label: 'Orthographic' }] },
