@@ -11,17 +11,15 @@ import { IDENTITY_ROT } from '../vox/parser';
 import { placementBounds, worldToModel, type PlacedModel } from '../vox/scene';
 import type { GroupNode, Rot3, SceneNode, TransformFrame, TransformNode, VoxDict, VoxFile, VoxModel } from '../vox/types';
 import { Clipboard, type Clip } from './clipboard';
-import { shapeCells } from './shapes';
+import * as B from './brush';
+import type { BrushOptions, Brush, EditMode } from './brush';
 import type { Command, History } from './history';
-import { cameraRay, castRay, planeCell, type GridHit } from './pick';
+import { cameraRay, castRay, planeCell, project, type GridHit } from './pick';
 import { ModelVolume } from './volume';
 import type { FrameParams } from '../render/renderer';
 import type { VoxelGrid } from '../vox/scene';
 
-export type EditMode = 'attach' | 'erase' | 'paint' | 'move';
-export type Brush = 'voxel' | 'box' | 'face' | 'line' | 'sphere';
-/** Brushes that drag from a start cell to an end cell on the plane where the drag began. */
-const DRAG_BRUSHES: Brush[] = ['box', 'line', 'sphere'];
+export type { EditMode, Brush, BrushOptions } from './brush';
 
 function mulRot(a: Rot3, b: Rot3): Rot3 {
   const o = [0, 0, 0, 0, 0, 0, 0, 0, 0] as Rot3;
@@ -60,7 +58,9 @@ type Diff = Map<number, [number, number]>;
 export interface Preview {
   /** World-space inclusive voxel boxes to outline. */
   /** model = the selection, focus = the open group, hover = what a click would select, target = what a brush would change. */
-  boxes: { min: V3; max: V3; kind: 'target' | 'model' | 'focus' | 'hover' }[];
+  boxes: { min: V3; max: V3; kind: 'target' | 'model' | 'focus' | 'hover' | 'select' }[];
+  /** A screen rectangle being dragged out (Rect select), u/v in 0..1. */
+  rect?: [number, number, number, number];
 }
 
 export class VoxelEditor {
@@ -73,12 +73,25 @@ export class VoxelEditor {
   /** Palette index used to attach and paint. */
   readonly color = writable(1);
   readonly mirror = writable({ x: false, y: false, z: false });
+  /** Axis mode: brushes repeat along the whole model on these axes. */
+  readonly axis = writable({ x: false, y: false, z: false });
+  readonly options = writable<BrushOptions>({ ...B.DEFAULT_OPTIONS });
+  /** Selected voxels in the model being edited (cell indices). */
+  readonly voxelSelection = writable<{ modelId: number; cells: Set<number> } | null>(null);
+  /** The Pattern brush's stamp (voxels with palette indices, from a corner at 0). */
+  readonly pattern = writable<{ p: V3; c: number }[] | null>(null);
   /** The selected object or group at the current level: the id of its transform node. */
   readonly selected = writable<number | null>(null);
   readonly preview = writable<Preview>({ boxes: [] });
 
   private volumes = new Map<number, ModelVolume>();
-  private stroke: { modelId: number; diff: Diff; label: string; start?: { cell: V3; axis: number; plane: number; hit: GridHit }; end?: V3 } | null = null;
+  private stroke: {
+    modelId: number; diff: Diff; label: string; mode: EditMode;
+    start: { base: V3; axis: number; plane: number; hit: GridHit; normal: V3 };
+    end?: V3; last?: V3; layers?: number; layerPlane?: { axis: number; plane: number; from: V3 };
+  } | null = null;
+  private voxMove: { modelId: number; orig: Uint8Array; axis: number; plane: number; from: V3; along: number | null; sel: Set<number> | null; delta: V3 } | null = null;
+  private selDrag: { modelId: number; kind: 'box' | 'rect'; base: V3; axis: number; plane: number; uv: [number, number]; end?: V3; endUv?: [number, number]; op: 'set' | 'add' | 'remove' } | null = null;
   private moving: { nodeId: number; axis: number; plane: number; from: V3; delta: V3 } | null = null;
 
   constructor(readonly host: EditorHost, readonly history: History) {}
@@ -87,6 +100,7 @@ export class VoxelEditor {
   reset() {
     this.volumes.clear();
     this.stroke = null;
+    this.voxelSelection.set(null);
     this.selected.set(null);
     this.focus.set([]);
     this.enabled.set(false);
@@ -120,7 +134,10 @@ export class VoxelEditor {
    * something from the outliner opens the groups it's in. Selecting something else stops editing.
    */
   select(nodeId: number | null, opts: { edit?: boolean } = {}) {
-    if (nodeId !== get(this.selected)) this.enabled.set(false);
+    if (nodeId !== get(this.selected)) {
+      this.enabled.set(false);
+      this.voxelSelection.set(null);
+    }
     this.selected.set(nodeId);
     if (nodeId !== null && this.host.file) this.focus.set(this.ancestors(nodeId));
     if (opts.edit && nodeId !== null && !this.isGroup(nodeId)) this.enabled.set(true);
@@ -700,85 +717,243 @@ export class VoxelEditor {
     return [0, 1, 2].map((i) => r[i * 3] * d[0] + r[i * 3 + 1] * d[1] + r[i * 3 + 2] * d[2] + p.translation[i]) as V3;
   }
 
-  /** Model-space cells a brush would change, given a hit (before mirroring). */
-  private targets(p: PlacedModel, hit: GridHit, mode: EditMode, brush: Brush, boxEnd?: V3): V3[] {
+  // ---- Brushes (model edit) ---------------------------------------------------------------
+
+  /** A world direction in the model's own axes. */
+  private toModelDir(p: PlacedModel, n: V3): V3 {
+    const r = p.rotation;
+    return [0, 1, 2].map((j) => r[j] * n[0] + r[3 + j] * n[1] + r[6 + j] * n[2]) as V3;
+  }
+
+  /** The mode in effect: Shift swaps Attach and Erase for as long as it's held, like MagicaVoxel. */
+  private effectiveMode(shift: boolean): EditMode {
+    const m = get(this.mode);
+    if (shift && m === 'attach') return 'erase';
+    if (shift && m === 'erase') return 'attach';
+    return m;
+  }
+
+  /** The Pattern brush's stamp, rotated, with the colour rule applied. */
+  private patternStamp(): { p: V3; c: number }[] {
+    const pat = get(this.pattern);
+    if (!pat?.length) return [];
+    const o = get(this.options);
+    const rot = B.rotatePattern(pat, o.patternRot);
+    return o.patternColors === 'palette' ? rot.map((x) => ({ p: x.p, c: get(this.color) })) : rot;
+  }
+
+  /**
+   * The cells (and colours) a brush stroke changes, in model space, before Mirror and Axis.
+   * `base` is the cell clicked (or, when attaching, the empty cell in front of it).
+   */
+  private brushCells(p: PlacedModel, st: NonNullable<VoxelEditor['stroke']>, end?: V3): { cells: V3[]; colors?: number[] } {
     const file = this.host.file!;
     const vol = this.volume(p.modelId);
-    const base: V3 = mode === 'attach' ? [hit.cell[0] + hit.normal[0], hit.cell[1] + hit.normal[1], hit.cell[2] + hit.normal[2]] : hit.cell;
-    if (mode !== 'attach' && (hit.ground || this.ownerOf(hit.cell)?.nodeId !== p.nodeId)) return [];
-    const start = worldToModel(file, p, base);
-    if (brush === 'box' && boxEnd) {
-      const end = worldToModel(file, p, boxEnd);
-      const lo = start.map((v, i) => Math.max(0, Math.min(v, end[i]))), hi = start.map((v, i) => Math.min(vol.size[i] - 1, Math.max(v, end[i])));
-      const out: V3[] = [];
-      for (let z = lo[2]; z <= hi[2]; z++) for (let y = lo[1]; y <= hi[1]; y++) for (let x = lo[0]; x <= hi[0]; x++) out.push([x, y, z]);
-      return out;
+    const o = get(this.options);
+    const brush = get(this.brush);
+    const mode = st.mode;
+    const start = worldToModel(file, p, st.start.base);
+    const nl = this.toModelDir(p, st.start.normal);
+    const ax = nl.findIndex((v) => v !== 0);
+    if (brush === 'voxel') return { cells: B.voxelCells(vol, start, nl, mode, o) };
+    if (brush === 'face') {
+      if (st.start.hit.ground) return { cells: [] };
+      return { cells: B.faceCells(vol, worldToModel(file, p, st.start.hit.cell), nl, mode, o, st.layers ?? 1) };
     }
-    if ((brush === 'line' || brush === 'sphere') && boxEnd) {
-      const end = worldToModel(file, p, boxEnd);
-      const cells = brush === 'line'
-        ? shapeCells({ shape: 'line', from: start, to: end })
-        : shapeCells({ shape: 'sphere', center: start, radius: Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2]) });
-      return cells.filter((c) => vol.inside(...c));
+    if (brush === 'pattern') {
+      const placed = B.placePattern(this.patternStamp(), start, nl);
+      return { cells: placed.map((x) => x.p), colors: placed.map((x) => x.c) };
     }
-    if (brush === 'face' && !hit.ground) {
-      // Flood the visible, same-coloured face around the hit voxel, within its plane.
-      const r = p.rotation, n = hit.normal;
-      const nl = [0, 1, 2].map((j) => r[j] * n[0] + r[3 + j] * n[1] + r[6 + j] * n[2]) as V3;
-      const seed = worldToModel(file, p, hit.cell);
-      const colour = vol.get(...seed);
-      const axis = nl.findIndex((v) => v !== 0);
-      const dirs = [0, 1, 2].filter((a) => a !== axis).flatMap((a) => [1, -1].map((s) => { const d: V3 = [0, 0, 0]; d[a] = s; return d; }));
-      const seen = new Set([vol.index(...seed)]);
-      const queue: V3[] = [seed];
-      const out: V3[] = [];
-      while (queue.length && out.length < 65536) {
-        const c = queue.pop()!;
-        out.push(mode === 'attach' ? [c[0] + nl[0], c[1] + nl[1], c[2] + nl[2]] : c);
-        for (const d of dirs) {
-          const q: V3 = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
-          if (!vol.inside(...q) || seen.has(vol.index(...q))) continue;
-          if (vol.get(...q) !== colour || vol.get(q[0] + nl[0], q[1] + nl[1], q[2] + nl[2])) continue;
-          seen.add(vol.index(...q));
-          queue.push(q);
-        }
-      }
-      return out.filter((c) => vol.inside(...c));
-    }
-    return vol.inside(...start) ? [start] : [];
+    const e = end ? worldToModel(file, p, end) : start;
+    if (brush === 'box') return { cells: B.boxCells(start, e, ax) };
+    // Line: a line, or a square or circle from its centre.
+    if (o.lineShape !== 'line') return { cells: B.centreCells(start, e, ax, o.lineShape) };
+    return { cells: B.lineCells(start, e) };
   }
 
-  private mirrored(modelId: number, cells: V3[]): V3[] {
-    const m = get(this.mirror), s = this.volume(modelId).size;
-    let out = cells;
-    (['x', 'y', 'z'] as const).forEach((k, a) => {
-      if (m[k]) out = out.flatMap((c) => { const d: V3 = [...c]; d[a] = s[a] - 1 - c[a]; return [c, d]; });
-    });
-    return out;
+  /** Apply Mirror and Axis modes, and keep what's inside the model. */
+  private expand(modelId: number, cells: V3[], colors?: number[]): { cells: V3[]; colors?: number[] } {
+    const vol = this.volume(modelId);
+    const m = get(this.mirror), a = get(this.axis);
+    if (colors && (m.x || m.y || m.z || a.x || a.y || a.z)) {
+      // Patterns keep their colours: mirror each stamped cell with its colour.
+      const out: V3[] = [], cols: number[] = [];
+      cells.forEach((c, i) => {
+        for (const q of B.axisCells(vol.size, B.mirrorCells(vol.size, [c], m), a)) if (vol.inside(...q)) { out.push(q); cols.push(colors[i]); }
+      });
+      return { cells: out, colors: cols };
+    }
+    const all = B.axisCells(vol.size, B.mirrorCells(vol.size, cells, m), a);
+    if (!colors) return { cells: all.filter((c) => vol.inside(...c)) };
+    const keep = all.map((c, i) => [c, colors[i]] as const).filter(([c]) => vol.inside(...c));
+    return { cells: keep.map((k) => k[0]), colors: keep.map((k) => k[1]) };
   }
 
-  private addToStroke(cells: V3[]) {
+  /** Write cells into the stroke (Attach fills empty cells, Paint recolours solid ones, Erase clears). */
+  private addToStroke(cells: V3[], colors?: number[]) {
     const st = this.stroke!;
     const vol = this.volume(st.modelId);
-    const mode = get(this.mode);
-    const c = mode === 'erase' ? 0 : get(this.color);
+    const ex = this.expand(st.modelId, cells, colors);
+    const mode = st.mode;
     let changed = false;
-    for (const cell of this.mirrored(st.modelId, cells)) {
-      if (!vol.inside(...cell)) continue;
+    ex.cells.forEach((cell, k) => {
       const i = vol.index(...cell);
       const now = vol.cells[i];
-      if (mode === 'paint' && now === 0) continue;
-      if (mode === 'attach' && now !== 0) continue;
-      if (now === c) continue;
+      const c = mode === 'erase' ? 0 : (ex.colors?.[k] ?? get(this.color));
+      if (mode === 'paint' && now === 0) return;
+      if (mode === 'attach' && now !== 0) return;
+      if (now === c) return;
       if (!st.diff.has(i)) st.diff.set(i, [now, c]);
       else st.diff.get(i)![1] = c;
       vol.cells[i] = c;
       changed = true;
-    }
+    });
     if (changed) {
       vol.pack();
       this.host.modelsChanged([st.modelId]);
     }
+  }
+
+  /** Undo the stroke so far (to redraw it, e.g. when a face extrusion gets deeper). */
+  private rewindStroke() {
+    const st = this.stroke!;
+    const vol = this.volume(st.modelId);
+    for (const [i, [a]] of st.diff) vol.cells[i] = a;
+    st.diff.clear();
+    vol.pack();
+    this.host.modelsChanged([st.modelId]);
+  }
+
+  /** Replace a model's cells (same size) with an undoable diff. */
+  private commitCells(modelId: number, next: Uint8Array, label: string) {
+    const vol = this.volume(modelId);
+    const diff: Diff = new Map();
+    for (let i = 0; i < next.length; i++) if (next[i] !== vol.cells[i]) diff.set(i, [vol.cells[i], next[i]]);
+    if (!diff.size) return 0;
+    this.history.run(this.diffCommand(modelId, diff, `${label}: ${diff.size} voxels`));
+    return diff.size;
+  }
+
+  // ---- Edit commands on the model being edited (the selection, or the whole model) ----------
+
+  private editing(): { p: PlacedModel; vol: ModelVolume; sel: Set<number> | null } | null {
+    const p = this.selectedPlacement();
+    if (!get(this.enabled) || !p) {
+      this.host.setStatus('msg', 'Double-click a model to edit it first');
+      return null;
+    }
+    const s = get(this.voxelSelection);
+    return { p, vol: this.volume(p.modelId), sel: s && s.modelId === p.modelId && s.cells.size ? s.cells : null };
+  }
+
+  /** Full: fill the model (or the selection's box) with the current colour. */
+  full() {
+    const e = this.editing();
+    if (e) this.commitCells(e.p.modelId, B.opFull(e.vol, get(this.color), e.sel), 'Full');
+  }
+  /** Fill: paint every voxel (or the selection) with the current colour. */
+  fill() {
+    const e = this.editing();
+    if (e) this.commitCells(e.p.modelId, B.opFill(e.vol, get(this.color), e.sel), 'Fill');
+  }
+  /** Delete the selected voxels, or all of them. */
+  deleteVoxels() {
+    const e = this.editing();
+    if (!e) return;
+    this.commitCells(e.p.modelId, B.opDelete(e.vol, e.sel), e.sel ? 'Delete selection' : 'Clear model');
+    this.voxelSelection.set(null);
+  }
+  private transformed(label: string, r: { cells: Uint8Array; moved: Set<number> }, modelId: number, hadSel: boolean) {
+    this.commitCells(modelId, r.cells, label);
+    if (hadSel) this.voxelSelection.set({ modelId, cells: r.moved });
+    this.preview.set({ boxes: this.modelBox() });
+  }
+  flip(axis: number) {
+    const e = this.editing();
+    if (e) this.transformed(`Flip ${'XYZ'[axis]}`, B.opFlip(e.vol, axis, e.sel), e.p.modelId, !!e.sel);
+  }
+  loop(axis: number, step = 1) {
+    const e = this.editing();
+    if (e) this.transformed(`Loop ${step > 0 ? '+' : '-'}${'XYZ'[axis]}`, B.opLoop(e.vol, axis, step, e.sel), e.p.modelId, !!e.sel);
+  }
+  /** Rotate a quarter turn about an axis: the selection in place, or the whole model (its size turns too). */
+  rotate(axis: number) {
+    const e = this.editing();
+    if (!e) return;
+    const r = B.opRotate(e.vol, axis, e.sel);
+    if (e.sel) return this.transformed(`Rotate ${'XYZ'[axis]}`, r, e.p.modelId, true);
+    const voxels: number[] = [];
+    const [sx, sy] = r.size;
+    for (let i = 0; i < r.cells.length; i++) if (r.cells[i]) voxels.push(i % sx, Math.floor(i / sx) % sy, Math.floor(i / (sx * sy)), r.cells[i]);
+    this.replaceModel(e.p.modelId, r.size, new Uint8Array(voxels), `Rotate model ${'XYZ'[axis]}`);
+  }
+
+  /** Swap in new voxels (and size) for a model, keeping it centred where it was. One undo step. */
+  private replaceModel(modelId: number, size: V3, voxels: Uint8Array, label: string) {
+    const file = this.host.file!;
+    const old = file.models[modelId];
+    const next = { size, voxels };
+    const shift = [0, 1, 2].map((i) => Math.floor(size[i] / 2) - Math.floor(old.size[i] / 2));
+    const moves: { node: TransformNode; before: TransformFrame[]; after: TransformFrame[] }[] = [];
+    for (const n of file.nodes.values()) {
+      if (n.kind !== 'transform') continue;
+      const child = file.nodes.get(n.childId);
+      if (child?.kind !== 'shape' || !child.models.every((m) => m.modelId === modelId)) continue;
+      moves.push({ node: n, before: n.frames, after: n.frames.map((f) => ({ ...f, attrs: undefined, translation: f.translation.map((v, i) => v + applyRot(f.rotation, shift)[i] - shift[i]) as V3 })) });
+    }
+    const set = (model: VoxModel, which: 'before' | 'after') => {
+      file.models[modelId] = model;
+      for (const m of moves) m.node.frames = m[which];
+      this.host.structureChanged();
+    };
+    this.voxelSelection.set(null);
+    this.history.run({ label, apply: () => set(next, 'after'), revert: () => set(old, 'before') });
+  }
+
+  // ---- Voxel selection --------------------------------------------------------------------
+
+  private setSelection(modelId: number, cells: number[], op: 'set' | 'add' | 'remove') {
+    const cur = get(this.voxelSelection);
+    const base = op === 'set' || cur?.modelId !== modelId ? new Set<number>() : new Set(cur.cells);
+    for (const i of cells) if (op === 'remove') base.delete(i); else base.add(i);
+    this.voxelSelection.set(base.size ? { modelId, cells: base } : null);
+    this.host.setStatus('msg', base.size ? `${base.size} voxels selected` : 'Nothing selected');
+    this.preview.set({ boxes: this.modelBox() });
+  }
+  selectAll() {
+    const e = this.editing();
+    if (!e) return;
+    const all: number[] = [];
+    for (let i = 0; i < e.vol.cells.length; i++) if (e.vol.cells[i]) all.push(i);
+    this.setSelection(e.p.modelId, all, 'set');
+  }
+  invertSelection() {
+    const e = this.editing();
+    if (!e) return;
+    const out: number[] = [];
+    for (let i = 0; i < e.vol.cells.length; i++) if (e.vol.cells[i] && !e.sel?.has(i)) out.push(i);
+    this.setSelection(e.p.modelId, out, 'set');
+  }
+  deselectVoxels() {
+    this.voxelSelection.set(null);
+    this.preview.set({ boxes: this.modelBox() });
+  }
+  /** Use the selected voxels (or the whole model) as the Pattern brush's stamp. */
+  patternFromSelection() {
+    const e = this.editing();
+    if (!e) return;
+    const idx = e.sel ? [...e.sel] : Array.from({ length: e.vol.cells.length }, (_, i) => i).filter((i) => e.vol.cells[i]);
+    if (!idx.length) return this.host.setStatus('msg', 'Nothing to make a pattern from');
+    const pts = idx.map((i) => ({ p: B.coords(e.vol, i), c: e.vol.cells[i] }));
+    const lo = [0, 1, 2].map((a) => Math.min(...pts.map((x) => x.p[a])));
+    this.pattern.set(pts.map((x) => ({ p: [x.p[0] - lo[0], x.p[1] - lo[1], x.p[2] - lo[2]] as V3, c: x.c })));
+    this.brush.set('pattern');
+    if (get(this.mode) === 'select') this.mode.set('attach');
+    this.host.setStatus('msg', `Pattern: ${pts.length} voxels. Click to stamp it; + / - , 9 / 0 turn it`);
+  }
+  /** Turn the pattern a quarter turn about x (0), y (1) or z (2). */
+  turnPattern(axis: number, dir = 1) {
+    this.options.update((o) => { const r = [...o.patternRot] as V3; r[axis] = (r[axis] + dir + 4) % 4; return { ...o, patternRot: r }; });
   }
 
   /** Boxes around a set of placed models. */
@@ -819,7 +994,7 @@ export class VoxelEditor {
     const r = this.ray(u, v, aspect);
     if (!r) return false;
     const hit = castRay(this.host.grid, r.origin, r.dir);
-    if (e.altKey) {
+    if (e.altKey && !(get(this.mode) === 'select' && e.shiftKey)) {
       // Eyedropper.
       if (hit && !hit.ground) {
         const c = this.host.grid.getWorld(...hit.cell);
@@ -838,27 +1013,65 @@ export class VoxelEditor {
       this.startMove(node, r, hit, !!e.shiftKey);
       return true;
     }
-    // Editing a model. Ctrl+click jumps to editing another one.
-    if (e.ctrlKey || e.metaKey) {
-      if (owner?.nodeId !== undefined) this.select(owner.nodeId, { edit: true });
-      this.hover(u, v, aspect);
-      return true;
-    }
-    if (!hit) return false;
-    const mode = get(this.mode), brush = get(this.brush);
     const p = this.selectedPlacement();
-    if (!p) return false;
-    if (mode === 'move') {
-      this.startMove(p.nodeId!, r, hit, !!e.shiftKey);
+    if (!p || !hit) return false;
+    const onModel = owner?.nodeId === p.nodeId;
+    const vol = this.volume(p.modelId);
+    const axis = hit.normal.findIndex((x) => x !== 0);
+
+    // Ctrl+drag moves voxels (the selection, or all) across the face's plane; Ctrl+Shift+drag
+    // moves them out along it.
+    if (e.ctrlKey || e.metaKey) {
+      if (!onModel) return true;
+      const face = hit.cell[axis] + (hit.normal[axis] > 0 ? 1 : 0);
+      let plane = { axis, plane: face };
+      let along: number | null = null;
+      if (e.shiftKey) {
+        const cam = this.host.cameraFrame()!;
+        const other = [0, 1, 2].filter((a) => a !== axis).sort((a, b) => Math.abs(cam.forward[b]) - Math.abs(cam.forward[a]))[0];
+        plane = { axis: other, plane: hit.cell[other] + 0.5 };
+        along = axis;
+      }
+      const from = planeCell(r.origin, r.dir, plane.axis, plane.plane);
+      if (!from) return true;
+      const s = get(this.voxelSelection);
+      this.voxMove = { modelId: p.modelId, orig: vol.cells.slice(), axis: plane.axis, plane: plane.plane, from, along, sel: s?.modelId === p.modelId && s.cells.size ? s.cells : null, delta: [0, 0, 0] };
       return true;
     }
-    const names = { attach: 'Attach', erase: 'Erase', paint: 'Paint', move: 'Move' };
-    this.stroke = { modelId: p.modelId, diff: new Map(), label: `${names[mode]} (${brush})` };
+
+    if (get(this.mode) === 'select') {
+      const o = get(this.options);
+      const op = e.shiftKey && e.altKey ? 'remove' : e.shiftKey ? 'add' : 'set';
+      if (o.select === 'region') {
+        if (onModel) this.setSelection(p.modelId, B.regionCells(vol, worldToModel(this.host.file, p, hit.cell), this.toModelDir(p, hit.normal), o.region), op);
+        else if (op === 'set') this.deselectVoxels();
+        return true;
+      }
+      this.selDrag = { modelId: p.modelId, kind: o.select, base: hit.cell, axis, plane: hit.cell[axis] + 0.5, uv: [u, v], op };
+      return true;
+    }
+
+    const mode = this.effectiveMode(!!e.shiftKey);
+    if (mode !== 'attach' && !onModel) return true;
     const base: V3 = mode === 'attach' ? [hit.cell[0] + hit.normal[0], hit.cell[1] + hit.normal[1], hit.cell[2] + hit.normal[2]] : hit.cell;
-    const axis = hit.normal.findIndex((x) => x !== 0);
-    this.stroke.start = { cell: base, axis, plane: base[axis] + 0.5, hit };
-    if (!DRAG_BRUSHES.includes(brush)) this.addToStroke(this.targets(p, hit, mode, brush));
-    else this.preview.set({ boxes: [...this.modelBox(), { min: base, max: base, kind: 'target' }] });
+    const brush = get(this.brush);
+    const names = { attach: 'Attach', erase: 'Erase', paint: 'Paint', select: 'Select' };
+    this.stroke = { modelId: p.modelId, diff: new Map(), label: `${names[mode]} (${brush})`, mode, start: { base, axis, plane: base[axis] + 0.5, hit, normal: hit.normal } };
+    if (brush === 'face') {
+      // Dragging pulls the face out (or pushes it in) more layers, along a plane through the normal.
+      const cam = this.host.cameraFrame()!;
+      const other = [0, 1, 2].filter((a) => a !== axis).sort((a, b) => Math.abs(cam.forward[b]) - Math.abs(cam.forward[a]))[0];
+      const from = planeCell(r.origin, r.dir, other, hit.cell[other] + 0.5);
+      if (from) this.stroke.layerPlane = { axis: other, plane: hit.cell[other] + 0.5, from };
+      this.stroke.layers = 1;
+    }
+    const lineLike = brush === 'box' || (brush === 'line' && !(get(this.options).lineMode === 'project' && get(this.options).lineShape === 'line'));
+    if (lineLike) this.preview.set({ boxes: [...this.modelBox(), { min: base, max: base, kind: 'target' }] });
+    else {
+      const c = this.brushCells(p, this.stroke);
+      this.addToStroke(c.cells, c.colors);
+      this.stroke.last = base;
+    }
     return true;
   }
 
@@ -891,7 +1104,8 @@ export class VoxelEditor {
 
   pointerMove(u: number, v: number, aspect: number) {
     const r = this.ray(u, v, aspect);
-    if (this.moving && r) {
+    if (!r) return;
+    if (this.moving) {
       const m = this.moving;
       const now = planeCell(r.origin, r.dir, m.axis, m.plane);
       if (!now) return;
@@ -901,30 +1115,91 @@ export class VoxelEditor {
       if (m.delta.some((d) => d !== 0)) this.host.setStatus('msg', `Move by ${m.delta.join(', ')}`);
       return;
     }
-    if (!this.stroke) return this.hover(u, v, aspect);
-    const p = this.selectedPlacement(), st = this.stroke.start;
-    if (!p || !r || !st) return;
-    const mode = get(this.mode), brush = get(this.brush);
-    if (DRAG_BRUSHES.includes(brush) || (brush === 'voxel' && mode === 'attach')) {
-      // Stay on the plane the stroke started on, so attaching doesn't climb towards the camera.
-      const end = planeCell(r.origin, r.dir, st.axis, st.plane);
-      if (!end) return;
-      if (DRAG_BRUSHES.includes(brush)) {
-        this.stroke.end = end;
-        const cells = this.mirrored(p.modelId, this.targets(p, st.hit, mode, brush, end)).slice(0, 20000).map((c) => this.toWorld(p, c));
-        const boxes: Preview['boxes'] = [...this.modelBox()];
-        if (brush === 'line' && cells.length <= 512) for (const c of cells) boxes.push({ min: c, max: c, kind: 'target' });
-        else if (cells.length) boxes.push({ min: [0, 1, 2].map((i) => Math.min(...cells.map((c) => c[i]))) as V3, max: [0, 1, 2].map((i) => Math.max(...cells.map((c) => c[i]))) as V3, kind: 'target' });
-        this.preview.set({ boxes });
+    const p = this.selectedPlacement();
+    if (this.voxMove && p) {
+      const m = this.voxMove;
+      const now = planeCell(r.origin, r.dir, m.axis, m.plane);
+      if (!now) return;
+      const d = [0, 1, 2].map((i) => now[i] - m.from[i]) as V3;
+      if (m.along !== null) for (let i = 0; i < 3; i++) if (i !== m.along) d[i] = 0;
+      if (d.every((x, i) => x === m.delta[i])) return;
+      m.delta = d;
+      const vol = this.volume(m.modelId);
+      const src: B.Cells = { size: vol.size, cells: m.orig, inside: (x, y, z) => vol.inside(x, y, z), index: (x, y, z) => vol.index(x, y, z), get: (x, y, z) => (vol.inside(x, y, z) ? m.orig[vol.index(x, y, z)] : 0) };
+      const res = B.opMove(src, this.toModelDir(p, d), m.sel);
+      vol.cells.set(res.cells);
+      vol.pack();
+      this.host.modelsChanged([m.modelId]);
+      if (m.sel) this.voxelSelection.set({ modelId: m.modelId, cells: res.moved });
+      this.preview.set({ boxes: this.modelBox() });
+      this.host.setStatus('msg', `Move voxels by ${d.join(', ')}`);
+      return;
+    }
+    if (this.selDrag) {
+      const sd = this.selDrag;
+      if (sd.kind === 'rect') {
+        sd.endUv = [u, v];
+        this.preview.set({ boxes: this.modelBox(), rect: [sd.uv[0], sd.uv[1], u, v] });
       } else {
-        const l = worldToModel(this.host.file!, p, end);
-        this.addToStroke([l]);
-        this.hover(u, v, aspect);
+        const end = planeCell(r.origin, r.dir, sd.axis, sd.plane);
+        if (!end) return;
+        sd.end = end;
+        this.preview.set({ boxes: [...this.modelBox(), { min: [0, 1, 2].map((i) => Math.min(sd.base[i], end[i])) as V3, max: [0, 1, 2].map((i) => Math.max(sd.base[i], end[i])) as V3, kind: 'target' }] });
       }
       return;
     }
-    const hit = castRay(this.host.grid!, r.origin, r.dir);
-    if (hit) this.addToStroke(this.targets(p, hit, mode, brush));
+    if (!this.stroke) return this.hover(u, v, aspect);
+    const st = this.stroke;
+    if (!p) return;
+    const brush = get(this.brush), o = get(this.options);
+    if (brush === 'face') {
+      const lp = st.layerPlane;
+      if (!lp) return;
+      const now = planeCell(r.origin, r.dir, lp.axis, lp.plane);
+      if (!now) return;
+      const ax = st.start.axis, sign = st.start.normal[ax];
+      const n = Math.max(1, 1 + Math.round((now[ax] - lp.from[ax]) * sign * (st.mode === 'erase' ? -1 : 1)));
+      if (n === st.layers) return;
+      st.layers = n;
+      this.rewindStroke();
+      const c = this.brushCells(p, st);
+      this.addToStroke(c.cells, c.colors);
+      this.host.setStatus('msg', `${st.mode === 'erase' ? 'Push in' : 'Pull out'} ${n} layer${n > 1 ? 's' : ''}`);
+      return;
+    }
+    if (brush === 'box' || (brush === 'line' && !(o.lineMode === 'project' && o.lineShape === 'line'))) {
+      // Shapes stay on the plane where the drag began.
+      const end = planeCell(r.origin, r.dir, st.start.axis, st.start.plane);
+      if (!end) return;
+      st.end = end;
+      const c = this.expand(p.modelId, this.brushCells(p, st, end).cells);
+      const w = c.cells.slice(0, 20000).map((x) => this.toWorld(p, x));
+      const boxes: Preview['boxes'] = [...this.modelBox()];
+      if (w.length && w.length <= 600) for (const x of w) boxes.push({ min: x, max: x, kind: 'target' });
+      else if (w.length) boxes.push({ min: [0, 1, 2].map((i) => Math.min(...w.map((x) => x[i]))) as V3, max: [0, 1, 2].map((i) => Math.max(...w.map((x) => x[i]))) as V3, kind: 'target' });
+      this.preview.set({ boxes });
+      return;
+    }
+    // Voxel and Pattern brushes paint as you drag (Attach stays on the plane it started on, so it
+    // doesn't climb towards the camera); a projected Line follows the surface.
+    let base: V3 | null = null;
+    if (st.mode === 'attach' && brush !== 'line') base = planeCell(r.origin, r.dir, st.start.axis, st.start.plane);
+    else {
+      const hit = castRay(this.host.grid!, r.origin, r.dir);
+      if (hit && (st.mode === 'attach' || this.ownerOf(hit.cell)?.nodeId === p.nodeId))
+        base = st.mode === 'attach' ? [hit.cell[0] + hit.normal[0], hit.cell[1] + hit.normal[1], hit.cell[2] + hit.normal[2]] : hit.cell;
+    }
+    if (!base || (st.last && base.every((x, i) => x === st.last![i]))) return this.hover(u, v, aspect);
+    if (brush === 'line') {
+      // Projected line: join to the last point so fast drags don't leave gaps.
+      const file = this.host.file!;
+      const cells = st.last ? B.lineCells(worldToModel(file, p, st.last), worldToModel(file, p, base)) : [worldToModel(file, p, base)];
+      this.addToStroke(cells);
+    } else {
+      const c = this.brushCells(p, { ...st, start: { ...st.start, base } });
+      this.addToStroke(c.cells, c.colors);
+    }
+    st.last = base;
     this.hover(u, v, aspect);
   }
 
@@ -936,21 +1211,59 @@ export class VoxelEditor {
       this.preview.set({ boxes: this.modelBox() });
       return;
     }
+    if (this.voxMove) {
+      const m = this.voxMove;
+      this.voxMove = null;
+      const vol = this.volume(m.modelId);
+      const diff: Diff = new Map();
+      for (let i = 0; i < m.orig.length; i++) if (m.orig[i] !== vol.cells[i]) diff.set(i, [m.orig[i], vol.cells[i]]);
+      if (diff.size) this.history.push(this.diffCommand(m.modelId, diff, `Move voxels by ${m.delta.join(', ')}`));
+      this.preview.set({ boxes: this.modelBox() });
+      return;
+    }
+    if (this.selDrag) {
+      const sd = this.selDrag;
+      this.selDrag = null;
+      const p = this.selectedPlacement();
+      if (!p) return;
+      const vol = this.volume(p.modelId), file = this.host.file!;
+      let cells: number[] = [];
+      if (sd.kind === 'box') {
+        const a = worldToModel(file, p, sd.base), b = worldToModel(file, p, sd.end ?? sd.base);
+        cells = B.boxSelect(vol, a, b, this.toModelDir(p, (() => { const n: V3 = [0, 0, 0]; n[sd.axis] = 1; return n; })()).findIndex((x) => x !== 0));
+      } else if (sd.endUv) {
+        // Every voxel whose centre falls inside the dragged screen rectangle.
+        const cam = this.host.cameraFrame();
+        if (cam) {
+          const u0 = Math.min(sd.uv[0], sd.endUv[0]), u1 = Math.max(sd.uv[0], sd.endUv[0]);
+          const v0 = Math.min(sd.uv[1], sd.endUv[1]), v1 = Math.max(sd.uv[1], sd.endUv[1]);
+          const aspect = this.lastAspect || 1;
+          for (let i = 0; i < vol.cells.length; i++) {
+            if (!vol.cells[i]) continue;
+            const wc = this.toWorld(p, B.coords(vol, i));
+            const q = project(cam, [wc[0] + 0.5, wc[1] + 0.5, wc[2] + 0.5], aspect);
+            if (q && q[0] >= u0 && q[0] <= u1 && q[1] >= v0 && q[1] <= v1) cells.push(i);
+          }
+        }
+      }
+      this.setSelection(p.modelId, cells, sd.op);
+      return;
+    }
     const st = this.stroke;
     if (!st) return;
     const p = this.selectedPlacement();
-    const brush = get(this.brush);
-    if (DRAG_BRUSHES.includes(brush) && p && st.start) this.addToStroke(this.targets(p, st.start.hit, get(this.mode), brush, st.end ?? st.start.cell));
+    const brush = get(this.brush), o = get(this.options);
+    if (p && (brush === 'box' || (brush === 'line' && !(o.lineMode === 'project' && o.lineShape === 'line')))) {
+      const c = this.brushCells(p, st, st.end ?? st.start.base);
+      this.addToStroke(c.cells, c.colors);
+    }
     this.stroke = null;
     for (const [i, [a, b]] of st.diff) if (a === b) st.diff.delete(i);
-    if (st.diff.size) {
-      // Already applied while drawing; record it for undo.
-      this.history.push(this.diffCommand(st.modelId, st.diff, `${st.label}: ${st.diff.size} voxels`));
-    }
+    if (st.diff.size) this.history.push(this.diffCommand(st.modelId, st.diff, `${st.label}: ${st.diff.size} voxels`));
     this.preview.set({ boxes: this.modelBox() });
   }
 
-  /** Outlines that stay up: the open group, and the selection. */
+  /** Outlines that stay up: the open group, the selection, and selected voxels. */
   private modelBox(): Preview['boxes'] {
     const out: Preview['boxes'] = [];
     if (!this.host.file) return out;
@@ -960,11 +1273,26 @@ export class VoxelEditor {
     }
     const sel = this.boundsOf(this.selectionPlacements());
     if (sel) out.push({ ...sel, kind: 'model' });
+    const vs = get(this.voxelSelection);
+    const p = this.selectedPlacement();
+    if (get(this.enabled) && vs && p && vs.modelId === p.modelId && vs.cells.size) {
+      const vol = this.volume(p.modelId);
+      // Each selected voxel when there are few; otherwise the box around them.
+      if (vs.cells.size <= 1500) for (const i of vs.cells) { const w = this.toWorld(p, B.coords(vol, i)); out.push({ min: w, max: w, kind: 'select' }); }
+      else {
+        const b = B.bounds(vol, vs.cells);
+        const a = this.toWorld(p, b.lo), c = this.toWorld(p, b.hi);
+        out.push({ min: [0, 1, 2].map((i) => Math.min(a[i], c[i])) as V3, max: [0, 1, 2].map((i) => Math.max(a[i], c[i])) as V3, kind: 'select' });
+      }
+    }
     return out;
   }
 
+  private lastAspect = 0;
+
   hover(u: number, v: number, aspect: number) {
     if (!this.host.grid || !this.host.file) return;
+    this.lastAspect = aspect;
     const r = this.ray(u, v, aspect);
     const boxes = this.modelBox();
     const hit = r && castRay(this.host.grid, r.origin, r.dir);
@@ -980,20 +1308,26 @@ export class VoxelEditor {
       return;
     }
     const p = this.selectedPlacement();
-    if (hit && p && get(this.mode) !== 'move') {
-      const cells = this.mirrored(p.modelId, this.targets(p, hit, get(this.mode), get(this.brush) === 'face' ? 'face' : 'voxel'));
-      if (cells.length) {
-        const w = cells.slice(0, 4096).map((c) => this.toWorld(p, c));
-        if (get(this.brush) === 'face') {
-          const lo = [0, 1, 2].map((i) => Math.min(...w.map((c) => c[i]))) as V3, hi = [0, 1, 2].map((i) => Math.max(...w.map((c) => c[i]))) as V3;
-          boxes.push({ min: lo, max: hi, kind: 'target' });
-        } else for (const c of w) boxes.push({ min: c, max: c, kind: 'target' });
+    if (hit && p) {
+      const mode = get(this.mode);
+      const onModel = !hit.ground && this.ownerOf(hit.cell)?.nodeId === p.nodeId;
+      if (mode === 'select') {
+        if (onModel) boxes.push({ min: hit.cell, max: hit.cell, kind: 'target' });
+      } else if (mode === 'attach' || onModel) {
+        // What a click here would change.
+        const base: V3 = mode === 'attach' ? [hit.cell[0] + hit.normal[0], hit.cell[1] + hit.normal[1], hit.cell[2] + hit.normal[2]] : hit.cell;
+        const axis = hit.normal.findIndex((x) => x !== 0);
+        const st = { modelId: p.modelId, diff: new Map(), label: '', mode, start: { base, axis, plane: base[axis] + 0.5, hit, normal: hit.normal } } as NonNullable<VoxelEditor['stroke']>;
+        const c = this.expand(p.modelId, this.brushCells(p, st).cells);
+        const w = c.cells.slice(0, 8192).map((x) => this.toWorld(p, x));
+        if (w.length > 0 && w.length <= 400) for (const x of w) boxes.push({ min: x, max: x, kind: 'target' });
+        else if (w.length) boxes.push({ min: [0, 1, 2].map((i) => Math.min(...w.map((x) => x[i]))) as V3, max: [0, 1, 2].map((i) => Math.max(...w.map((x) => x[i]))) as V3, kind: 'target' });
       }
     }
     this.preview.set({ boxes });
   }
 
   leave() {
-    if (!this.stroke) this.preview.set({ boxes: this.modelBox() });
+    if (!this.stroke && !this.selDrag) this.preview.set({ boxes: this.modelBox() });
   }
 }

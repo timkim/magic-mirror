@@ -36,7 +36,7 @@ export const editorFeature: Feature = {
       doubleClick: (u, v, a) => ed.doubleClick(u, v, a),
       leave: () => ed.leave(),
     });
-    const cursor = () => app.viewportCursor.set(get(ed.enabled) ? (get(ed.mode) === 'move' ? 'move' : 'crosshair') : null);
+    const cursor = () => app.viewportCursor.set(get(ed.enabled) ? (get(ed.mode) === 'select' ? 'cell' : 'crosshair') : null);
     ed.enabled.subscribe(cursor);
     ed.mode.subscribe(cursor);
   },

@@ -47,6 +47,7 @@
     focus: { stroke: 'rgba(255,255,255,0.35)', width: 1, dash: '3 4' },
     hover: { stroke: 'rgba(255,255,255,0.6)', width: 1 },
     target: { stroke: '#facc15', width: 1.5 },
+    select: { stroke: '#f472b6', width: 1 },
   };
 
   let crumbs = $derived.by(() => {
@@ -63,6 +64,11 @@
     ed.select(null);
   }
 </script>
+
+{#if $preview.rect}
+  {@const [a, b, c, d] = $preview.rect}
+  <div class="pointer-events-none absolute border border-dashed border-pink-400 bg-pink-400/10" style:left="{Math.min(a, c) * 100}%" style:top="{Math.min(b, d) * 100}%" style:width="{Math.abs(c - a) * 100}%" style:height="{Math.abs(d - b) * 100}%"></div>
+{/if}
 
 {#if lines.length}
   <svg class="pointer-events-none absolute inset-0 size-full" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">

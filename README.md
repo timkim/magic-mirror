@@ -69,22 +69,29 @@ Editing works like MagicaVoxel: a **world view** where you pick and arrange obje
 
 The palette is the column at the far left, and the tool column next to it (three buttons wide) holds the modes, brushes, mirroring and the current colour, with Layers underneath. A tool picked while nothing is being edited is remembered (outlined) for when you start. The Sun and Sky settings sit under the palette. The timeline is above the viewport and the camera in a rail below it (click its title to fold it away), laid out like MagicaVoxel's camera panel: Perspective, Orthographic and Isometric buttons, frame the scene or the selection, the file's camera slots 0-9 (click to load; Shift+click, or the bookmark button then a slot, stores the current view there, undoably, and it's saved in the .vox for MagicaVoxel too), auto frame, then icon fields for yaw, pitch, zoom, field of view, target, aperture and focus. Drag a field's icon left or right to change it (Shift: finer); its arrows and the arrow keys change the view as you hold them. Every column folds away towards its own edge (the left-hand columns to the left, the right-hand ones to the right) with the button in its header, leaving a slim strip you click to open again; the timeline folds up and the camera rail folds down. The layout is remembered. Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Scene, File render settings, the library, the remaining render settings and the farm.
 
+The tools follow MagicaVoxel's model editor, keys included:
+
 | Do this | How |
 |---|---|
-| Select, move | Click an object; drag it, or use the arrow keys and PageUp/PageDown (Shift: 10) |
+| Select, move objects (world view) | Click an object; drag it, or the arrow keys and PageUp/PageDown (Shift: 10); R / Shift+R turn it |
 | Open a group, edit a model | Double-click, Enter or Tab (or **Open** / **Edit voxels** in the Selection panel); Esc to step back out |
-| Add, remove or recolour voxels | **Attach** (A), **Erase** (E), **Paint** (P) |
-| Brush | **Voxel** (V, drag to draw on the plane you started on), **Box** (B, drag a rectangle), **Face** (F while editing, the whole same-coloured face), **Line** (L, drag), **Sphere** (S, drag out from the centre) |
-| Move the model you're editing | **Move** (M): drag along the ground, Shift+drag up and down |
-| Edit another model | Double-click it (or Ctrl+click) while editing |
-| Frame the selection | F in the world view, or the frame button on an outliner row |
-| Turn, resize, rename, hide, change layer | The **Selection** panel; R / Shift+R turn 90°. Resizing keeps voxels where they are in the world |
+| Attach, Erase, Paint | **T**, **R**, **G** (A and E work too). Hold Shift to swap Attach and Erase for one stroke |
+| Voxel brush (**V**) | Draw freely. Size with + / -; shapes Cube, Sphere, Square, Disc (flat on the face) and Surface (only the outside layer) |
+| Face brush (**F**) | The whole face you click, by colour or everything connected; drag to pull it out (or push it in) several layers |
+| Box brush (**B**) | Drag a rectangle on the face you start on |
+| Line brush (**L**, **C**) | Drag a line (Straight, or Project to follow the surface), or a Square or Circle from its centre (C) |
+| Pattern brush (**P**) | Stamp copied voxels: Ctrl+C in a model makes the pattern from the selection; + / -, 9, 0 turn it; own colours or the current one |
+| Mirror, Axis | 1 2 3 (or X Y Z) mirror across the model's centre; Ctrl+1 2 3 repeat along the whole model |
+| Select voxels | **N** box (through the model) or screen Rect, **M** region (connected volume, face, or colour). Shift adds, Shift+Alt removes; Ctrl+A all, Ctrl+I invert, Ctrl+D none |
+| Move voxels | Ctrl+drag moves the selection (or everything) across the face's plane; Ctrl+Shift+drag moves it out along the face |
+| Edit commands | **U** Full, **I** Fill, **Delete**; Flip, Turn (90°) and Loop X / Y / Z in the tool column. They work on the selection, or the whole model |
+| Edit another model | Double-click it while editing |
+| Camera | Right-drag (or drag empty space) orbits, middle-drag pans, wheel zooms, the same in both views. 4 frames the selection, 5 lines up with the nearest face |
+| Turn, resize, rename, hide, change layer | The **Selection** panel. Resizing keeps voxels where they are in the world |
 | Layers | The **Layers** panel: show or hide each of the 16 layers, rename them, bring hidden objects back |
 | Find objects | The **Outliner**: click to select (it opens the groups around it), double-click to open a group or edit a model, filter by name |
-| Copy, paste, duplicate, delete | Ctrl+C / Ctrl+V (pastes at the camera target, even into another file, keeping colours), Ctrl+D, Delete (in the world view) |
-| Mirror | X, Y, Z buttons or keys, across the model's centre |
+| Copy, paste, duplicate, delete objects | Ctrl+C / Ctrl+V (pastes at the camera target, even into another file, keeping colours), Ctrl+D, Delete (world view) |
 | Pick a colour from the scene | Alt+click |
-| Orbit / pan | drag empty space or right-drag / middle-drag (or Shift+right-drag) |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
 | Save | **Save .vox** (Ctrl+S): the file still opens in MagicaVoxel |
 
