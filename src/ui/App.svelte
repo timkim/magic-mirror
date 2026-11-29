@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Magic Mirror's shell: toolbar, two side columns of panels, the render view, a bottom strip
-  // and the status bar. Features fill it: their settings become panels automatically and their
+  // Magic Mirror's shell: toolbar, a narrow tool column, two side columns of panels, the render
+  // view, a bottom strip and the status bar. Features fill it: their settings become panels automatically and their
   // components land in the slot they ask for (see src/core/feature.ts).
   import { ModeWatcher, toggleMode, mode } from 'mode-watcher';
   import * as Tooltip from '$lib/components/ui/tooltip';
@@ -29,6 +29,7 @@
   const left = column('left');
   const right = column('right');
   const toolbar = app.ui('toolbar');
+  const tools = app.ui('tools');
   const bottom = app.ui('bottom');
 </script>
 
@@ -52,7 +53,7 @@
 
 <Tooltip.Provider delayDuration={400}>
   <div
-    class="grid h-full grid-cols-[264px_1fr_300px] grid-rows-[44px_1fr_auto_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar''left_view_right''bottom_bottom_bottom''status_status_status']"
+    class="grid h-full grid-cols-[auto_264px_1fr_300px] grid-rows-[44px_1fr_auto_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar''tools_left_view_right''bottom_bottom_bottom_bottom''status_status_status_status']"
   >
     <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 [grid-area:bar]">
       <div class="mr-2 text-sm font-semibold tracking-tight">Magic Mirror</div>
@@ -65,6 +66,10 @@
         {#if mode.current === 'dark'}<SunIcon />{:else}<MoonIcon />{/if}
       </Button>
     </header>
+
+    <nav class="min-h-0 overflow-y-auto border-r border-border bg-card [grid-area:tools]" aria-label="Tools">
+      {#each tools as t, i (i)}<t.component {app} />{/each}
+    </nav>
 
     <aside class="min-h-0 border-r border-border bg-card [grid-area:left]">
       <ScrollArea class="h-full">{@render columnPanels(left)}</ScrollArea>
