@@ -17,6 +17,8 @@
   import Panel from './components/Panel.svelte';
   import SettingControl from './components/SettingControl.svelte';
   import Viewport from './components/Viewport.svelte';
+  import { onMount } from 'svelte';
+  import { startLiveAccent } from './liveAccent';
 
   let { app }: { app: App } = $props();
   const status = app.status;
@@ -37,6 +39,8 @@
   const toolPanels = column('tools').filter((x) => x.ui?.title);
   const assistant = app.ui('assistant');
   const top = app.ui('top');
+
+  onMount(() => startLiveAccent(app));
 
   let railOpen = $state(localStorage.getItem('mm.rail') !== '0');
   $effect(() => localStorage.setItem('mm.rail', railOpen ? '1' : '0'));
@@ -65,7 +69,7 @@
     class="grid h-full grid-cols-[264px_auto_minmax(0,1fr)_auto_300px] grid-rows-[44px_minmax(0,1fr)_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar_bar''left_tools_view_assistant_right''status_status_status_status_status']"
   >
     <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 [grid-area:bar]">
-      <div class="mr-2 text-sm font-semibold tracking-tight">Magic Mirror</div>
+      <div class="mr-2 text-[15px] font-semibold">Magic Mirror</div>
       <Separator orientation="vertical" class="mx-1 h-5!" />
       {#each toolbar as t, i (i)}
         <t.component {app} />
@@ -92,18 +96,18 @@
         <section class="border-t border-border bg-card" aria-label="View settings">
           <button
             type="button"
-            class="flex w-full items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase hover:text-foreground"
+            class="group flex h-8 w-full items-center justify-between px-3 text-[13px] font-semibold text-foreground outline-none focus-visible:bg-muted"
             aria-expanded={railOpen}
             onclick={() => (railOpen = !railOpen)}
           >
-            <ChevronUpIcon class="size-3.5 transition-transform {railOpen ? 'rotate-180' : ''}" />
-            {rail.map((r) => r.group?.label ?? r.ui?.title).join(' · ')}
+            View settings
+            <ChevronUpIcon class="size-3.5 text-muted-foreground transition-transform group-hover:text-foreground {railOpen ? 'rotate-180' : ''}" />
           </button>
           {#if railOpen}
             <div class="flex max-h-60 overflow-x-auto border-t border-border">
               {#each rail as item (item.i)}
                 <div class="flex w-72 shrink-0 flex-col gap-2.5 overflow-y-auto border-r border-border px-3 py-2.5">
-                  <h3 class="m-0 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">{item.group?.label ?? item.ui?.title}</h3>
+                  <h3 class="m-0 text-xs font-semibold text-muted-foreground">{item.group?.label ?? item.ui?.title}</h3>
                   {#if item.group}
                     {#each item.group.defs as def (def.key)}
                       <SettingControl settings={app.settings} {def} />
@@ -122,7 +126,7 @@
     {#if assistant.length}
       <section class="flex min-h-0 w-[340px] flex-col border-l border-border bg-card [grid-area:assistant]" aria-label="Assistant">
         {#each assistant as a, i (i)}
-          <h2 class="m-0 border-b border-border px-3 py-2.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">{a.title ?? ''}</h2>
+          <h2 class="m-0 flex h-9 items-center border-b border-border px-3 text-[13px] font-semibold">{a.title ?? ''}</h2>
           <div class="min-h-0 flex-1 p-3"><a.component {app} /></div>
         {/each}
       </section>

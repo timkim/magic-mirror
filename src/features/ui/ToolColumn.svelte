@@ -83,7 +83,7 @@
     {@render toolButton($enabled && $mode !== 'move' && $brush === b.id, b.label, b.key, b.help, b.icon, () => pickBrush(b.id), $mode === 'move')}
   {/each}
   <div class="col-span-3 my-1 h-px w-full bg-border"></div>
-  <span class="col-span-3 justify-self-start text-[10px] tracking-wide text-muted-foreground uppercase" title="Mirror edits across the model's centre">Mirror</span>
+  <span class="col-span-3 justify-self-start px-0.5 text-xs text-muted-foreground" title="Mirror edits across the model's centre">Mirror</span>
   {#each ['x', 'y', 'z'] as const as axis (axis)}
     <button
       type="button"

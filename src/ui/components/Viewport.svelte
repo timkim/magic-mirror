@@ -131,7 +131,7 @@
 <main class="relative grid min-h-0 flex-1 place-items-center overflow-hidden bg-background {dragging ? 'outline-2 -outline-offset-8 outline-ring outline-dashed' : ''}" bind:this={viewport}>
   <div
     bind:this={stageEl}
-    class="relative touch-none bg-black shadow-2xl ring-1 ring-border {$cursor ? '' : 'cursor-grab active:cursor-grabbing'}"
+    class="relative touch-none bg-black ring-1 ring-border {$cursor ? '' : 'cursor-grab active:cursor-grabbing'}"
     style:cursor={$cursor}
     style:width="{stage.w}px"
     style:height="{stage.h}px"
