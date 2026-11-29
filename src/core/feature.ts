@@ -14,6 +14,7 @@ import type { VoxelGrid } from '../vox/scene';
 /** Where a UI contribution appears. */
 export type UiSlot =
   | 'toolbar' // buttons in the top bar
+  | 'tools' // the narrow column of tool buttons at the far left
   | 'left' // a collapsible panel in the left column
   | 'right' // a collapsible panel in the right column
   | 'stage' // an overlay on top of the render (same size as the image)

@@ -1,6 +1,6 @@
-// The voxel editor feature: toolbar (edit mode, undo/redo, new scene, save .vox), the Edit
-// panel (mode, brush, mirror, model), the palette and material panel, and the outlines drawn
-// over the render. The editing itself lives in src/edit/editor.ts.
+// The voxel editor feature: toolbar (edit mode, undo/redo, new scene, save .vox), the tool column
+// (mode, brush, mirror, colour), the palette and material panel, the Selection panel, the
+// outliner and layers, and the outlines drawn over the render. The editing itself lives in src/edit/editor.ts.
 
 import { get } from 'svelte/store';
 import type { Feature } from '../core/feature';
@@ -10,15 +10,17 @@ import PalettePanel from './ui/PalettePanel.svelte';
 import EditOverlay from './ui/EditOverlay.svelte';
 import LayersPanel from './ui/LayersPanel.svelte';
 import OutlinerPanel from './ui/OutlinerPanel.svelte';
+import ToolColumn from './ui/ToolColumn.svelte';
 
 export const editorFeature: Feature = {
   id: 'editor',
   ui: [
     { slot: 'toolbar', component: EditToolbar, order: 5 },
-    { slot: 'left', component: EditPanel, title: 'Edit', order: -10 },
+    { slot: 'tools', component: ToolColumn },
+    { slot: 'left', component: PalettePanel, title: 'Palette', order: -20 },
+    { slot: 'left', component: EditPanel, title: 'Selection', order: -10 },
     { slot: 'left', component: OutlinerPanel, title: 'Outliner', order: -9.5 },
     { slot: 'left', component: LayersPanel, title: 'Layers', order: -9, collapsed: true },
-    { slot: 'right', component: PalettePanel, title: 'Palette', order: -10 },
     { slot: 'stage', component: EditOverlay },
   ],
   init(app) {

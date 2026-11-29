@@ -49,14 +49,14 @@ npm run build                # static build in dist/
 
 ## Editing voxels
 
-Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. Turn on **Edit** in the toolbar (or press Tab), click a model to edit it, then:
+Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. The tool column at the far left holds the modes, brushes, mirroring and the current colour (picking one turns on editing; **Edit** in the toolbar or Tab toggles it); the palette is at the top of the left column. Click a model to edit it, then:
 
 | Do this | How |
 |---|---|
 | Add, remove or recolour voxels | **Attach** (A), **Erase** (E), **Paint** (P) |
 | Brush | **Voxel** (V, drag to draw on the plane you started on), **Box** (B, drag a rectangle), **Face** (F, the whole same-coloured face), **Line** (L, drag), **Sphere** (S, drag out from the centre) |
 | Move a model | **Move** (M): drag along the ground, Shift+drag up and down; arrow keys and PageUp/PageDown nudge (Shift: 10) |
-| Turn, resize, rename, hide, change layer | The model's box in the Edit panel; R / Shift+R turn 90°. Resizing keeps voxels where they are in the world |
+| Turn, resize, rename, hide, change layer | The **Selection** panel; R / Shift+R turn 90°. Resizing keeps voxels where they are in the world |
 | Layers | The **Layers** panel: show or hide each of the 16 layers, rename them, bring hidden objects back |
 | Find and pick objects | The **Outliner**: the scene's groups and objects; click to select (a group moves and turns as one), double-click to frame it, filter by name |
 | Copy, paste, duplicate, delete | Ctrl+C / Ctrl+V (pastes at the camera target, even into another file, keeping colours), Ctrl+D, Delete |

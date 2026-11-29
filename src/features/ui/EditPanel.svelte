@@ -2,8 +2,6 @@
   // Edit panel: what a click does (Attach / Erase / Paint), the brush, mirroring and the model
   // being edited.
   import type { App } from '../../app';
-  import * as ToggleGroup from '$lib/components/ui/toggle-group';
-  import { Toggle } from '$lib/components/ui/toggle';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
@@ -11,17 +9,12 @@
   import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
   import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
   import EyeOffIcon from '@lucide/svelte/icons/eye-off';
-  import type { Brush, EditMode } from '../../edit/editor';
 
   let { app }: { app: App } = $props();
   const ed = app.editor;
-  const { enabled, mode, brush, mirror, selected } = ed;
+  const { enabled, selected } = ed;
   const scene = app.scene;
 
-  let modeValue = $state<string>('attach');
-  let brushValue = $state<string>('voxel');
-  $effect(() => { modeValue = $mode; });
-  $effect(() => { brushValue = $brush; });
 
   let size = $state([32, 32, 32]);
   const history = app.history.state;
@@ -83,32 +76,6 @@
   <p class="m-0 text-xs text-muted-foreground">Open a .vox or press New in the toolbar to start building.</p>
 {:else}
   <div class="grid min-w-0 gap-3 text-xs">
-    <div class="grid gap-1.5">
-      <Label class="text-xs text-muted-foreground">Click to</Label>
-      <ToggleGroup.Root type="single" variant="outline" size="sm" bind:value={modeValue} onValueChange={(v) => v && mode.set(v as EditMode)}>
-        <ToggleGroup.Item value="attach" title="Add voxels on the face you click (A)">Attach</ToggleGroup.Item>
-        <ToggleGroup.Item value="erase" title="Remove voxels (E)">Erase</ToggleGroup.Item>
-        <ToggleGroup.Item value="paint" title="Recolour voxels (P)">Paint</ToggleGroup.Item>
-        <ToggleGroup.Item value="move" title="Drag a model along the ground; Shift+drag moves it up and down (M)">Move</ToggleGroup.Item>
-      </ToggleGroup.Root>
-    </div>
-    <div class="grid gap-1.5" class:hidden={$mode === 'move'}>
-      <Label class="text-xs text-muted-foreground">Brush</Label>
-      <ToggleGroup.Root type="single" variant="outline" size="sm" bind:value={brushValue} onValueChange={(v) => v && brush.set(v as Brush)}>
-        <ToggleGroup.Item value="voxel" title="One voxel at a time; drag to draw (V)">Voxel</ToggleGroup.Item>
-        <ToggleGroup.Item value="box" title="Drag out a rectangle (B)">Box</ToggleGroup.Item>
-        <ToggleGroup.Item value="face" title="The whole same-coloured face you click (F)">Face</ToggleGroup.Item>
-        <ToggleGroup.Item value="line" title="Drag a line (L)">Line</ToggleGroup.Item>
-        <ToggleGroup.Item value="sphere" title="Drag out a ball from its centre (S)">Sphere</ToggleGroup.Item>
-      </ToggleGroup.Root>
-    </div>
-    <div class="flex items-center gap-1.5" class:hidden={$mode === 'move'}>
-      <Label class="mr-1 text-xs text-muted-foreground">Mirror</Label>
-      {#each ['x', 'y', 'z'] as const as axis (axis)}
-        <Toggle size="sm" variant="outline" pressed={$mirror[axis]} onPressedChange={(p) => mirror.update((m) => ({ ...m, [axis]: p }))} title="Mirror across the model's {axis.toUpperCase()} centre ({axis.toUpperCase()})">{axis.toUpperCase()}</Toggle>
-      {/each}
-    </div>
-
     <div class="grid min-w-0 gap-1.5 rounded-md border border-border p-2">
       {#if current}
         <div class="flex min-w-0 items-center justify-between gap-1">
