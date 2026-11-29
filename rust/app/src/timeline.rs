@@ -30,6 +30,8 @@ pub struct Cache {
     own: HashMap<i32, Vec<i32>>,
     /// Per transform: key frames of it and everything inside it.
     all: HashMap<i32, Vec<i32>>,
+    /// Per transform: keys kept aside while its stopwatch is off.
+    parked: HashMap<i32, Vec<i32>>,
     /// Per transform: the transforms directly inside it (when it holds a group).
     children: HashMap<i32, Vec<i32>>,
     /// Per transform: the transforms around it, outermost first (not the root).
@@ -46,6 +48,8 @@ pub struct State {
     pub keys: HashSet<(RowKey, i32)>,
     /// Dragging selected keys: where the drag started (x) and how many frames they've moved.
     pub key_drag: Option<(f32, i32)>,
+    /// Copied keys: source row, frames after the first copied key, and the value.
+    pub clip: Vec<(RowKey, i32, KeyValue)>,
     /// Show objects without keys too.
     pub all_objects: bool,
     pub cache: Cache,
@@ -55,7 +59,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, all_objects: false, cache: Cache::default(), generation: 1 }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, cache: Cache::default(), generation: 1 }
     }
 }
 
@@ -101,6 +105,10 @@ impl Cache {
                 stack.push((k, inner.clone()));
             }
             self.own.insert(id, frames_of(file, id));
+            let parked: Vec<i32> = crate::objects::parked_keys(file, id).into_iter().map(|k| k.0).collect();
+            if !parked.is_empty() {
+                self.parked.insert(id, parked);
+            }
             self.children.insert(id, kids);
             self.ancestors.insert(id, anc);
             order.push(id);
@@ -138,6 +146,13 @@ impl Cache {
     }
 }
 
+/// A copied key's value.
+#[derive(Clone)]
+pub enum KeyValue {
+    Object([i32; 3], magic_prism::vox::Rot3),
+    Camera(serde_json::Value),
+}
+
 /// One visible row.
 struct Row {
     key: RowKey,
@@ -149,6 +164,8 @@ struct Row {
     summary: Vec<i32>,
     can_open: bool,
     hidden: Option<bool>,
+    /// Keys kept aside while the stopwatch is off (drawn hollow).
+    parked: Vec<i32>,
 }
 
 impl MirrorApp {
@@ -164,7 +181,7 @@ impl MirrorApp {
         let c = &st.cache;
         let mut rows = vec![];
         let cam: Vec<i32> = self.camera_keys().iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
-        rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None });
+        rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None, parked: vec![] });
         let Some(s) = &self.scene else { return rows };
         let file = &s.baker.file;
         for (id, name, objects) in &c.layers {
@@ -177,6 +194,7 @@ impl MirrorApp {
                 summary: c.layer_frames.get(id).cloned().unwrap_or_default(),
                 can_open: !objects.is_empty(),
                 hidden: Some(file.hidden_layers.contains(id)),
+                parked: vec![],
             });
             if !open {
                 continue;
@@ -185,7 +203,8 @@ impl MirrorApp {
             let mut stack: Vec<(i32, usize)> = objects.iter().rev().map(|&o| (o, 1)).collect();
             while let Some((id, depth)) = stack.pop() {
                 let all = c.all.get(&id).cloned().unwrap_or_default();
-                if !st.all_objects && all.is_empty() && !self.editor.objects().contains(&id) {
+                let parked = c.parked.get(&id).cloned().unwrap_or_default();
+                if !st.all_objects && all.is_empty() && parked.is_empty() && !self.editor.objects().contains(&id) {
                     continue;
                 }
                 let kids = c.children.get(&id).cloned().unwrap_or_default();
@@ -198,6 +217,7 @@ impl MirrorApp {
                     summary: if open { vec![] } else { all },
                     can_open: !kids.is_empty(),
                     hidden: None,
+                    parked,
                 });
                 if open {
                     for &k in kids.iter().rev() {
@@ -291,8 +311,23 @@ impl MirrorApp {
                 Action::Seek(f) => self.set_time(f),
                 Action::Stopwatch(n) => {
                     let animated = crate::objects::is_animated(&self.scene.as_ref().unwrap().baker.file, n);
-                    self.edit_keys(|file, t| if animated { crate::objects::clear_keys(file, n, t) } else { crate::objects::add_key(file, n, t) });
+                    self.edit_keys(|file, t| {
+                        if animated {
+                            crate::objects::park_keys(file, n, t);
+                        } else if !crate::objects::unpark_keys(file, n) {
+                            crate::objects::add_key(file, n, t);
+                        }
+                    });
                     self.tl.keys.retain(|k| k.0 != RowKey::Node(n));
+                }
+                Action::ClearKeys(n) => {
+                    // The clicks before the triple-click toggled it; whatever state that left, clear it.
+                    self.edit_keys(|file, t| {
+                        crate::objects::unpark_keys(file, n);
+                        crate::objects::clear_keys(file, n, t);
+                    });
+                    self.tl.keys.retain(|k| k.0 != RowKey::Node(n));
+                    self.say("Deleted the keys");
                 }
                 Action::ToggleKey(RowKey::Camera) => {
                     if self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)) {
@@ -413,9 +448,19 @@ impl MirrorApp {
         if let RowKey::Node(n) = row.key {
             let animated = !row.keys.is_empty();
             let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
-            p.text(r.center(), egui::Align2::CENTER_CENTER, icons::TIMER, egui::FontId::proportional(13.0), if animated { Color32::from_rgb(0xff, 0xe0, 0x60) } else { theme::DIM.gamma_multiply(0.7) });
-            let tip = if animated { "Stop animating: remove every key (keeps the pose at this frame)" } else { "Animate: key the position at this frame; moving it then keys the frame you're on" };
-            if ui.interact(r, ui.make_persistent_id("timeline").with(("watch", row.key)), Sense::click()).on_hover_text(tip).clicked() {
+            let colour = if animated { Color32::from_rgb(0xff, 0xe0, 0x60) } else if !row.parked.is_empty() { Color32::from_rgb(0xff, 0xe0, 0x60).gamma_multiply(0.45) } else { theme::DIM.gamma_multiply(0.7) };
+            p.text(r.center(), egui::Align2::CENTER_CENTER, icons::TIMER, egui::FontId::proportional(13.0), colour);
+            let tip = if animated {
+                "Animation on. Click: switch off (the keys are kept). Triple-click: delete every key"
+            } else if !row.parked.is_empty() {
+                "Animation off, keys kept. Click: switch back on. Triple-click: delete the keys"
+            } else {
+                "Animate: key the position at this frame; moving it then keys the frame you're on"
+            };
+            let w = ui.interact(r, ui.make_persistent_id("timeline").with(("watch", row.key)), Sense::click()).on_hover_text(tip);
+            if w.triple_clicked() {
+                actions.push(Action::ClearKeys(n));
+            } else if w.clicked() {
                 actions.push(Action::Stopwatch(n));
             }
             x += 20.0;
@@ -456,6 +501,11 @@ impl MirrorApp {
         p.line_segment([Pos2::new(rect.left() + NAMES, rect.top()), Pos2::new(rect.left() + NAMES, rect.bottom())], Stroke::new(1.0, theme::RULE));
         // Track side: ticks for what's inside, diamonds for the row's own keys.
         let tp = ui.painter_at(Rect::from_min_max(Pos2::new(track.left(), rect.top()), rect.right_bottom()));
+        for f in &row.parked {
+            let c = Pos2::new(x_of(*f as f32), cy);
+            let d = 4.0;
+            tp.add(egui::Shape::closed_line(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)], Stroke::new(1.0, theme::DIM)));
+        }
         for f in &row.summary {
             let x = x_of(*f as f32);
             tp.line_segment([Pos2::new(x, cy - 4.0), Pos2::new(x, cy + 4.0)], Stroke::new(1.5, theme::DIM));
@@ -538,6 +588,7 @@ enum Action {
     Seek(i32),
     Select(i32),
     Stopwatch(i32),
+    ClearKeys(i32),
     ToggleKey(RowKey),
     /// Select a key (adding to the selection with Shift/Ctrl).
     KeyPick(RowKey, i32, bool),
@@ -577,6 +628,77 @@ impl MirrorApp {
             });
         }
         self.say(format!("Deleted {} key{}", keys.len(), if keys.len() == 1 { "" } else { "s" }));
+    }
+
+    /// Copy the selected keys (Ctrl+C over the timeline).
+    pub fn copy_keys(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let base = self.tl.keys.iter().map(|k| k.1).min().unwrap_or(0);
+        let cam = self.camera_keys();
+        let mut clip = vec![];
+        for (row, f) in &self.tl.keys {
+            let v = match row {
+                RowKey::Camera => cam.iter().find(|k| k["frame"].as_f64() == Some(*f as f64)).cloned().map(KeyValue::Camera),
+                RowKey::Node(n) => crate::objects::key_value(&s.baker.file, *n, *f).map(|(t, r)| KeyValue::Object(t, r)),
+                RowKey::Layer(_) => None,
+            };
+            if let Some(v) = v {
+                clip.push((*row, f - base, v));
+            }
+        }
+        let n = clip.len();
+        self.tl.clip = clip;
+        self.say(format!("Copied {n} key{}", if n == 1 { "" } else { "s" }));
+    }
+
+    /// Paste copied keys at the current frame (Ctrl+V over the timeline). Keys copied from one
+    /// object go onto every selected object (or back onto that object); keys from several rows go
+    /// back onto their own rows. Values are pasted as they were (positions, not offsets).
+    pub fn paste_keys(&mut self) {
+        if self.tl.clip.is_empty() {
+            return;
+        }
+        let t = self.time;
+        let sources: HashSet<RowKey> = self.tl.clip.iter().map(|c| c.0).collect();
+        let object_sources: Vec<i32> = sources.iter().filter_map(|r| if let RowKey::Node(n) = r { Some(*n) } else { None }).collect();
+        let selected = self.editor.objects();
+        let retarget = object_sources.len() == 1 && !selected.is_empty();
+        let clip = self.tl.clip.clone();
+        let mut pasted = HashSet::new();
+        // Camera keys.
+        let cam: Vec<(i32, serde_json::Value)> = clip.iter().filter_map(|c| if let KeyValue::Camera(v) = &c.2 { Some((t + c.1, v.clone())) } else { None }).collect();
+        if !cam.is_empty() {
+            let mut keys = self.camera_keys();
+            for (f, v) in &cam {
+                keys.retain(|k| k["frame"].as_f64() != Some(*f as f64));
+                let mut v = v.clone();
+                v["frame"] = serde_json::json!(f);
+                keys.push(v);
+                pasted.insert((RowKey::Camera, *f));
+            }
+            keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
+            self.set_camera_keys(keys);
+        }
+        // Object keys.
+        let mut writes: Vec<(i32, i32, [i32; 3], magic_prism::vox::Rot3)> = vec![];
+        for (row, off, v) in &clip {
+            let (RowKey::Node(src), KeyValue::Object(tr, rot)) = (row, v) else { continue };
+            let targets = if retarget { selected.clone() } else { vec![*src] };
+            for n in targets {
+                writes.push((n, t + off, *tr, *rot));
+                pasted.insert((RowKey::Node(n), t + off));
+            }
+        }
+        if !writes.is_empty() {
+            self.edit_keys(|file, _| {
+                for (n, f, tr, rot) in &writes {
+                    crate::objects::put_key(file, *n, *f, *tr, *rot);
+                }
+            });
+        }
+        let n = pasted.len();
+        self.tl.keys = pasted;
+        self.say(format!("Pasted {n} key{} at frame {t}", if n == 1 { "" } else { "s" }));
     }
 
     /// Move the selected keys by `delta` frames (not before frame 0).

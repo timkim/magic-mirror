@@ -958,13 +958,34 @@ impl MirrorApp {
         }
         // Voxel copy and paste only when the mouse is over the view, so Ctrl+C on selected text
         // (the assistant's replies, labels) copies the text.
-        if self.over_view && cmd && k(egui::Key::C) {
+        // With the clipboard on, egui turns Ctrl+C / X / V into Copy / Cut / Paste events rather
+        // than key presses, so look for both.
+        let (copy, cut, paste) = ctx.input(|i| {
+            let ev = |f: &dyn Fn(&egui::Event) -> bool| i.events.iter().any(f);
+            (
+                (cmd && i.key_pressed(egui::Key::C)) || ev(&|e| matches!(e, egui::Event::Copy)),
+                (cmd && i.key_pressed(egui::Key::X)) || ev(&|e| matches!(e, egui::Event::Cut)),
+                (cmd && i.key_pressed(egui::Key::V)) || ev(&|e| matches!(e, egui::Event::Paste(_))),
+            )
+        });
+        // Away from the view, they copy and paste timeline keys.
+        if !self.over_view && copy && !self.tl.keys.is_empty() {
+            self.copy_keys();
+            // Something on the system clipboard, so the next Ctrl+V comes through as a paste.
+            ctx.copy_text(format!("{} Magic Mirror keys", self.tl.clip.len()));
+        }
+        if !self.over_view && paste && !self.tl.clip.is_empty() {
+            self.paste_keys();
+        }
+        if self.over_view && copy {
             self.copy();
+            ctx.copy_text("Magic Mirror voxels".into());
         }
-        if self.over_view && cmd && k(egui::Key::X) {
+        if self.over_view && cut {
             self.cut();
+            ctx.copy_text("Magic Mirror voxels".into());
         }
-        if self.over_view && cmd && k(egui::Key::V) {
+        if self.over_view && paste {
             self.paste();
         }
         if let (true, Some(s)) = (self.editor.editing.is_some(), &self.scene) {
