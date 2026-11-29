@@ -23,6 +23,7 @@ mod panels;
 mod schema;
 mod assistant;
 mod theme;
+mod timeline;
 mod tools;
 mod update;
 mod view;
