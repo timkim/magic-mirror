@@ -1,12 +1,18 @@
 <script lang="ts">
-  // Outlines over the render: the model being edited and what the brush would change.
+  // Over the render: outlines (the selection, the open group, what a click would pick, what a
+  // brush would change) and a breadcrumb saying where you are, like
+  // Scene › Downtown › 64_ind_1 — Editing voxels. Click a crumb to step back out to it.
   import type { App } from '../../app';
   import { project } from '../../edit/pick';
   import type { Vec3 } from '../../render/renderer';
+  import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 
   let { app }: { app: App } = $props();
-  const { preview, enabled } = app.editor;
+  const ed = app.editor;
+  const { preview, enabled, focus, selected } = ed;
   const size = app.outputSize;
+  const scene = app.scene;
+  const history = app.history.state;
 
   // Re-project when the camera moves.
   let tick = $state(0);
@@ -15,8 +21,8 @@
   const EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
   let lines = $derived.by(() => {
     void tick;
-    if (!$enabled || !app.grid) return [];
-    const cam = app.editor.host.cameraFrame();
+    if (!$scene || !app.grid) return [];
+    const cam = ed.host.cameraFrame();
     if (!cam) return [];
     const [w, h] = $size;
     const out: { d: string; kind: string }[] = [];
@@ -34,12 +40,63 @@
     }
     return out;
   });
+
+  const STYLE: Record<string, { stroke: string; width: number; dash?: string }> = {
+    model: { stroke: 'var(--primary)', width: 1.75 },
+    editing: { stroke: 'var(--primary)', width: 1.25, dash: '5 3' },
+    focus: { stroke: 'rgba(255,255,255,0.35)', width: 1, dash: '3 4' },
+    hover: { stroke: 'rgba(255,255,255,0.6)', width: 1 },
+    target: { stroke: '#facc15', width: 1.5 },
+  };
+
+  let crumbs = $derived.by(() => {
+    void $history;
+    if (!$scene) return [];
+    const ids = [...$focus];
+    if ($selected !== null) ids.push($selected);
+    return ids.map((id) => ({ id, name: ed.nameOf(id), group: ed.isGroup(id) }));
+  });
+
+  function toTop() {
+    ed.enabled.set(false);
+    ed.focus.set([]);
+    ed.select(null);
+  }
 </script>
 
 {#if lines.length}
   <svg class="pointer-events-none absolute inset-0 size-full" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
     {#each lines as l, i (i)}
-      <path d={l.d} fill="none" vector-effect="non-scaling-stroke" stroke={l.kind === 'model' ? 'rgba(255,255,255,0.55)' : '#facc15'} stroke-width={l.kind === 'model' ? 1 : 1.5} stroke-dasharray={l.kind === 'model' ? '4 3' : undefined} />
+      {@const st = STYLE[l.kind === 'model' && $enabled ? 'editing' : l.kind]}
+      <path d={l.d} fill="none" vector-effect="non-scaling-stroke" style:stroke={st.stroke} stroke-width={st.width} stroke-dasharray={st.dash} />
     {/each}
   </svg>
+{/if}
+
+{#if $scene}
+  <nav
+    class="absolute bottom-2 left-2 flex max-w-[calc(100%-1rem)] items-center gap-0.5 rounded-md border border-border bg-card/85 py-0.5 pr-1 pl-0.5 text-xs shadow backdrop-blur"
+    aria-label="Where you are"
+    onpointerdown={(e) => e.stopPropagation()}
+    ondblclick={(e) => e.stopPropagation()}
+  >
+    <button type="button" class="rounded px-1.5 py-0.5 hover:bg-muted {crumbs.length ? 'text-muted-foreground' : 'font-medium'}" onclick={toTop} title="Back to the whole scene">Scene</button>
+    {#each crumbs as c, i (c.id)}
+      <ChevronRightIcon class="size-3 shrink-0 text-muted-foreground" />
+      <button
+        type="button"
+        class="min-w-0 truncate rounded px-1.5 py-0.5 hover:bg-muted {i === crumbs.length - 1 ? 'font-medium' : 'text-muted-foreground'}"
+        onclick={() => ed.select(c.id)}
+        title={c.group ? `Group ${c.name}` : `Model ${c.name}`}
+      >{c.name}</button>
+    {/each}
+    {#if $enabled}
+      <span class="ml-1 shrink-0 rounded bg-primary px-1.5 py-0.5 font-medium text-primary-foreground">Editing voxels</span>
+      <span class="ml-1.5 shrink-0 text-muted-foreground">Esc to finish</span>
+    {:else if $selected !== null}
+      <span class="ml-1.5 shrink-0 text-muted-foreground">{ed.isGroup($selected) ? 'Double-click to open' : 'Double-click to edit'}</span>
+    {:else if $focus.length}
+      <span class="ml-1.5 shrink-0 text-muted-foreground">Esc to close the group</span>
+    {/if}
+  </nav>
 {/if}

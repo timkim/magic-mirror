@@ -28,9 +28,11 @@ function parseArgs(argv: string[]) {
   let settingsFile: string | undefined;
   let dumpSettings: string | undefined;
   let model = false;
+  let focus: number[] | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--model') model = true;
+    else if (a === '--focus') focus = argv[++i].split(',').map(Number);
     else if (a === '--samples') samples = Number(argv[++i]);
     else if (a === '--frame') frame = Number(argv[++i]);
     else if (a === '--hdr') hdr = argv[++i];
@@ -41,10 +43,10 @@ function parseArgs(argv: string[]) {
     else pos.push(a);
   }
   if (pos.length < 2) {
-    console.error('usage: render-headless <in.vox> <out.png> [--samples N] [--frame N | --frames A-B] [--hdr sky.hdr] [--settings snapshot.json] [--set key=value] [--model]');
+    console.error('usage: render-headless <in.vox> <out.png> [--samples N] [--frame N | --frames A-B] [--hdr sky.hdr] [--settings snapshot.json] [--set key=value] [--model [--focus x0,y0,z0,x1,y1,z1]]');
     process.exit(1);
   }
-  return { input: pos[0], output: pos[1], samples, frame, sets, hdr, frames, settingsFile, dumpSettings, model };
+  return { input: pos[0], output: pos[1], samples, frame, sets, hdr, frames, settingsFile, dumpSettings, model, focus };
 }
 
 /** frames/city_####.png → frames/city_0007.png; without #### the number goes before .png */
@@ -92,6 +94,7 @@ export async function main() {
     renderer.setEnvironment(loadHdrEnvironment(readFileSync(args.hdr)));
   }
   renderer.resize(w, h);
+  if (args.focus) renderer.setFocus({ lo: args.focus.slice(0, 3), hi: args.focus.slice(3, 6) });
 
   const [first, last] = args.frames ?? [args.frame, args.frame];
   for (let f = first; f <= last; f++) {

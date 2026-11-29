@@ -43,7 +43,7 @@
   });
 
   const s = app.settings;
-  let drag: { x: number; y: number; pan: boolean } | null = null;
+  let drag: { x: number; y: number; pan: boolean; moved: number; button: number } | null = null;
   let toolDrag: (typeof app.viewportTools)[number] | null = null;
   const activeTool = () => app.viewportTools.find((t) => t.active()) ?? null;
 
@@ -61,13 +61,15 @@
         toolDrag = tool;
         return;
       }
-      drag = { x: e.clientX, y: e.clientY, pan: e.button === 1 || (e.button === 2 && e.shiftKey) };
+      drag = { x: e.clientX, y: e.clientY, pan: e.button === 1 || (e.button === 2 && e.shiftKey), moved: 0, button: e.button };
       return;
     }
-    drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey };
+    drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey, moved: 0, button: e.button };
   }
 
   function pointerup(e: PointerEvent) {
+    // A left click on empty space that didn't orbit.
+    if (drag && drag.button === 0 && drag.moved < 4) activeTool()?.click?.(...uv(e), e);
     toolDrag?.pointerUp(e);
     toolDrag = null;
     drag = null;
@@ -80,6 +82,7 @@
       return;
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.moved += Math.abs(dx) + Math.abs(dy);
     drag.x = e.clientX;
     drag.y = e.clientY;
     if (drag.pan) {
@@ -141,6 +144,10 @@
     onpointermove={pointermove}
     onpointerup={pointerup}
     onpointerleave={() => activeTool()?.leave?.()}
+    ondblclick={(e) => {
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      if (e.button === 0) activeTool()?.doubleClick?.((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, r.width / r.height, e);
+    }}
     oncontextmenu={(e) => e.preventDefault()}
     onwheel={wheel}
   >

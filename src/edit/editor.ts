@@ -1,5 +1,7 @@
-// The voxel editor, modelled on MagicaVoxel's model mode: pick a model, then Attach, Erase or
-// Paint with a Voxel, Box, Face, Line or Sphere brush, optionally mirrored, or Move it. Every
+// The voxel editor, modelled on MagicaVoxel. In the world view a click selects an object (or the
+// whole group it's in) and dragging it moves it; double-click opens a group, one level at a time,
+// down to a single model, and double-clicking a model starts editing its voxels: Attach, Erase or
+// Paint with a Voxel, Box, Face, Line or Sphere brush, optionally mirrored. Esc steps back out. Every
 // change is an undoable command, and the same methods (setVoxels, setColor, setMaterial,
 // addModel, moveObject, rotateObject, resizeModel, setObject, setLayer) are what scripts and
 // the AI assistant call.
@@ -55,17 +57,21 @@ type Diff = Map<number, [number, number]>;
 
 export interface Preview {
   /** World-space inclusive voxel boxes to outline. */
-  boxes: { min: V3; max: V3; kind: 'target' | 'model' }[];
+  /** model = the selection, focus = the open group, hover = what a click would select, target = what a brush would change. */
+  boxes: { min: V3; max: V3; kind: 'target' | 'model' | 'focus' | 'hover' }[];
 }
 
 export class VoxelEditor {
+  /** Editing the selected model's voxels (MagicaVoxel's model edit); false = the world view. */
   readonly enabled = writable(false);
+  /** Groups opened with double-click, outermost first (transform node ids). */
+  readonly focus = writable<number[]>([]);
   readonly mode = writable<EditMode>('attach');
   readonly brush = writable<Brush>('voxel');
   /** Palette index used to attach and paint. */
   readonly color = writable(1);
   readonly mirror = writable({ x: false, y: false, z: false });
-  /** The object being edited: the id of its transform node. */
+  /** The selected object or group at the current level: the id of its transform node. */
   readonly selected = writable<number | null>(null);
   readonly preview = writable<Preview>({ boxes: [] });
 
@@ -80,6 +86,8 @@ export class VoxelEditor {
     this.volumes.clear();
     this.stroke = null;
     this.selected.set(null);
+    this.focus.set([]);
+    this.enabled.set(false);
     this.preview.set({ boxes: [] });
   }
 
@@ -105,12 +113,107 @@ export class VoxelEditor {
     return this.host.placements().filter((p) => p.nodeId === id || p.path?.includes(id));
   }
 
-  /** Select an object (by transform node id) and say so in the status bar. */
-  select(nodeId: number | null) {
+  /**
+   * Select an object or group (by transform node id). The open groups follow it, so selecting
+   * something from the outliner opens the groups it's in. Selecting something else stops editing.
+   */
+  select(nodeId: number | null, opts: { edit?: boolean } = {}) {
+    if (nodeId !== get(this.selected)) this.enabled.set(false);
     this.selected.set(nodeId);
-    const node = nodeId === null ? undefined : this.host.file?.nodes.get(nodeId);
-    if (node) this.host.setStatus('msg', `Selected ${node.attrs._name ?? (this.selectedPlacement() ? `model ${this.selectedPlacement()!.modelId}` : `group ${nodeId}`)}`);
+    if (nodeId !== null && this.host.file) this.focus.set(this.ancestors(nodeId));
+    if (opts.edit && nodeId !== null && !this.isGroup(nodeId)) this.enabled.set(true);
+    if (nodeId !== null) this.host.setStatus('msg', `${get(this.enabled) ? 'Editing' : 'Selected'} ${this.nameOf(nodeId)}`);
     this.preview.set({ boxes: this.modelBox() });
+  }
+
+  /** A transform's display name. */
+  nameOf(nodeId: number): string {
+    const file = this.host.file;
+    const n = file?.nodes.get(nodeId);
+    if (n?.kind !== 'transform') return `node ${nodeId}`;
+    if (n.attrs._name) return n.attrs._name;
+    const c = file!.nodes.get(n.childId);
+    return c?.kind === 'group' ? `group ${nodeId}` : `model ${c?.kind === 'shape' ? c.models[0]?.modelId : nodeId}`;
+  }
+
+  /** True for a transform that holds a group (rather than a model). */
+  isGroup(nodeId: number): boolean {
+    const n = this.host.file?.nodes.get(nodeId);
+    return n?.kind === 'transform' && this.host.file!.nodes.get(n.childId)?.kind === 'group';
+  }
+
+  /** Group transforms containing a node, outermost first (the root isn't included). */
+  ancestors(nodeId: number): number[] {
+    const file = this.host.file!;
+    const out: number[] = [];
+    let id = nodeId;
+    for (let guard = 0; guard < 256; guard++) {
+      const g = this.parentGroup(id);
+      if (!g) break;
+      let owner: number | undefined;
+      for (const n of file.nodes.values()) if (n.kind === 'transform' && n.childId === g.id) owner = n.id;
+      if (owner === undefined || owner === 0) break;
+      out.unshift(owner);
+      id = owner;
+    }
+    return out;
+  }
+
+  /** The object or group a placed model belongs to at the current level (null if it's outside the open group). */
+  levelOf(p: PlacedModel, focus = get(this.focus)): number | null {
+    const path = p.path ?? (p.nodeId !== undefined ? [0, p.nodeId] : []);
+    const start = focus.length ? path.indexOf(focus[focus.length - 1]) : 0;
+    if (start < 0) return null;
+    return path[start + 1] ?? null;
+  }
+
+  /** Open a group, or start editing a model (default: the selection). */
+  enter(nodeId = get(this.selected)) {
+    if (nodeId === null) return;
+    if (this.isGroup(nodeId)) {
+      this.selected.set(null);
+      this.enabled.set(false);
+      this.focus.set([...this.ancestors(nodeId), nodeId]);
+      this.host.setStatus('msg', `Opened ${this.nameOf(nodeId)}: click to pick inside it, Esc to close it`);
+      this.preview.set({ boxes: [] });
+    } else this.select(nodeId, { edit: true });
+  }
+
+  /**
+   * A tool was picked: start editing if a model is selected; otherwise say how to get to one.
+   * Returns true when editing.
+   */
+  useTool(): boolean {
+    const sel = get(this.selected);
+    if (get(this.enabled)) return true;
+    if (sel !== null && !this.isGroup(sel)) {
+      this.select(sel, { edit: true });
+      return true;
+    }
+    this.host.setStatus('msg', sel === null ? 'Double-click a model to edit its voxels' : 'That\'s a group: double-click it to open it, then double-click a model');
+    return false;
+  }
+
+  /** Step back out one level: stop editing, then close the innermost group, then deselect. */
+  exit() {
+    if (get(this.enabled)) {
+      this.enabled.set(false);
+      this.host.setStatus('msg', `Stopped editing ${this.nameOf(get(this.selected)!)}`);
+    } else {
+      const f = get(this.focus);
+      if (f.length) this.select(f[f.length - 1]);
+      else this.select(null);
+    }
+    this.preview.set({ boxes: this.modelBox() });
+  }
+
+  /** World-space box of the open group (null at the top level). */
+  focusBox(): { lo: V3; hi: V3 } | null {
+    const f = get(this.focus);
+    const ps = get(this.enabled) ? this.selectionPlacements() : f.length ? this.host.placements().filter((p) => p.path?.includes(f[f.length - 1])) : [];
+    if (!ps.length || !this.host.file) return null;
+    const bs = ps.map((p) => placementBounds(this.host.file!, p));
+    return { lo: [0, 1, 2].map((i) => Math.min(...bs.map((b) => b.lo[i]))) as V3, hi: [0, 1, 2].map((i) => Math.max(...bs.map((b) => b.hi[i]))) as V3 };
   }
 
   // ---- Scripting / assistant API -------------------------------------------------------
@@ -664,11 +767,43 @@ export class VoxelEditor {
     }
   }
 
-  /** Pointer pressed on the render (u, v in 0..1). Returns true if the editor used it. */
+  /** Boxes around a set of placed models. */
+  private boundsOf(ps: PlacedModel[]): { min: V3; max: V3 } | null {
+    if (!ps.length || !this.host.file) return null;
+    const bs = ps.map((p) => placementBounds(this.host.file!, p));
+    return { min: [0, 1, 2].map((i) => Math.min(...bs.map((b) => b.lo[i]))) as V3, max: [0, 1, 2].map((i) => Math.max(...bs.map((b) => b.hi[i]))) as V3 };
+  }
+
+  /** The object a click on this placed model picks: at the open level, or the nearest enclosing level. */
+  private pickLevel(p: PlacedModel): number | null {
+    let f = get(this.focus);
+    let node = this.levelOf(p, f);
+    while (node === null && f.length) {
+      f = f.slice(0, -1);
+      node = this.levelOf(p, f);
+    }
+    return node;
+  }
+
+  private startMove(nodeId: number, r: { origin: V3; dir: V3 }, hit: GridHit | null, vertical: boolean) {
+    // Drag on the horizontal plane through the clicked point; with Shift, up and down.
+    const t = hit ? hit.t : 0;
+    const at = [0, 1, 2].map((i) => r.origin[i] + r.dir[i] * t) as V3;
+    let axis = 2, plane = hit ? at[2] : this.host.grid!.origin[2];
+    if (vertical) {
+      const cam = this.host.cameraFrame()!;
+      axis = Math.abs(cam.forward[0]) > Math.abs(cam.forward[1]) ? 0 : 1;
+      plane = at[axis];
+    }
+    const from = planeCell(r.origin, r.dir, axis, plane);
+    if (from) this.moving = { nodeId, axis, plane, from, delta: [0, 0, 0] };
+  }
+
+  /** Pointer pressed on the render (u, v in 0..1). Returns true if the editor used it; false lets the view orbit. */
   pointerDown(u: number, v: number, aspect: number, e: { ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean }): boolean {
-    if (!get(this.enabled) || !this.host.grid) return false;
+    if (!this.host.grid || !this.host.file) return false;
     const r = this.ray(u, v, aspect);
-    if (!r) return true;
+    if (!r) return false;
     const hit = castRay(this.host.grid, r.origin, r.dir);
     if (e.altKey) {
       // Eyedropper.
@@ -679,34 +814,30 @@ export class VoxelEditor {
       return true;
     }
     const owner = hit && !hit.ground ? this.ownerOf(hit.cell) : null;
-    const mode = get(this.mode), brush = get(this.brush);
-    // Ctrl+click picks another model; with nothing picked, a click picks (Move picks and drags).
-    if (e.ctrlKey || e.metaKey || (get(this.selected) === null && mode !== 'move')) {
-      if (owner?.nodeId !== undefined) this.select(owner.nodeId);
+    if (!get(this.enabled)) {
+      // World view: a click selects at the open level; dragging the selection moves it.
+      // Empty space orbits (a click there without dragging deselects; see click()).
+      if (!owner) return false;
+      const node = this.pickLevel(owner);
+      if (node === null) return false;
+      if (node !== get(this.selected)) this.select(node);
+      this.startMove(node, r, hit, !!e.shiftKey);
+      return true;
+    }
+    // Editing a model. Ctrl+click jumps to editing another one.
+    if (e.ctrlKey || e.metaKey) {
+      if (owner?.nodeId !== undefined) this.select(owner.nodeId, { edit: true });
       this.hover(u, v, aspect);
       return true;
     }
+    if (!hit) return false;
+    const mode = get(this.mode), brush = get(this.brush);
+    const p = this.selectedPlacement();
+    if (!p) return false;
     if (mode === 'move') {
-      // Clicking part of the selected group keeps the group; anything else selects that object.
-      const sel = get(this.selected);
-      if (owner?.nodeId !== undefined && owner.nodeId !== sel && !(sel !== null && owner.path?.includes(sel))) this.select(owner.nodeId);
-      const nodeId = get(this.selected);
-      if (nodeId === null || !this.selectionPlacements().length) return true;
-      // Drag on the horizontal plane through the clicked point; with Shift, up and down.
-      const t = hit ? hit.t : 0;
-      const at = [0, 1, 2].map((i) => r.origin[i] + r.dir[i] * t) as V3;
-      let axis = 2, plane = hit ? at[2] : this.host.grid.origin[2];
-      if (e.shiftKey) {
-        const cam = this.host.cameraFrame()!;
-        axis = Math.abs(cam.forward[0]) > Math.abs(cam.forward[1]) ? 0 : 1;
-        plane = at[axis];
-      }
-      const from = planeCell(r.origin, r.dir, axis, plane);
-      if (from) this.moving = { nodeId, axis, plane, from, delta: [0, 0, 0] };
+      this.startMove(p.nodeId!, r, hit, !!e.shiftKey);
       return true;
     }
-    const p = this.selectedPlacement();
-    if (!p || !hit) return true;
     const names = { attach: 'Attach', erase: 'Erase', paint: 'Paint', move: 'Move' };
     this.stroke = { modelId: p.modelId, diff: new Map(), label: `${names[mode]} (${brush})` };
     const base: V3 = mode === 'attach' ? [hit.cell[0] + hit.normal[0], hit.cell[1] + hit.normal[1], hit.cell[2] + hit.normal[2]] : hit.cell;
@@ -717,6 +848,33 @@ export class VoxelEditor {
     return true;
   }
 
+  /** A click that didn't drag, on empty space (the editor didn't take the press). */
+  click() {
+    if (!get(this.enabled) && get(this.selected) !== null) this.select(null);
+  }
+
+  /** Double-click: open the group under the cursor, or start editing the model; on empty space, step out. */
+  doubleClick(u: number, v: number, aspect: number) {
+    if (!this.host.grid || !this.host.file) return;
+    const r = this.ray(u, v, aspect);
+    const hit = r && castRay(this.host.grid, r.origin, r.dir);
+    const owner = hit && !hit.ground ? this.ownerOf(hit.cell) : null;
+    if (get(this.enabled)) {
+      if (owner?.nodeId !== undefined && owner.nodeId !== get(this.selected)) this.select(owner.nodeId, { edit: true });
+      else if (!owner) this.exit();
+      return;
+    }
+    if (!owner) return this.exit();
+    const node = this.pickLevel(owner);
+    if (node === null) return;
+    if (this.isGroup(node)) {
+      this.enter(node);
+      const inner = this.levelOf(owner);
+      if (inner !== null) this.select(inner);
+    } else this.select(node, { edit: true });
+    this.hover(u, v, aspect);
+  }
+
   pointerMove(u: number, v: number, aspect: number) {
     const r = this.ray(u, v, aspect);
     if (this.moving && r) {
@@ -724,9 +882,9 @@ export class VoxelEditor {
       const now = planeCell(r.origin, r.dir, m.axis, m.plane);
       if (!now) return;
       m.delta = m.axis === 2 ? [now[0] - m.from[0], now[1] - m.from[1], 0] : [0, 0, now[2] - m.from[2]];
-      const box = this.modelBox()[0];
-      if (box) this.preview.set({ boxes: [box, { min: box.min.map((x, i) => x + m.delta[i]) as V3, max: box.max.map((x, i) => x + m.delta[i]) as V3, kind: 'target' }] });
-      this.host.setStatus('msg', `Move by ${m.delta.join(', ')}`);
+      const box = this.boundsOf(this.selectionPlacementsOf(m.nodeId));
+      if (box) this.preview.set({ boxes: [...this.modelBox(), { min: box.min.map((x, i) => x + m.delta[i]) as V3, max: box.max.map((x, i) => x + m.delta[i]) as V3, kind: 'target' }] });
+      if (m.delta.some((d) => d !== 0)) this.host.setStatus('msg', `Move by ${m.delta.join(', ')}`);
       return;
     }
     if (!this.stroke) return this.hover(u, v, aspect);
@@ -760,7 +918,7 @@ export class VoxelEditor {
     if (this.moving) {
       const m = this.moving;
       this.moving = null;
-      if (m.delta.some((d) => d !== 0)) this.moveObject(m.nodeId, m.delta, `Move ${this.host.file?.nodes.get(m.nodeId)?.attrs._name ?? 'object'} by ${m.delta.join(', ')}`);
+      if (m.delta.some((d) => d !== 0)) this.moveObject(m.nodeId, m.delta, `Move ${this.nameOf(m.nodeId)} by ${m.delta.join(', ')}`);
       this.preview.set({ boxes: this.modelBox() });
       return;
     }
@@ -778,41 +936,44 @@ export class VoxelEditor {
     this.preview.set({ boxes: this.modelBox() });
   }
 
+  /** Outlines that stay up: the open group, and the selection. */
   private modelBox(): Preview['boxes'] {
-    const ps = this.selectionPlacements();
-    if (!ps.length || !this.host.file) return [];
-    const bs = ps.map((p) => placementBounds(this.host.file!, p));
-    return [{ min: [0, 1, 2].map((i) => Math.min(...bs.map((b) => b.lo[i]))) as V3, max: [0, 1, 2].map((i) => Math.max(...bs.map((b) => b.hi[i]))) as V3, kind: 'model' }];
+    const out: Preview['boxes'] = [];
+    if (!this.host.file) return out;
+    if (!get(this.enabled) && get(this.focus).length) {
+      const f = this.focusBox();
+      if (f) out.push({ min: f.lo, max: f.hi, kind: 'focus' });
+    }
+    const sel = this.boundsOf(this.selectionPlacements());
+    if (sel) out.push({ ...sel, kind: 'model' });
+    return out;
   }
 
   hover(u: number, v: number, aspect: number) {
-    if (!get(this.enabled) || !this.host.grid) return;
+    if (!this.host.grid || !this.host.file) return;
     const r = this.ray(u, v, aspect);
     const boxes = this.modelBox();
     const hit = r && castRay(this.host.grid, r.origin, r.dir);
+    if (!get(this.enabled)) {
+      // World view: outline what a click would select.
+      const owner = hit && !hit.ground ? this.ownerOf(hit.cell) : null;
+      const node = owner ? this.pickLevel(owner) : null;
+      if (node !== null && node !== get(this.selected)) {
+        const b = this.boundsOf(this.selectionPlacementsOf(node));
+        if (b) boxes.push({ ...b, kind: 'hover' });
+      }
+      this.preview.set({ boxes });
+      return;
+    }
     const p = this.selectedPlacement();
-    if (hit) {
-      if (!p) {
-        const owner = hit.ground ? null : this.ownerOf(hit.cell);
-        if (owner) {
-          const b = placementBounds(this.host.file!, owner);
-          boxes.push({ min: b.lo as V3, max: b.hi as V3, kind: 'target' });
-        }
-      } else if (get(this.mode) === 'move') {
-        const owner = hit.ground ? null : this.ownerOf(hit.cell);
-        if (owner && owner.nodeId !== p.nodeId && !owner.path?.includes(get(this.selected)!)) {
-          const b = placementBounds(this.host.file!, owner);
-          boxes.push({ min: b.lo as V3, max: b.hi as V3, kind: 'target' });
-        }
-      } else {
-        const cells = this.mirrored(p.modelId, this.targets(p, hit, get(this.mode), get(this.brush) === 'face' ? 'face' : 'voxel'));
-        if (cells.length) {
-          const w = cells.slice(0, 4096).map((c) => this.toWorld(p, c));
-          if (get(this.brush) === 'face') {
-            const lo = [0, 1, 2].map((i) => Math.min(...w.map((c) => c[i]))) as V3, hi = [0, 1, 2].map((i) => Math.max(...w.map((c) => c[i]))) as V3;
-            boxes.push({ min: lo, max: hi, kind: 'target' });
-          } else for (const c of w) boxes.push({ min: c, max: c, kind: 'target' });
-        }
+    if (hit && p && get(this.mode) !== 'move') {
+      const cells = this.mirrored(p.modelId, this.targets(p, hit, get(this.mode), get(this.brush) === 'face' ? 'face' : 'voxel'));
+      if (cells.length) {
+        const w = cells.slice(0, 4096).map((c) => this.toWorld(p, c));
+        if (get(this.brush) === 'face') {
+          const lo = [0, 1, 2].map((i) => Math.min(...w.map((c) => c[i]))) as V3, hi = [0, 1, 2].map((i) => Math.max(...w.map((c) => c[i]))) as V3;
+          boxes.push({ min: lo, max: hi, kind: 'target' });
+        } else for (const c of w) boxes.push({ min: c, max: c, kind: 'target' });
       }
     }
     this.preview.set({ boxes });

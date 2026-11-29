@@ -42,27 +42,29 @@
     return `rgb(${p[$color * 4]},${p[$color * 4 + 1]},${p[$color * 4 + 2]})`;
   });
 
+  // Picking a tool starts editing the selected model; with no model selected the tool is just
+  // remembered (shown outlined) for when you start.
   function pickMode(m: EditMode) {
     mode.set(m);
-    if ($scene) enabled.set(true);
+    if ($scene) ed.useTool();
   }
   function pickBrush(b: Brush) {
     brush.set(b);
     if ($mode === 'move') mode.set('attach');
-    if ($scene) enabled.set(true);
+    if ($scene) ed.useTool();
   }
 </script>
 
-{#snippet toolButton(active: boolean, label: string, key: string, help: string, Icon: Component, onclick: () => void, dim = false)}
+{#snippet toolButton(chosen: boolean, label: string, key: string, help: string, Icon: Component, onclick: () => void, dim = false)}
   <Tooltip.Root>
     <Tooltip.Trigger>
       {#snippet child({ props })}
         <button
           {...props}
           type="button"
-          class="grid size-9 place-items-center rounded-md transition-colors {active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'} {dim ? 'opacity-40' : ''}"
+          class="grid size-9 place-items-center rounded-md transition-colors {chosen && $enabled ? 'bg-primary text-primary-foreground' : chosen ? 'text-foreground ring-1 ring-primary/70 ring-inset' : 'text-muted-foreground hover:bg-muted hover:text-foreground'} {dim ? 'opacity-40' : ''}"
           aria-label="{label} ({key})"
-          aria-pressed={active}
+          aria-pressed={chosen}
           disabled={!$scene}
           {onclick}
         >
@@ -76,11 +78,11 @@
 
 <div class="grid grid-cols-3 justify-items-center gap-1 p-2">
   {#each modes as m (m.id)}
-    {@render toolButton($enabled && $mode === m.id, m.label, m.key, m.help, m.icon, () => pickMode(m.id))}
+    {@render toolButton($mode === m.id, m.label, m.key, m.help, m.icon, () => pickMode(m.id))}
   {/each}
   <div class="col-span-3 my-1 h-px w-full bg-border"></div>
   {#each brushes as b (b.id)}
-    {@render toolButton($enabled && $mode !== 'move' && $brush === b.id, b.label, b.key, b.help, b.icon, () => pickBrush(b.id), $mode === 'move')}
+    {@render toolButton($mode !== 'move' && $brush === b.id, b.label, b.key, b.help, b.icon, () => pickBrush(b.id), $mode === 'move')}
   {/each}
   <div class="col-span-3 my-1 h-px w-full bg-border"></div>
   <span class="col-span-3 justify-self-start px-0.5 text-xs text-muted-foreground" title="Mirror edits across the model's centre">Mirror</span>

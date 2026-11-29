@@ -58,21 +58,31 @@ The path tracer only runs in the Render view, so the model view leaves the GPU i
 
 ## Editing voxels
 
-Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. The palette is the column at the far left, and the tool column next to it (three buttons wide) holds the modes, brushes, mirroring and the current colour, with Layers underneath (picking a tool turns on editing; **Edit** in the toolbar or Tab toggles it). The timeline sits above the viewport and the Camera, Sun and Sky settings in a rail below it (click its title to fold it away). Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Scene, File render settings, the library, the remaining render settings and the farm. Click a model to edit it, then:
+Editing works like MagicaVoxel: a **world view** where you pick and arrange objects, and you open things up one level at a time down to a single model, whose voxels you then edit.
+
+- **Click** an object to select it; inside a group, a click picks the whole group. **Drag** the selection to move it (Shift+drag: up and down). Hovering outlines what a click would pick; clicking empty space deselects, and dragging there orbits.
+- **Double-click** a group to open it: the rest of the scene dims in the Model view, and clicks now pick what's inside. Keep double-clicking through nested groups until you reach a model.
+- **Double-click a model** (or Tab, or pick a tool) to edit its voxels. Its outline turns dashed, everything else dims, and the breadcrumb at the bottom-left of the view says **Editing voxels**.
+- **Esc** steps back out one level: stop editing, then close the group, then deselect. The breadcrumb (Scene › group › model) shows where you are; click any part of it to jump back there.
+
+The palette is the column at the far left, and the tool column next to it (three buttons wide) holds the modes, brushes, mirroring and the current colour, with Layers underneath. A tool picked while nothing is being edited is remembered (outlined) for when you start. The timeline sits above the viewport and the Camera, Sun and Sky settings in a rail below it (click its title to fold it away). Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Scene, File render settings, the library, the remaining render settings and the farm.
 
 | Do this | How |
 |---|---|
+| Select, move | Click an object; drag it, or use the arrow keys and PageUp/PageDown (Shift: 10) |
+| Open a group, edit a model | Double-click, Enter or Tab (or **Open** / **Edit voxels** in the Selection panel); Esc to step back out |
 | Add, remove or recolour voxels | **Attach** (A), **Erase** (E), **Paint** (P) |
-| Brush | **Voxel** (V, drag to draw on the plane you started on), **Box** (B, drag a rectangle), **Face** (F, the whole same-coloured face), **Line** (L, drag), **Sphere** (S, drag out from the centre) |
-| Move a model | **Move** (M): drag along the ground, Shift+drag up and down; arrow keys and PageUp/PageDown nudge (Shift: 10) |
+| Brush | **Voxel** (V, drag to draw on the plane you started on), **Box** (B, drag a rectangle), **Face** (F while editing, the whole same-coloured face), **Line** (L, drag), **Sphere** (S, drag out from the centre) |
+| Move the model you're editing | **Move** (M): drag along the ground, Shift+drag up and down |
+| Edit another model | Double-click it (or Ctrl+click) while editing |
+| Frame the selection | F in the world view, or the frame button on an outliner row |
 | Turn, resize, rename, hide, change layer | The **Selection** panel; R / Shift+R turn 90°. Resizing keeps voxels where they are in the world |
 | Layers | The **Layers** panel: show or hide each of the 16 layers, rename them, bring hidden objects back |
-| Find and pick objects | The **Outliner**: the scene's groups and objects; click to select (a group moves and turns as one), double-click to frame it, filter by name |
-| Copy, paste, duplicate, delete | Ctrl+C / Ctrl+V (pastes at the camera target, even into another file, keeping colours), Ctrl+D, Delete |
+| Find objects | The **Outliner**: click to select (it opens the groups around it), double-click to open a group or edit a model, filter by name |
+| Copy, paste, duplicate, delete | Ctrl+C / Ctrl+V (pastes at the camera target, even into another file, keeping colours), Ctrl+D, Delete (in the world view) |
 | Mirror | X, Y, Z buttons or keys, across the model's centre |
-| Edit another model | Ctrl+click it; Esc to stop editing |
 | Pick a colour from the scene | Alt+click |
-| Orbit / pan while editing | right-drag / middle-drag (or Shift+right-drag) |
+| Orbit / pan | drag empty space or right-drag / middle-drag (or Shift+right-drag) |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
 | Save | **Save .vox** (Ctrl+S): the file still opens in MagicaVoxel |
 

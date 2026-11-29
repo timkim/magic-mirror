@@ -1,7 +1,7 @@
 // Magic Mirror app state: settings, features, the Magic Prism renderer and the render loop.
 // No DOM layout here: the Svelte components (src/ui) read this through stores and events.
 
-import { writable, type Readable } from 'svelte/store';
+import { get, writable, type Readable } from 'svelte/store';
 import type { Feature, UiContribution, UiSlot } from './core/feature';
 import type { Settings } from './core/settings';
 import { createSettings } from './features';
@@ -37,6 +37,9 @@ export interface ViewportTool {
   pointerDown(u: number, v: number, aspect: number, e: PointerEvent): boolean;
   pointerMove(u: number, v: number, aspect: number, e: PointerEvent): void;
   pointerUp(e: PointerEvent): void;
+  /** A left click that didn't drag, when pointerDown returned false (e.g. on empty space). */
+  click?(u: number, v: number, aspect: number, e: PointerEvent): void;
+  doubleClick?(u: number, v: number, aspect: number, e: MouseEvent): void;
   leave?(): void;
   /** While active, left-drag goes to the tool and right-drag orbits. */
   active(): boolean;
@@ -112,6 +115,13 @@ export class App {
       },
       this.history,
     );
+    // The model view dims everything outside the open group or the model being edited.
+    const focus = () => {
+      const ed = this.editor;
+      const b = this.file && (get(ed.enabled) || get(ed.focus).length) ? ed.focusBox() : null;
+      this.renderer.setFocus(b);
+    };
+    for (const s of [this.editor.focus, this.editor.enabled, this.editor.selected, this.history.state, this.scene] as const) (s as { subscribe(f: () => void): unknown }).subscribe(focus);
     this.view.subscribe((v) => {
       this.viewMode = v;
       try { localStorage.setItem('mm.view', v); } catch { /* storage unavailable */ }
@@ -204,8 +214,7 @@ export class App {
     file.nodes.set(3, { kind: 'shape', id: 3, attrs: {}, models: [{ modelId: 0 }] });
     (file.nodes.get(1) as { childIds: number[] }).childIds.push(2);
     this.loadScene(file, 'untitled.vox', null);
-    this.editor.enabled.set(true);
-    this.editor.selected.set(2); // the model's transform node
+    this.editor.select(2, { edit: true }); // the model's transform node
   }
 
   private loadScene(file: VoxFile, name: string, bytes: Uint8Array | null) {

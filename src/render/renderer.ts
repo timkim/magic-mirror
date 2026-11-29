@@ -113,6 +113,7 @@ export class Renderer {
   // when something changed, so the path tracer's progress survives switching views.
   private previewPipeline: GPUComputePipeline;
   private previewParams: GPUBuffer;
+  private previewFocus: GPUBuffer;
   private previewBuf: GPUBuffer | null = null;
   private previewGroup: GPUBindGroup | null = null;
   private presentPreview: GPUBindGroup | null = null;
@@ -168,6 +169,7 @@ export class Renderer {
     const U = GPUBufferUsage;
     this.params = device.createBuffer({ size: PARAMS_BYTES, usage: U.UNIFORM | U.COPY_DST });
     this.previewParams = device.createBuffer({ size: PARAMS_BYTES, usage: U.UNIFORM | U.COPY_DST });
+    this.previewFocus = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
     this.post = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
     this.bloomUniforms = [0, 1, 2].map(() => device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST }));
     this.materials = device.createBuffer({ size: 256 * 64, usage: U.STORAGE | U.COPY_DST });
@@ -376,6 +378,7 @@ export class Renderer {
         { binding: 2, resource: this.brickTex.createView() },
         { binding: 3, resource: { buffer: this.materials } },
         { binding: 4, resource: { buffer: this.previewBuf! } },
+        { binding: 8, resource: { buffer: this.previewFocus } },
       ],
     });
     this.presentPreview = d.createBindGroup({
@@ -556,6 +559,14 @@ export class Renderer {
     pass.setBindGroup(0, denoise ? this.presentDenoised! : this.presentGroup!);
     pass.draw(3);
     pass.end();
+  }
+
+  /** Dim the model view outside a world-space voxel box (inclusive), or nothing with null. */
+  setFocus(box: { lo: number[]; hi: number[] } | null) {
+    const f = new Float32Array(8);
+    if (box) f.set([box.lo[0], box.lo[1], box.lo[2], 0, box.hi[0], box.hi[1], box.hi[2], 1]);
+    this.device.queue.writeBuffer(this.previewFocus, 0, f);
+    this.version++;
   }
 
   /**
