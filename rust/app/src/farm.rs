@@ -42,6 +42,27 @@ pub struct Farm {
     sending: Option<Receiver<Result<String, String>>>,
     message: Option<String>,
     scene_frames: i32,
+    /// The coordinator, when this PC runs the farm.
+    coordinator: Option<magic_prism::coordinator::Coordinator>,
+    port: u16,
+    out: std::path::PathBuf,
+}
+
+fn default_out() -> std::path::PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from).unwrap_or_default();
+    let docs = home.join("Documents");
+    (if docs.is_dir() { docs } else { home }).join("Magic Mirror farm")
+}
+
+/// Show a folder in the system's file browser.
+fn reveal(dir: &std::path::Path) {
+    #[cfg(windows)]
+    let cmd = "explorer";
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = "xdg-open";
+    let _ = std::process::Command::new(cmd).arg(dir).spawn();
 }
 
 fn agent() -> ureq::Agent {
@@ -65,6 +86,9 @@ impl Farm {
             sending: None,
             message: None,
             scene_frames: -1,
+            coordinator: None,
+            port: 8080,
+            out: default_out(),
         }
     }
 
@@ -144,6 +168,35 @@ impl Farm {
         self.worker = Some(Worker { stop, thread });
     }
 
+    fn push_log(log: &Arc<Mutex<VecDeque<String>>>, line: String) {
+        let mut l = log.lock().unwrap();
+        l.push_back(line);
+        while l.len() > 200 {
+            l.pop_front();
+        }
+    }
+
+    fn toggle_coordinator(&mut self) {
+        if let Some(c) = self.coordinator.take() {
+            c.stop();
+            Self::push_log(&self.log, "[prism] coordinator stopped".into());
+            return;
+        }
+        let log = self.log.clone();
+        match magic_prism::coordinator::Coordinator::start(self.port, self.out.clone(), 600, Arc::new(move |l| Self::push_log(&log, l))) {
+            Ok(c) => {
+                self.coordinator = Some(c);
+                self.url = format!("http://localhost:{}", self.port);
+                self.last_poll = None;
+            }
+            Err(e) => self.message = Some(format!("Couldn't start the farm: {e}")),
+        }
+    }
+
+    pub fn hosting(&self) -> bool {
+        self.coordinator.is_some()
+    }
+
     pub fn working(&self) -> bool {
         self.worker.as_ref().is_some_and(|w| !w.thread.is_finished())
     }
@@ -167,9 +220,40 @@ impl Farm {
             }
         }
 
+        theme::heading(ui, "Run the farm on this PC");
+        egui::Grid::new("farm-host").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label(theme::dim("Port"));
+            ui.add_enabled(self.coordinator.is_none(), egui::DragValue::new(&mut self.port).range(1024..=65535));
+            ui.end_row();
+            ui.label(theme::dim("Frames go to"));
+            ui.horizontal(|ui| {
+                let name = self.out.display().to_string();
+                if ui.add_enabled(self.coordinator.is_none(), egui::Button::new(egui::RichText::new(name.clone()).small()).truncate()).on_hover_text(format!("{name}\nClick to choose another folder")).clicked() {
+                    if let Some(d) = rfd::FileDialog::new().set_directory(&self.out).pick_folder() {
+                        self.out = d;
+                    }
+                }
+            });
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            let label = if self.coordinator.is_some() { "Stop the farm" } else { "Start the farm" };
+            if ui.button(label).on_hover_text("Hand out frames to workers on your network, save the PNGs and make a video (with ffmpeg)").clicked() {
+                self.toggle_coordinator();
+            }
+            if ui.button("Open folder").clicked() {
+                let _ = std::fs::create_dir_all(&self.out);
+                reveal(&self.out);
+            }
+        });
+        if self.coordinator.is_some() {
+            let ip = magic_prism::coordinator::lan_address().unwrap_or_else(|| "this-pc".into());
+            ui.label(theme::dim(format!("Other PCs: prism http://{ip}:{}", self.port)));
+        }
+        ui.separator();
         egui::Grid::new("farm-conn").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(theme::dim("Coordinator"));
-            ui.add(egui::TextEdit::singleline(&mut self.url).desired_width(f32::INFINITY));
+            ui.add_enabled(self.coordinator.is_none(), egui::TextEdit::singleline(&mut self.url).desired_width(f32::INFINITY));
             ui.end_row();
         });
         let status = self.status.lock().unwrap().clone();

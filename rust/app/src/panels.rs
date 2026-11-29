@@ -448,6 +448,9 @@ impl MirrorApp {
                     let max = self.settings.num("rt.maxSamples", 1024.0) as u32;
                     ui.label(theme::dim(format!("{} / {max} samples · {:.0}/s", self.renderer.samples, self.samples_per_second)));
                 }
+                if self.farm.hosting() {
+                    ui.label(RichText::new("Running the farm").small().color(theme::LIVE));
+                }
                 if self.farm.working() {
                     ui.label(RichText::new("Working for the farm").small().color(theme::LIVE));
                 }

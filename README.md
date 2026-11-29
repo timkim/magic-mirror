@@ -187,6 +187,9 @@ The **File render settings** panel lists the raw `rOBJ`/`rCAM` dictionaries stor
 cd rust
 cargo build --release          # → rust/target/release/prism (prism.exe on Windows)
 
+# run a render farm (no Node needed; the native app can do this too)
+./target/release/prism coordinator --port 8080 --out farm-output
+
 # join a render farm
 ./target/release/prism http://192.168.1.20:8080 --name office-pc
 
@@ -216,9 +219,9 @@ What it does so far:
 - **The file's render settings and cameras:** sun, sky, atmosphere, fog, lens, film, bloom, bounce and ground come from the .vox, and the view from camera slot 0. The camera rail has Perspective, Orthographic and Isometric, framing, and slots 0-9: click to load, Shift+click (or the bookmark, then a slot) to store the view; stored slots are saved in the .vox for MagicaVoxel too.
 - **Timeline:** play and pause (Space), step (`,` and `.`), FPS, loop, and samples per frame while playing in the Render view. Only what moved is re-uploaded.
 - **HDR skies:** Sky → HDR image → Open HDR.
-- **Render farm,** built in: send the open scene (and its HDR) as a job to a coordinator, watch its progress, and turn on **Work for the farm** to render frames on this PC. Same protocol as the web app and `prism`, so all three share one farm.
+- **Render farm,** built in: **Start the farm** runs the coordinator inside the app (frames and the finished video go to Documents/Magic Mirror farm, or a folder you pick); **Send to farm** sends the open scene (and its HDR) as a job and shows its progress; **Work for the farm** renders frames on this PC. Other PCs join with `prism http://<this-pc>:8080`. Same protocol as the Node coordinator, the web app and `prism`, so they all mix.
 
-Not there yet: layers, the pattern brush and the rest of MagicaVoxel's edit commands, creating and moving models, camera keyframes, the assistant, and running the coordinator inside the app. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
+Not there yet: layers, the pattern brush and the rest of MagicaVoxel's edit commands, creating and moving models, camera keyframes, and the assistant. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
 
 ## How it's built
 
