@@ -11,6 +11,12 @@ const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0
 const scale = (v: Vec3, k: number): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
 
 /** Direction from the target towards the camera (Z up). */
+/** Scale that makes exposure 0 match MagicaVoxel's (with ACES), fitted against its renders. */
+export const MV_EXPOSURE = 0.756;
+
+/** MagicaVoxel's sun yaw 0 points this many degrees from our +x (calibrated). */
+export const SUN_YAW_OFFSET = -90;
+
 export function orbitDirection(yawDeg: number, pitchDeg: number): Vec3 {
   const y = rad(yawDeg), p = rad(pitchDeg);
   return [Math.cos(p) * Math.cos(y), Math.cos(p) * Math.sin(y), Math.sin(p)];
@@ -29,7 +35,9 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
   const ortho = s.str('cam.projection') === 'orth';
   const focus = s.num('cam.focus');
 
-  const sunDir = orbitDirection(s.num('sun.yaw'), s.num('sun.pitch'));
+  // Sun angles are in MagicaVoxel's units (its Sun panel's numbers); its yaw 0 is our -90°
+  // (fitted against MagicaVoxel renders of the test scenes).
+  const sunDir = orbitDirection(s.num('sun.yaw') + SUN_YAW_OFFSET, s.num('sun.pitch'));
   const bgMode = s.str('bg.mode');
 
   return {
@@ -73,7 +81,8 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
 
 export function postFromSettings(s: Settings): PostParams {
   return {
-    exposure: Math.pow(2, s.num('post.exposure')),
+    // EV 0 matches MagicaVoxel's default brightness (fitted against its renders).
+    exposure: Math.pow(2, s.num('post.exposure')) * MV_EXPOSURE,
     tonemap: s.str('post.tonemap') as PostParams['tonemap'],
     gamma: s.num('post.gamma'),
     vignette: s.num('post.vignette'),

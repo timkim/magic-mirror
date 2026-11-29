@@ -92,7 +92,7 @@ export const lightingFeature: Feature = {
       label: 'Sky',
       defs: [
         {
-          key: 'sky.mode', label: 'Sky', type: 'select', default: 'atmosphere',
+          key: 'sky.mode', label: 'Sky', type: 'select', default: 'uniform',
           options: [{ value: 'uniform', label: 'Uniform colour' }, { value: 'atmosphere', label: 'Atmosphere' }, { value: 'hdr', label: 'HDR image' }],
           help: 'HDR image falls back to Atmosphere until an .hdr file is loaded',
         },
@@ -113,13 +113,13 @@ export const lightingFeature: Feature = {
       label: 'Background, ground & fog',
       defs: [
         { key: 'bg.mode', label: 'Background', type: 'select', default: 'color', options: [{ value: 'sky', label: 'Sky' }, { value: 'color', label: 'Colour' }] },
-        { key: 'bg.color', label: 'Background colour', type: 'color', default: [0.55, 0.55, 0.55] },
+        { key: 'bg.color', label: 'Background colour', type: 'color', default: [0.5, 0.5, 0.5] },
         { key: 'ground.enabled', label: 'Ground', type: 'bool', default: true },
-        { key: 'ground.color', label: 'Ground colour', type: 'color', default: [0.8, 0.8, 0.8] },
+        { key: 'ground.color', label: 'Ground colour', type: 'color', default: [0.078, 0.078, 0.078] },
         { key: 'fog.density', label: 'Fog density', type: 'number', default: 0, min: 0, max: 1, step: 0.005 },
         { key: 'fog.color', label: 'Fog colour', type: 'color', default: [1, 1, 1] },
         { key: 'fog.g', label: 'Fog glow', type: 'number', default: 0, min: -0.9, max: 0.9, step: 0.01, help: 'Positive values scatter light forwards (glow around the sun)' },
-        { key: 'ground.horizon', label: 'Horizon fade', type: 'number', default: 0, min: 0, max: 1, step: 0.01, help: 'Fade the ground into the background with distance' },
+        { key: 'ground.horizon', label: 'Horizon fade', type: 'number', default: 1, min: 0, max: 20, step: 0.05, help: 'Fade the ground into the background with distance (1 = like MagicaVoxel, 0 = off)' },
       ],
     },
   ],
