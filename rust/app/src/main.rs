@@ -19,7 +19,9 @@ mod objects;
 mod outliner;
 mod panels;
 mod schema;
+mod assistant;
 mod theme;
+mod tools;
 mod view;
 
 use eframe::egui;

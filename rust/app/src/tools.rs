@@ -1,0 +1,606 @@
+//! The assistant's tools on the open scene: the same names, descriptions and behaviour as the web
+//! app's (src/assistant/toolDefs.ts and tools.ts), so Claude works the same way in both. They
+//! run on the UI thread; every scene change is one undoable step.
+
+use crate::app::MirrorApp;
+use crate::objects;
+use crate::schema;
+use magic_prism::scene::{animation_length, placements};
+use magic_prism::vox::{decode_rotation, Node, Rot3};
+use serde_json::{json, Value};
+
+pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-compatible voxel editor and path-traced renderer. The user sees the scene update live in the app on their PC.
+
+- Coordinates are integers and Z is up. A scene has models (voxel volumes, each up to 256 per axis) placed by objects (transforms). Several objects can share one model.
+- Voxel edits use the model's own coordinates: 0..size-1 on each axis. Colours are palette indices 1-255; colour 0 erases.
+- Start with get_scene (objects list their group; groups list their members). Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
+- To build something new, add_model with a size that fits it, then draw into it. Put its bottom on the ground: position z = size z / 2 plus the ground height that get_scene reports.
+- Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
+- Animation: objects move between keyframes with set_object_animation (MagicaVoxel interpolates position linearly). The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. To check a camera move, preview a few frames (set_frame, then render_preview).
+- After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
+- Every scene change is one undoable step. Keep replies short: say what you changed.";
+
+fn vec3(d: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": d })
+}
+fn int(d: &str) -> Value {
+    json!({ "type": "integer", "description": d })
+}
+
+pub fn defs() -> Value {
+    json!([
+        { "name": "get_scene", "description": "Summary of the open scene: objects (id, name, model, size, position, keyframes), groups, layers, bounds, ground height, animation length, palette colours in use, unused palette slots, camera and current frame.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "get_model", "description": "A model's size and voxels as [x, y, z, colour] in its own coordinates (capped at max_voxels).", "inputSchema": { "type": "object", "properties": { "model_id": int("Model id from get_scene"), "max_voxels": int("Default 5000, at most 50000") }, "required": ["model_id"] } },
+        { "name": "set_voxels", "description": "Set individual voxels of a model: each entry is [x, y, z, colour] in model coordinates; colour 0 erases.", "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "voxels": { "type": "array", "items": { "type": "array", "items": { "type": "integer" }, "minItems": 4, "maxItems": 4 } } }, "required": ["model_id", "voxels"] } },
+        { "name": "draw_shapes", "description": "Draw shapes into a model (model coordinates, inclusive). Shapes: box {from, to}; sphere {center, radius}; cylinder {center (bottom centre), radius, height} standing on Z; line {from, to, radius?}. mode: 'set' overwrites (default), 'add' only fills empty cells, 'paint' only recolours filled cells, 'erase' removes. hollow: true keeps only the outer shell (box, sphere, cylinder).",
+          "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "shapes": { "type": "array", "items": { "type": "object", "properties": {
+              "shape": { "type": "string", "enum": ["box", "sphere", "cylinder", "line"] }, "from": vec3("box/line start"), "to": vec3("box/line end"), "center": vec3("sphere centre, or cylinder bottom centre"),
+              "radius": { "type": "number" }, "height": { "type": "integer" }, "color": int("Palette index 1-255 (ignored for erase)"), "mode": { "type": "string", "enum": ["set", "add", "paint", "erase"] }, "hollow": { "type": "boolean" } }, "required": ["shape"] } } }, "required": ["model_id", "shapes"] } },
+        { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the model centre. Returns model_id and object_id.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre") }, "required": ["name", "size", "position"] } },
+        { "name": "move_object", "description": "Place an object at a position (relative to its parent; usually world). Removes its animation keyframes. rotation_z: 0, 90, 180 or 270 degrees.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id from get_scene"), "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["object_id", "position"] } },
+        { "name": "set_object", "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15).", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "move_by": vec3("Voxels to move by"), "rotate": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" }, "layer": { "type": "integer" } }, "required": ["object_id"] } },
+        { "name": "duplicate_object", "description": "Copy an object or group (with its own copy of the voxels). offset [dx,dy,dz] places the copy; default is just beside the original. Returns the new object_id.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id"), "offset": vec3("Where the copy goes, relative to the original") }, "required": ["object_id"] } },
+        { "name": "delete_object", "description": "Remove an object or group from the scene.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id") }, "required": ["object_id"] } },
+        { "name": "resize_model", "description": "Change a model's box size (1-256 per axis). offset shifts the existing voxels inside the new box, e.g. size +4 in Z with offset [0,0,4] adds room underneath. Voxels outside the new box are cut. Objects using the model stay where they are.", "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "size": vec3("New size"), "offset": vec3("Shift of existing voxels (default 0,0,0)") }, "required": ["model_id", "size"] } },
+        { "name": "set_layer", "description": "Rename a layer (0-15) or show/hide it with everything on it.", "inputSchema": { "type": "object", "properties": { "layer_id": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" } }, "required": ["layer_id"] } },
+        { "name": "set_object_animation", "description": "Give an object position keyframes (MagicaVoxel interpolates linearly between them). Use extra keys to ease. rotation_z per key: 0/90/180/270.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["frame", "position"] } } }, "required": ["object_id", "keyframes"] } },
+        { "name": "set_palette", "description": "Set palette colours: [{index (1-255), hex \"#rrggbb\"}].", "inputSchema": { "type": "object", "properties": { "colors": { "type": "array", "items": { "type": "object", "properties": { "index": { "type": "integer" }, "hex": { "type": "string" } }, "required": ["index", "hex"] } } }, "required": ["colors"] } },
+        { "name": "list_settings", "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range. Optional group filter, e.g. \"cam\".", "inputSchema": { "type": "object", "properties": { "group": { "type": "string" } } } },
+        { "name": "set_settings", "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1.", "inputSchema": { "type": "object", "properties": { "values": { "type": "object" } }, "required": ["values"] } },
+        { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (\"smooth\" default, or \"linear\" from this key to the next). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the last frame of the timeline.",
+          "inputSchema": { "type": "object", "properties": { "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "target": vec3("Point the camera orbits and looks at"), "yaw": { "type": "number" }, "pitch": { "type": "number" }, "distance": { "type": "number" }, "fov": { "type": "number" }, "ortho_size": { "type": "number" }, "ease": { "type": "string", "enum": ["smooth", "linear"] } }, "required": ["frame"] } }, "replace": { "type": "boolean" }, "end_frame": { "type": "integer" } }, "required": ["keyframes"] } },
+        { "name": "set_frame", "description": "Show an animation frame.", "inputSchema": { "type": "object", "properties": { "frame": { "type": "integer" } }, "required": ["frame"] } },
+        { "name": "render_preview", "description": "Render the current view and return it as an image so you can check your work. samples default 32, max_size default 640 px.", "inputSchema": { "type": "object", "properties": { "samples": { "type": "integer", "maximum": 1024 }, "max_size": { "type": "integer", "maximum": 1600 } } } },
+        { "name": "undo", "description": "Undo the last steps (default 1).", "inputSchema": { "type": "object", "properties": { "steps": { "type": "integer" } } } },
+        { "name": "save_vox", "description": "Save the scene to its .vox file (like Ctrl+S in the app).", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "farm_status", "description": "Progress of Magic Prism render farm jobs (frames done, frames rendering, average time per frame, video ready) and which worker PCs are online.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation, 256 samples, full output size. The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" }, "scale": { "type": "number" } } } }
+    ])
+}
+
+/// A tool result in MCP's shape.
+pub fn text(v: impl Into<Value>) -> Value {
+    let v = v.into();
+    let t = match &v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    json!({ "content": [{ "type": "text", "text": t }] })
+}
+
+pub fn error(msg: impl std::fmt::Display) -> Value {
+    json!({ "content": [{ "type": "text", "text": msg.to_string() }], "isError": true })
+}
+
+fn v3(v: &Value) -> Option<[f64; 3]> {
+    let a = v.as_array()?;
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
+}
+fn i3(v: &Value) -> Option<[i32; 3]> {
+    v3(v).map(|a| a.map(|x| x.round() as i32))
+}
+
+fn rot_z(deg: f64) -> Rot3 {
+    let d = (((deg / 90.0).round() as i32 * 90) % 360 + 360) % 360;
+    decode_rotation(match d {
+        90 => 17,
+        180 => 52,
+        270 => 33,
+        _ => 4,
+    })
+}
+
+fn z_of(r: &Rot3) -> i32 {
+    for (deg, b) in [(0, 4u8), (90, 17), (180, 52), (270, 33)] {
+        if decode_rotation(b) == *r {
+            return deg;
+        }
+    }
+    -1
+}
+
+fn hex(c: [u8; 4]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// Cells (model coordinates, unclipped) covered by a shape (src/edit/shapes.ts).
+fn shape_cells(sh: &Value) -> Result<Vec<[i32; 3]>, String> {
+    let kind = sh["shape"].as_str().unwrap_or("box");
+    let r = sh["radius"].as_f64().unwrap_or(0.0).max(0.0);
+    let rr = (r + 0.5).powi(2);
+    let (lo, hi): ([i32; 3], [i32; 3]);
+    let inside: Box<dyn Fn(i32, i32, i32) -> bool>;
+    match kind {
+        "box" => {
+            let a = v3(&sh["from"]).unwrap_or([0.0; 3]);
+            let b = v3(&sh["to"]).unwrap_or(a);
+            lo = [0, 1, 2].map(|i| a[i].min(b[i]).round() as i32);
+            hi = [0, 1, 2].map(|i| a[i].max(b[i]).round() as i32);
+            inside = Box::new(move |x, y, z| x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1] && z >= lo[2] && z <= hi[2]);
+        }
+        "sphere" => {
+            let c = v3(&sh["center"]).unwrap_or([0.0; 3]);
+            lo = c.map(|v| (v - r - 1.0).floor() as i32);
+            hi = c.map(|v| (v + r + 1.0).ceil() as i32);
+            inside = Box::new(move |x, y, z| (x as f64 - c[0]).powi(2) + (y as f64 - c[1]).powi(2) + (z as f64 - c[2]).powi(2) <= rr);
+        }
+        "cylinder" => {
+            let c = v3(&sh["center"]).unwrap_or([0.0; 3]);
+            let h = sh["height"].as_f64().unwrap_or(1.0).round().max(1.0) as i32;
+            lo = [(c[0] - r - 1.0).floor() as i32, (c[1] - r - 1.0).floor() as i32, c[2].round() as i32];
+            hi = [(c[0] + r + 1.0).ceil() as i32, (c[1] + r + 1.0).ceil() as i32, c[2].round() as i32 + h - 1];
+            let (z0, z1) = (lo[2], hi[2]);
+            inside = Box::new(move |x, y, z| z >= z0 && z <= z1 && (x as f64 - c[0]).powi(2) + (y as f64 - c[1]).powi(2) <= rr);
+        }
+        "line" => {
+            let a = v3(&sh["from"]).unwrap_or([0.0; 3]);
+            let b = v3(&sh["to"]).unwrap_or(a);
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let len2 = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).max(1e-9);
+            lo = [0, 1, 2].map(|i| (a[i].min(b[i]) - r - 1.0).floor() as i32);
+            hi = [0, 1, 2].map(|i| (a[i].max(b[i]) + r + 1.0).ceil() as i32);
+            inside = Box::new(move |x, y, z| {
+                let p = [x as f64 - a[0], y as f64 - a[1], z as f64 - a[2]];
+                let t = ((p[0] * d[0] + p[1] * d[1] + p[2] * d[2]) / len2).clamp(0.0, 1.0);
+                (p[0] - d[0] * t).powi(2) + (p[1] - d[1] * t).powi(2) + (p[2] - d[2] * t).powi(2) <= rr.max(0.75)
+            });
+        }
+        other => return Err(format!("Unknown shape {other}")),
+    }
+    let vol = (0..3).map(|i| (hi[i] - lo[i] + 1).max(0) as i64).product::<i64>();
+    if vol > 20_000_000 {
+        return Err(format!("A {kind} that big ({vol} cells) is too large."));
+    }
+    let hollow = sh["hollow"].as_bool().unwrap_or(false);
+    let mut out = vec![];
+    for z in lo[2]..=hi[2] {
+        for y in lo[1]..=hi[1] {
+            for x in lo[0]..=hi[0] {
+                if !inside(x, y, z) {
+                    continue;
+                }
+                if hollow && inside(x + 1, y, z) && inside(x - 1, y, z) && inside(x, y + 1, z) && inside(x, y - 1, z) && inside(x, y, z + 1) && inside(x, y, z - 1) {
+                    continue;
+                }
+                out.push([x, y, z]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl MirrorApp {
+    /// Run one tool call; the result is MCP's `{content, isError?}`.
+    pub fn run_tool(&mut self, name: &str, a: &Value) -> Value {
+        if self.scene.is_none() && !matches!(name, "farm_status" | "list_settings") {
+            return error("No scene is open. Ask the user to open a .vox in Magic Mirror.");
+        }
+        match self.tool(name, a) {
+            Ok(v) => v,
+            Err(e) => error(e),
+        }
+    }
+
+    fn object_path(&self, id: i32) -> Result<Vec<i32>, String> {
+        let file = &self.scene.as_ref().unwrap().baker.file;
+        // Walk down from the root to find the chain of transforms to this one.
+        fn find(file: &magic_prism::vox::VoxFile, node: i32, target: i32, path: &mut Vec<i32>, depth: u32) -> bool {
+            if depth > 256 {
+                return false;
+            }
+            match file.nodes.get(&node) {
+                Some(Node::Transform { child, .. }) => {
+                    if node != 0 {
+                        path.push(node);
+                    }
+                    if node == target || find(file, *child, target, path, depth + 1) {
+                        return true;
+                    }
+                    if node != 0 {
+                        path.pop();
+                    }
+                    false
+                }
+                Some(Node::Group { children, .. }) => children.iter().any(|&c| find(file, c, target, path, depth + 1)),
+                _ => false,
+            }
+        }
+        let mut path = vec![];
+        if id != 0 && find(file, 0, id, &mut path, 0) {
+            Ok(path)
+        } else {
+            Err(format!("No object {id} (see get_scene)"))
+        }
+    }
+
+    fn tool(&mut self, name: &str, a: &Value) -> Result<Value, String> {
+        let time = self.time;
+        match name {
+            "get_scene" => Ok(text(self.scene_summary())),
+            "get_model" => {
+                let file = &self.scene.as_ref().unwrap().baker.file;
+                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
+                let m = file.models.get(id).ok_or(format!("No model {id}"))?;
+                let max = a["max_voxels"].as_u64().unwrap_or(5000).min(50000) as usize;
+                Ok(text(json!({ "model_id": id, "size": m.size, "voxel_count": m.voxels.len(), "voxels": m.voxels.iter().take(max).map(|v| [v[0], v[1], v[2], v[3]]).collect::<Vec<_>>(), "truncated": m.voxels.len() > max })))
+            }
+            "set_voxels" => {
+                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
+                let cells: Vec<([i32; 3], u8)> = a["voxels"]
+                    .as_array()
+                    .ok_or("voxels needed")?
+                    .iter()
+                    .filter_map(|v| {
+                        let v = v.as_array()?;
+                        Some(([v.first()?.as_i64()? as i32, v.get(1)?.as_i64()? as i32, v.get(2)?.as_i64()? as i32], v.get(3)?.as_i64()?.clamp(0, 255) as u8))
+                    })
+                    .collect();
+                let s = self.scene.as_mut().unwrap();
+                if id >= s.baker.file.models.len() {
+                    return Err(format!("No model {id}"));
+                }
+                let (boxes, n) = self.editor.set_cells(&mut s.baker, id, &cells);
+                self.upload(&boxes);
+                Ok(text(format!("Changed {n} voxels")))
+            }
+            "draw_shapes" => {
+                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
+                let s = self.scene.as_mut().unwrap();
+                let model = s.baker.file.models.get(id).ok_or(format!("No model {id}"))?;
+                let mut cur: std::collections::HashMap<[i32; 3], u8> = model.voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])).collect();
+                let mut cells = vec![];
+                for sh in a["shapes"].as_array().ok_or("shapes needed")? {
+                    let mode = sh["mode"].as_str().unwrap_or("set");
+                    let color = if mode == "erase" { 0 } else { sh["color"].as_i64().unwrap_or(self.editor.color as i64).clamp(1, 255) as u8 };
+                    for p in shape_cells(sh)? {
+                        let filled = cur.get(&p).copied().unwrap_or(0) != 0;
+                        let ok = match mode {
+                            "add" => !filled,
+                            "paint" | "erase" => filled,
+                            _ => true,
+                        };
+                        if ok {
+                            cur.insert(p, color);
+                            cells.push((p, color));
+                        }
+                    }
+                }
+                let (boxes, n) = self.editor.set_cells(&mut s.baker, id, &cells);
+                self.upload(&boxes);
+                Ok(text(format!("Changed {n} voxels")))
+            }
+            "add_model" => {
+                let size = i3(&a["size"]).ok_or("size needed")?.map(|v| v.clamp(1, 256));
+                let pos = i3(&a["position"]).ok_or("position needed")?;
+                let name = a["name"].as_str().unwrap_or("model").to_string();
+                // add_model stands the model on `at`; position is its centre.
+                let at = [pos[0], pos[1], pos[2] - size[2] / 2];
+                self.with_graph(true, |f, _, _| {
+                    let n = objects::add_model(f, &[], size, at, time)?;
+                    objects::set_name(f, n, &name);
+                    Some(n)
+                });
+                let n = self.editor.selected.unwrap_or(-1);
+                let m = self.scene.as_ref().unwrap().baker.file.models.len() - 1;
+                Ok(text(json!({ "object_id": n, "model_id": m })))
+            }
+            "move_object" | "set_object" | "duplicate_object" | "delete_object" | "set_object_animation" => {
+                let id = a["object_id"].as_i64().ok_or("object_id needed")? as i32;
+                let path = self.object_path(id)?;
+                let mut result = json!({ "object_id": id });
+                let a = a.clone();
+                let mut new_id = None;
+                self.with_graph(true, |f, _, _| {
+                    match name {
+                        "move_object" => {
+                            let pos = i3(&a["position"]).unwrap_or([0; 3]);
+                            objects::set_position(f, id, pos, a["rotation_z"].as_f64().map(rot_z));
+                        }
+                        "set_object" => {
+                            if let Some(d) = i3(&a["move_by"]) {
+                                objects::translate(f, &path, d, time);
+                            }
+                            if let Some(q) = a["rotate"].as_i64() {
+                                objects::rotate_z(f, id, q as i32);
+                            }
+                            if let Some(n) = a["name"].as_str() {
+                                objects::set_name(f, id, n);
+                            }
+                            if let Some(h) = a["hidden"].as_bool() {
+                                objects::set_hidden(f, id, h);
+                            }
+                            if let Some(l) = a["layer"].as_i64() {
+                                objects::set_layer(f, id, l as i32);
+                            }
+                        }
+                        "duplicate_object" => {
+                            let copy = objects::duplicate(f, &path)?;
+                            let b = magic_prism::scene::node_bounds(f, time);
+                            let w = b.get(&id).map(|(lo, hi)| hi[0] - lo[0] + 2).unwrap_or(1);
+                            let off = i3(&a["offset"]).unwrap_or([w, 0, 0]);
+                            let mut cp = path.clone();
+                            *cp.last_mut().unwrap() = copy;
+                            objects::translate(f, &cp, off, time);
+                            new_id = Some(copy);
+                            return Some(copy);
+                        }
+                        "delete_object" => objects::delete(f, &path),
+                        _ => {
+                            let keys: Vec<(i32, [i32; 3], Option<Rot3>)> = a["keyframes"]
+                                .as_array()
+                                .map(|k| k.iter().filter_map(|k| Some((k["frame"].as_i64()? as i32, i3(&k["position"])?, k["rotation_z"].as_f64().map(rot_z)))).collect())
+                                .unwrap_or_default();
+                            objects::set_animation(f, id, &keys);
+                        }
+                    }
+                    Some(id)
+                });
+                if name == "delete_object" {
+                    self.editor.selected = None;
+                }
+                if let Some(n) = new_id {
+                    result = json!({ "object_id": n });
+                }
+                let frames = animation_length(&self.scene.as_ref().unwrap().baker.file);
+                self.scene.as_mut().unwrap().frames = frames;
+                Ok(text(result))
+            }
+            "resize_model" => {
+                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
+                let size = i3(&a["size"]).ok_or("size needed")?;
+                let offset = i3(&a["offset"]).unwrap_or([0; 3]);
+                let s = self.scene.as_mut().unwrap();
+                let before = s.baker.file.models.get(id).ok_or(format!("No model {id}"))?.clone();
+                let snap = self.editor.snapshot(&s.baker.file);
+                objects::resize_model(&mut s.baker.file, id, size, offset);
+                self.editor.commit_model(snap, id, before, &s.baker.file);
+                self.regrid();
+                if let Some(s) = &self.scene {
+                    self.editor.reenter(&s.baker);
+                }
+                self.graph_changed(false);
+                Ok(text(format!("Model {id} is now {:?}", self.scene.as_ref().unwrap().baker.file.models[id].size)))
+            }
+            "set_layer" => {
+                let id = a["layer_id"].as_i64().ok_or("layer_id needed")? as i32;
+                let s = self.scene.as_mut().unwrap();
+                let file = &mut s.baker.file;
+                if !file.layers.iter().any(|l| l.0 == id) {
+                    file.layers.push((id, Default::default()));
+                }
+                if let Some(n) = a["name"].as_str() {
+                    if let Some((_, d)) = file.layers.iter_mut().find(|l| l.0 == id) {
+                        d.insert("_name".into(), n.into());
+                    }
+                }
+                self.layers_dirty = true;
+                if let Some(h) = a["hidden"].as_bool() {
+                    self.set_layer_hidden(id, h);
+                }
+                Ok(text("Done"))
+            }
+            "set_palette" => {
+                let s = self.scene.as_mut().unwrap();
+                let mut n = 0;
+                for c in a["colors"].as_array().ok_or("colors needed")? {
+                    let i = c["index"].as_u64().unwrap_or(0) as usize;
+                    let h = c["hex"].as_str().unwrap_or("").trim_start_matches('#');
+                    if !(1..=255).contains(&i) || h.len() != 6 {
+                        continue;
+                    }
+                    let p = |k: usize| u8::from_str_radix(&h[k..k + 2], 16).unwrap_or(0);
+                    s.baker.file.palette[i] = [p(0), p(2), p(4), 255];
+                    n += 1;
+                }
+                self.palette_changed();
+                Ok(text(format!("Set {n} colours")))
+            }
+            "list_settings" => {
+                let filter = a["group"].as_str().unwrap_or("");
+                let mut out = vec![];
+                for g in schema::ALL {
+                    for f in g.fields {
+                        if !f.key.starts_with(filter) && !g.title.to_lowercase().contains(&filter.to_lowercase()) {
+                            continue;
+                        }
+                        let range = match &f.kind {
+                            schema::Kind::Num { min, max, .. } => json!([min, max]),
+                            schema::Kind::Select(o) => json!(o.iter().map(|x| x.0).collect::<Vec<_>>()),
+                            schema::Kind::Bool => json!("true/false"),
+                            schema::Kind::Color => json!("[r, g, b] 0-1"),
+                            schema::Kind::Vec3 { .. } => json!("[x, y, z]"),
+                        };
+                        out.push(json!({ "key": f.key, "label": f.label, "group": g.title, "value": self.settings.0.get(f.key).cloned().unwrap_or((f.default)()), "range": range, "help": f.help }));
+                    }
+                }
+                Ok(text(Value::Array(out)))
+            }
+            "set_settings" => {
+                let values = a["values"].as_object().ok_or("values needed")?;
+                for (k, v) in values {
+                    self.settings.set(k, v.clone());
+                }
+                self.changed();
+                self.image_dirty = true;
+                Ok(text(format!("Set {} settings", values.len())))
+            }
+            "set_camera_keyframes" => {
+                let replace = a["replace"].as_bool().unwrap_or(true);
+                let mut keys = if replace { vec![] } else { self.camera_keys() };
+                let s = &self.settings;
+                let mut prev = json!({ "target": s.vec("cam.target", [0.0; 3]), "yaw": s.num("cam.yaw", -135.0), "pitch": s.num("cam.pitch", 30.0), "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0) });
+                let mut given: Vec<Value> = a["keyframes"].as_array().cloned().unwrap_or_default();
+                given.sort_by_key(|k| k["frame"].as_i64().unwrap_or(0));
+                for k in given {
+                    let mut key = prev.clone();
+                    key["frame"] = k["frame"].clone();
+                    for (from, to) in [("target", "target"), ("yaw", "yaw"), ("pitch", "pitch"), ("distance", "distance"), ("fov", "fov"), ("ortho_size", "orthoSize"), ("ease", "ease")] {
+                        if !k[from].is_null() {
+                            key[to] = k[from].clone();
+                        }
+                    }
+                    keys.retain(|x| x["frame"] != key["frame"]);
+                    prev = key.clone();
+                    prev.as_object_mut().unwrap().remove("ease");
+                    keys.push(key);
+                }
+                keys.sort_by_key(|k| k["frame"].as_i64().unwrap_or(0));
+                let n = keys.len();
+                self.settings.set("cam.keys", json!(Value::Array(keys).to_string()));
+                if let Some(e) = a["end_frame"].as_i64() {
+                    self.settings.set("anim.end", json!(e));
+                }
+                self.keys_dirty = true;
+                magic_prism::settings::apply_camera_keys(&mut self.settings, self.time as f64);
+                self.changed();
+                Ok(text(format!("{n} camera keys; the timeline ends at frame {}", self.timeline_end())))
+            }
+            "set_frame" => {
+                let f = a["frame"].as_i64().ok_or("frame needed")? as i32;
+                self.set_time(f);
+                Ok(text(format!("Frame {}", self.time)))
+            }
+            "render_preview" => self.render_preview(a["samples"].as_u64().unwrap_or(32).clamp(1, 1024) as u32, a["max_size"].as_u64().unwrap_or(640).clamp(64, 1600) as u32),
+            "undo" => {
+                let n = a["steps"].as_u64().unwrap_or(1).clamp(1, 100);
+                for _ in 0..n {
+                    self.undo();
+                }
+                Ok(text(format!("Undid {n} step(s)")))
+            }
+            "save_vox" => {
+                if self.save(false) {
+                    Ok(text(format!("Saved {}", self.scene.as_ref().unwrap().path.display())))
+                } else {
+                    Err("Couldn't save".into())
+                }
+            }
+            "farm_status" => Ok(text(self.farm.status_value())),
+            "render_on_farm" => {
+                let end = self.timeline_end();
+                let s = self.scene.as_ref().unwrap();
+                let first = a["first_frame"].as_i64().unwrap_or(0) as i32;
+                let last = a["last_frame"].as_i64().map(|v| v as i32).unwrap_or(end);
+                let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
+                self.farm.send_job(&s.name, &s.bytes, &self.settings, first, last, a["samples"].as_u64().unwrap_or(256) as u32, a["scale"].as_f64().unwrap_or(1.0), hdr);
+                Ok(text(format!("Sending frames {first}-{last} to {}; check farm_status", self.farm.url())))
+            }
+            _ => Err(format!("Unknown tool {name}")),
+        }
+    }
+
+    fn scene_summary(&self) -> Value {
+        let s = self.scene.as_ref().unwrap();
+        let file = &s.baker.file;
+        let g = &s.baker.grid;
+        let placed = placements(file, self.time);
+        let objects: Vec<Value> = placed
+            .iter()
+            .take(400)
+            .map(|(path, p)| {
+                let node = *path.last().unwrap();
+                let (keys, layer) = match file.nodes.get(&node) {
+                    Some(Node::Transform { frames, layer, .. }) => (frames.iter().filter(|f| f.frame.is_some()).map(|f| json!([f.frame, f.translation[0], f.translation[1], f.translation[2]])).collect::<Vec<_>>(), *layer),
+                    _ => (vec![], 0),
+                };
+                let b = s.bounds.get(&node);
+                json!({
+                    "object_id": node, "name": crate::edit::name_of(file, node), "layer": layer,
+                    "group": if path.len() >= 2 { json!(path[path.len() - 2]) } else { Value::Null },
+                    "model_id": p.model, "size": file.models[p.model].size, "voxels": file.models[p.model].voxels.len(),
+                    "position": p.translation, "rotation_z": z_of(&p.rotation), "world_bounds": b.map(|b| json!([b.0, b.1])),
+                    "keyframes": if keys.is_empty() { Value::Null } else { json!(keys) },
+                })
+            })
+            .collect();
+        let mut used = std::collections::BTreeMap::<u8, usize>::new();
+        for m in &file.models {
+            for v in &m.voxels {
+                *used.entry(v[3]).or_default() += 1;
+            }
+        }
+        let unused: Vec<u8> = (1..=255u8).filter(|i| !used.contains_key(i)).take(40).collect();
+        let mut in_use: Vec<(u8, usize)> = used.into_iter().collect();
+        in_use.sort_by_key(|x| std::cmp::Reverse(x.1));
+        let groups: Vec<Value> = file
+            .nodes
+            .iter()
+            .filter_map(|(id, n)| match n {
+                Node::Transform { child, frames, attrs, .. } if *id != 0 => match file.nodes.get(child) {
+                    Some(Node::Group { children, .. }) => Some(json!({ "object_id": id, "name": attrs.get("_name"), "members": children.iter().filter_map(|c| match file.nodes.get(c) { Some(Node::Transform { .. }) => Some(*c), _ => None }).collect::<Vec<_>>(), "position": frames[0].translation })),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .take(200)
+            .collect();
+        let st = &self.settings;
+        let hi = [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1);
+        json!({
+            "file": s.name, "voxels": g.voxel_count,
+            "world_bounds": [g.origin, hi],
+            "ground_height": g.origin[2],
+            "animation": { "last_frame": self.timeline_end(), "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 12.0) },
+            "camera_keyframes": self.camera_keys(),
+            "layers": file.layers.iter().map(|(id, d)| json!({ "id": id, "name": d.get("_name"), "hidden": file.hidden_layers.contains(id) })).collect::<Vec<_>>(),
+            "groups": groups,
+            "hidden_objects": file.nodes.iter().filter(|(_, n)| matches!(n, Node::Transform { .. }) && n.attrs().get("_hidden").is_some_and(|v| v == "1")).map(|(id, _)| json!({ "object_id": id, "name": crate::edit::name_of(file, *id) })).collect::<Vec<_>>(),
+            "objects_listed": format!("{} of {}", objects.len(), placed.len()),
+            "objects": objects,
+            "palette_in_use": in_use.iter().map(|(i, n)| json!({ "index": i, "hex": hex(file.palette[*i as usize]), "voxels": n, "material": file.materials.get(&(*i as i32)).and_then(|m| m.get("_type")).map(|t| t.trim_start_matches('_').to_string()).unwrap_or_else(|| "diffuse".into()) })).collect::<Vec<_>>(),
+            "unused_palette_slots": unused,
+            "camera": { "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", -135.0), "pitch": st.num("cam.pitch", 30.0), "distance": st.num("cam.distance", 100.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0) },
+            "editor": { "editing_model": self.editor.editing.as_ref().map(|e| e.model), "colour": self.editor.color },
+        })
+    }
+
+    /// Path-trace the current camera at a small size and return the image.
+    fn render_preview(&mut self, samples: u32, max: u32) -> Result<Value, String> {
+        let (w, h) = magic_prism::settings::output_size(&self.settings);
+        let full = {
+            let mut s = magic_prism::settings::Snapshot(self.settings.0.clone());
+            s.set("out.previewScale", json!(1.0));
+            magic_prism::settings::output_size(&s)
+        };
+        let k = (max as f64 / full.0.max(full.1) as f64).min(1.0);
+        let (pw, ph) = (((full.0 as f64 * k).round() as u32).max(1), ((full.1 as f64 * k).round() as u32).max(1));
+        let f = magic_prism::settings::frame(&self.settings, self.ground());
+        self.renderer.resize(pw, ph);
+        self.renderer.samples = 0;
+        let mut done = 0;
+        while done < samples {
+            let n = (samples - done).min(8);
+            self.renderer.trace(&f, n);
+            self.renderer.wait();
+            done += n;
+        }
+        let px = self.renderer.read_pixels(&magic_prism::settings::post(&self.settings));
+        let png = magic_prism::renderer::encode_png(pw, ph, &px)?;
+        // Back to the Render view's size (it starts over).
+        self.renderer.resize(w, h);
+        self.changed();
+        use base64::Engine;
+        Ok(json!({ "content": [
+            { "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" },
+            { "type": "text", "text": format!("{pw}×{ph}, {samples} samples, frame {}", self.time) }
+        ] }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shapes() {
+        let b = shape_cells(&json!({ "shape": "box", "from": [0, 0, 0], "to": [2, 1, 0] })).unwrap();
+        assert_eq!(b.len(), 6);
+        let s = shape_cells(&json!({ "shape": "sphere", "center": [5, 5, 5], "radius": 2 })).unwrap();
+        assert!(s.contains(&[5, 5, 7]) && !s.contains(&[5, 5, 8]));
+        let hollow = shape_cells(&json!({ "shape": "box", "from": [0, 0, 0], "to": [2, 2, 2], "hollow": true })).unwrap();
+        assert_eq!(hollow.len(), 26);
+        let c = shape_cells(&json!({ "shape": "cylinder", "center": [0, 0, 0], "radius": 1, "height": 3 })).unwrap();
+        assert_eq!(c.iter().map(|p| p[2]).max(), Some(2));
+        assert!(defs().as_array().unwrap().iter().all(|d| d["name"].is_string() && d["inputSchema"].is_object()));
+    }
+}

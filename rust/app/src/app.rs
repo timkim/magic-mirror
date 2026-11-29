@@ -72,6 +72,7 @@ pub struct Shown {
 
 #[derive(Default)]
 pub struct Folded {
+    pub assistant: bool,
     pub left: bool,
     pub tools: bool,
     pub right: bool,
@@ -109,6 +110,7 @@ pub struct MirrorApp {
     pub rate_window: (Instant, u32),
     pub samples_per_second: f32,
     pub farm: Farm,
+    pub assistant: crate::assistant::Assistant,
     pub editor: Editor,
     pub playing: bool,
     pub play_clock: Instant,
@@ -174,6 +176,7 @@ impl MirrorApp {
             rate_window: (Instant::now(), 0),
             samples_per_second: 0.0,
             farm: Farm::new(),
+            assistant: crate::assistant::Assistant::new(&cc.egui_ctx),
             editor: Editor::new(),
             playing: false,
             play_clock: Instant::now(),
@@ -187,7 +190,8 @@ impl MirrorApp {
             keys_dirty: false,
             regrid_pending: false,
             message: None,
-            folded: Folded::default(),
+            // The assistant column starts folded on smaller screens.
+            folded: Folded { assistant: cc.egui_ctx.input(|i| i.viewport().monitor_size).is_none_or(|m| m.x < 1800.0), ..Default::default() },
             moving: None,
             select_start: None,
             title: String::new(),
@@ -948,6 +952,14 @@ impl eframe::App for MirrorApp {
         let ctx = ui.ctx().clone();
         self.handle_close(&ctx);
         self.keys(&ctx);
+        // Tool calls from the assistant run here, between frames.
+        for call in self.assistant.pending() {
+            let r = self.run_tool(&call.name, &call.args);
+            let _ = call.reply.send(r);
+        }
+        if self.assistant.busy() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         self.play(&ctx);
         self.update_title(&ctx);
         if self.loading.is_some() || self.hdr_loading.is_some() {
@@ -967,6 +979,8 @@ impl eframe::App for MirrorApp {
         egui::Panel::left("tools").exact_size(148.0).resizable(false).frame(side).show_collapsible(ui, &mut open, |ui| self.tool_column(ui));
         let mut open = !self.folded.right;
         egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| self.right_column(ui));
+        let mut open = !self.folded.assistant;
+        egui::Panel::right("assistant").default_size(340.0).size_range(260.0..=600.0).frame(side).show_collapsible(ui, &mut open, |ui| self.assistant.ui(ui));
         let mut open = !self.folded.rail;
         egui::Panel::bottom("rail").frame(side).show_collapsible(ui, &mut open, |ui| self.camera_rail(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui, frame));
