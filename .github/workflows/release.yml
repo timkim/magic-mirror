@@ -1,8 +1,8 @@
-# Publishes a Windows release when a version tag is pushed (e.g. v0.2.0, matching
+# Publishes a Windows release when a version tag is pushed (e.g. v0.3.0, matching
 # rust/app/Cargo.toml): the installer, plus magic-mirror.exe and prism.exe on their own.
 # The app checks the latest release at startup and offers the download.
 #
-#   git tag v0.2.0 && git push origin v0.2.0
+#   git tag v0.3.0 && git push origin v0.3.0
 name: Release
 
 on:

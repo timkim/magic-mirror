@@ -751,6 +751,9 @@ impl MirrorApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Log").on_hover_text("What the app has been doing (also readable by the assistant)").clicked() {
+                    self.log_open = !self.log_open;
+                }
                 ui.label(theme::dim(self.renderer.adapter_name.clone()));
                 ui.label(theme::dim(concat!("v", env!("CARGO_PKG_VERSION"))));
                 if self.frame_ms < 100.0 {

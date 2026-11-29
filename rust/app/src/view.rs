@@ -189,6 +189,13 @@ impl MirrorApp {
     /// from its keys, buttons to key the new view at this frame or go back to the keys. Moving
     /// the camera never changes keys by itself.
     fn camera_key_bar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let off_now = self.camera_off_keys();
+        if off_now != self.cam_was_off {
+            self.cam_was_off = off_now;
+            let st = &self.settings;
+            let line = format!("{} (frame {}, yaw {:.1}, pitch {:.1}, distance {:.1})", if off_now { "Camera moved off its keys" } else { "Camera back on its keys" }, self.time, st.num("cam.yaw", 0.0), st.num("cam.pitch", 0.0), st.num("cam.distance", 0.0));
+            self.log.add("camera", line);
+        }
         let keys = self.camera_keys();
         if keys.is_empty() {
             return;

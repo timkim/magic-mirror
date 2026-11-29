@@ -1,6 +1,6 @@
 ; Magic Mirror for Windows: Inno Setup script (https://jrsoftware.org/isinfo.php).
 ; CI builds it after `cargo build --release --workspace`:
-;   ISCC.exe /DVersion=0.2.0 rust\app\installer\magic-mirror.iss
+;   ISCC.exe /DVersion=0.3.0 rust\app\installer\magic-mirror.iss
 ; Installs for the current user (no admin prompt), adds a Start menu entry, optionally opens
 ; .vox files, and includes prism.exe for render farm workers.
 

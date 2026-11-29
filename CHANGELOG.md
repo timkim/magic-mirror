@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.3.0
+
+- Timeline panel (After Effects style): camera row, a row per layer opening into objects and
+  groups, keys as diamonds, scrubbing, editable current and end frame, 30 fps by default.
+- Object animation: stopwatch per object (switching it off keeps the keys; triple-click deletes
+  them), moving an animated object keys the current frame, key navigator, select / drag / delete
+  keys, copy and paste keys.
+- Model view: X/Y/Z move arrows; Shift/Ctrl + click multi-selection.
+- Camera keys no longer lock the camera: a bar offers Add/Update key and Back to keys.
+- Save image renders the live camera (what the Render view shows); Render animation and the farm
+  follow the camera keys.
+- Log window (status bar → Log) and the assistant's get_app_log tool; log file in the temp folder.
+- Rendering: glowing voxels are sampled as lights, even sampling when Stochastic is off, MIS-Reflect
+  reworked, smooth far ground (much less grain at low samples).
+- Copying text works (clipboard feature); Ctrl+C / V handled as clipboard events.
+
+## 0.2.0
+
+- First Windows installer release of the native app.

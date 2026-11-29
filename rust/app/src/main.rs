@@ -17,6 +17,7 @@ mod edit;
 mod export;
 mod farm;
 mod icons;
+mod log;
 mod objects;
 mod outliner;
 mod panels;

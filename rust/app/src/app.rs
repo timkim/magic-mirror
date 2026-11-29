@@ -131,6 +131,10 @@ pub struct MirrorApp {
     pub keys_dirty: bool,
     /// The timeline panel's open rows and key cache.
     pub tl: crate::timeline::State,
+    pub log: crate::log::Log,
+    pub log_open: bool,
+    /// Whether the camera was off its keys last frame (to log the change).
+    pub cam_was_off: bool,
     /// An object was moved outside the grid during a drag: rebuild it when the drag ends.
     pub regrid_pending: bool,
     pub message: Option<(String, Instant)>,
@@ -205,6 +209,9 @@ impl MirrorApp {
             layers_dirty: false,
             keys_dirty: false,
             tl: Default::default(),
+            log: Default::default(),
+            log_open: false,
+            cam_was_off: false,
             regrid_pending: false,
             message: None,
             // The assistant column starts folded on smaller screens.
@@ -227,7 +234,9 @@ impl MirrorApp {
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
-        self.message = Some((text.into(), Instant::now()));
+        let text = text.into();
+        self.log.add("note", &text);
+        self.message = Some((text, Instant::now()));
     }
 
     pub fn unsaved(&self) -> bool {
@@ -281,13 +290,18 @@ impl MirrorApp {
         let path = l.path.clone();
         self.loading = None;
         match result {
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.log.add("error", format!("Opening {}: {e}", path.display()));
+                self.error = Some(e)
+            }
             Ok(d) => {
                 let t = Instant::now();
                 if let Err(e) = self.renderer.set_scene(&d.baker.grid, &d.materials) {
+                    self.log.add("error", format!("Opening {}: {e}", path.display()));
                     self.error = Some(e);
                     return;
                 }
+                self.log.add("file", format!("Opened {} ({} voxels, {} nodes, {} models, animation 0-{})", path.display(), d.baker.grid.voxel_count, d.baker.file.nodes.len(), d.baker.file.models.len(), d.frames));
                 // The file's own render settings and camera (slot 0), over the defaults.
                 let from_file = vox_settings::settings_from_vox(&d.baker.file);
                 let had_camera = from_file.contains_key("cam.target");
@@ -425,6 +439,7 @@ impl MirrorApp {
         // The camera follows its keys, unless it has been moved away from them: then it stays
         // where it is until the move is keyed or dropped (camera_key_bar in view.rs).
         let follow = !self.camera_keys().is_empty() && !self.camera_off_keys_at(self.time);
+        self.log.detail("frame", format!("Frame {t}{}", if follow { " (camera follows keys)" } else { "" }));
         self.time = t;
         self.upload(&boxes);
         if follow {
@@ -880,6 +895,42 @@ impl MirrorApp {
         let Some(vox) = self.current_vox() else { return };
         let mut settings = Snapshot(self.settings.0.clone());
         settings.set("anim.frame", serde_json::json!(self.time));
+        let keys = self.camera_keys().len();
+        let off = self.camera_off_keys();
+        let camera = match &target {
+            // A still image is what the Render view shows: the live camera, keyed or not.
+            crate::export::Target::Image(_) => {
+                settings.set("cam.keys", serde_json::json!("[]"));
+                "the live camera".to_string()
+            }
+            crate::export::Target::Animation { .. } if keys > 0 => {
+                if off {
+                    self.say("Note: the camera has a move that isn't keyed; the animation follows the camera keys");
+                }
+                format!("{keys} camera keys")
+            }
+            _ => "the live camera".to_string(),
+        };
+        let (w, h) = settings::output_size(&settings);
+        self.log.add(
+            "export",
+            format!(
+                "Start {} at {}x{} (export size {:.0}%), {} samples, frame {}, using {camera}; camera yaw {:.1} pitch {:.1} distance {:.1} {}",
+                match &target {
+                    crate::export::Target::Image(p) => format!("image {}", p.display()),
+                    crate::export::Target::Animation { dir, first, last, .. } => format!("frames {first}-{last} to {}", dir.display()),
+                },
+                w,
+                h,
+                self.export_scale * 100.0,
+                self.settings.num("anim.exportSamples", 256.0),
+                self.time,
+                self.settings.num("cam.yaw", 0.0),
+                self.settings.num("cam.pitch", 0.0),
+                self.settings.num("cam.distance", 0.0),
+                self.settings.string("cam.projection", "pers"),
+            ),
+        );
         let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
         let samples = self.settings.num("anim.exportSamples", 256.0).max(1.0) as u32;
         self.export = Some(crate::export::Export::start(vox, settings, hdr, target, samples, self.export_scale));
@@ -916,7 +967,10 @@ impl MirrorApp {
                     self.exported = Some(path);
                     self.say(msg);
                 }
-                Err(e) => self.say(e),
+                Err(e) => {
+                    self.log.add("error", format!("Export: {e}"));
+                    self.say(e)
+                }
             }
         }
     }
@@ -1190,5 +1244,38 @@ impl eframe::App for MirrorApp {
         let mut open = !self.folded.rail;
         egui::Panel::bottom("rail").frame(side).show_collapsible(ui, &mut open, |ui| self.camera_rail(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui, frame));
+        self.log_window(&ctx);
+    }
+}
+
+impl MirrorApp {
+    /// The Log window (status bar → Log).
+    fn log_window(&mut self, ctx: &egui::Context) {
+        if !self.log_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Log").open(&mut open).default_size([640.0, 360.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let mut v = self.log.verbose;
+                if ui.checkbox(&mut v, "Verbose").on_hover_text("Also log frame changes, camera moves, key edits and assistant tool calls").changed() {
+                    self.log.verbose = v;
+                    self.log.add("app", format!("Verbose log {}", if v { "on" } else { "off" }));
+                }
+                if ui.button("Copy all").clicked() {
+                    ui.ctx().copy_text(self.log.tail(usize::MAX).join("\n"));
+                }
+                ui.label(theme::dim(self.log.path.display().to_string()));
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                for l in self.log.tail(1000) {
+                    ui.add(egui::Label::new(egui::RichText::new(l).monospace().size(11.0)).selectable(true));
+                }
+            });
+        });
+        if !open {
+            self.log_open = false;
+        }
     }
 }

@@ -603,6 +603,7 @@ impl MirrorApp {
     /// Change object keys with one undo step.
     fn edit_keys(&mut self, f: impl FnOnce(&mut VoxFile, i32)) {
         let time = self.time;
+        self.log.detail("key", format!("Key edit at frame {time}"));
         let Some(s) = &mut self.scene else { return };
         let snap = self.editor.snapshot(&s.baker.file);
         f(&mut s.baker.file, time);
