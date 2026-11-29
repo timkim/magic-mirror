@@ -87,7 +87,7 @@
     {/if}
     {#each view as m, i (i)}
       {#if m.role === 'user'}
-        <div class="justify-self-end rounded-lg bg-primary px-2.5 py-1.5 whitespace-pre-wrap text-primary-foreground">{(m.parts[0] as { text: string }).text}</div>
+        <div class="justify-self-end rounded-lg bg-muted px-2.5 py-1.5 whitespace-pre-wrap text-foreground">{(m.parts[0] as { text: string }).text}</div>
       {:else}
         <div class="grid gap-1.5">
           {#if m.external}<span class="text-[11px] text-muted-foreground">From another Claude app</span>{/if}
