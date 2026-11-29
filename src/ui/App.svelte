@@ -69,8 +69,8 @@
   <div
     class="grid h-full grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] grid-rows-[44px_minmax(0,1fr)_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar_bar''left_tools_view_assistant_right''status_status_status_status_status']"
   >
-    <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 [grid-area:bar]">
-      <div class="mr-2 text-[15px] font-semibold">Magic Mirror</div>
+    <header class="flex items-center gap-2 border-b border-border bg-card px-4 [grid-area:bar]">
+      <div class="mr-3 text-sm font-semibold">Magic Mirror</div>
       <Separator orientation="vertical" class="mx-1 h-5!" />
       {#each toolbar as t, i (i)}
         <t.component {app} />
@@ -81,11 +81,11 @@
       </Button>
     </header>
 
-    <Column side="left" label="Palette and lighting" width="w-[264px]" area="[grid-area:left]" bind:collapsed={folded.left}>
+    <Column side="left" label="Palette and lighting" width="w-[288px]" area="[grid-area:left]" bind:collapsed={folded.left}>
       <ScrollArea class="h-full">{@render columnPanels(left)}</ScrollArea>
     </Column>
 
-    <Column side="left" label="Tools" width="w-[136px]" area="[grid-area:tools]" bind:collapsed={folded.tools}>
+    <Column side="left" label="Tools" width="w-[148px]" area="[grid-area:tools]" bind:collapsed={folded.tools}>
       <nav class="h-full overflow-x-hidden overflow-y-auto" aria-label="Tools">
         {#each toolButtons as t, i (i)}<t.component {app} />{/each}
         {#if toolPanels.length}<div class="border-t border-border">{@render columnPanels(toolPanels)}</div>{/if}
@@ -98,7 +98,7 @@
         <section class="border-b border-border bg-card" aria-label="Timeline">
           <button
             type="button"
-            class="group flex h-7 w-full items-center justify-between px-3 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:bg-muted {folded.top ? '' : 'border-b border-border'}"
+            class="group flex h-8 w-full items-center justify-between px-4 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:bg-muted {folded.top ? '' : 'border-b border-border'}"
             aria-expanded={!folded.top}
             onclick={() => (folded.top = !folded.top)}
           >
@@ -113,7 +113,7 @@
         <section class="border-t border-border bg-card" aria-label="View settings">
           <button
             type="button"
-            class="group flex h-8 w-full items-center justify-between px-3 text-[13px] font-semibold text-foreground outline-none focus-visible:bg-muted"
+            class="group flex h-9 w-full items-center justify-between px-4 text-xs font-semibold text-foreground outline-none focus-visible:bg-muted"
             aria-expanded={railOpen}
             onclick={() => (railOpen = !railOpen)}
           >
@@ -123,7 +123,7 @@
           {#if railOpen}
             <div class="flex max-h-60 overflow-x-auto border-t border-border">
               {#each rail as item (item.i)}
-                <div class="flex min-w-72 flex-1 flex-col gap-2.5 overflow-y-auto border-r border-border px-3 py-2.5 last:border-r-0">
+                <div class="flex min-w-72 flex-1 flex-col gap-3 overflow-y-auto border-r border-border px-5 py-4 last:border-r-0">
                   <h3 class="m-0 text-xs font-semibold text-muted-foreground">{item.group?.label ?? item.ui?.title}</h3>
                   {#if item.group}
                     <!-- Controls flow into as many columns as the rail has room for. -->
@@ -144,18 +144,18 @@
     </div>
 
     {#if assistant.length}
-      <Column side="right" label="Assistant" width="w-[340px]" area="[grid-area:assistant]" bind:collapsed={folded.assistant}>
+      <Column side="right" label="Assistant" width="w-[352px]" area="[grid-area:assistant]" bind:collapsed={folded.assistant}>
         <div class="flex h-full flex-col">
-          {#each assistant as a, i (i)}<div class="min-h-0 flex-1 p-3"><a.component {app} /></div>{/each}
+          {#each assistant as a, i (i)}<div class="min-h-0 flex-1 p-4"><a.component {app} /></div>{/each}
         </div>
       </Column>
     {/if}
 
-    <Column side="right" label="Scene and settings" width="w-[300px]" area="[grid-area:right]" bind:collapsed={folded.right}>
+    <Column side="right" label="Scene and settings" width="w-[320px]" area="[grid-area:right]" bind:collapsed={folded.right}>
       <ScrollArea class="h-full">{@render columnPanels(right)}</ScrollArea>
     </Column>
 
-    <footer class="flex items-center gap-5 overflow-hidden border-t border-border bg-card px-3 text-xs whitespace-nowrap text-muted-foreground [grid-area:status]">
+    <footer class="flex items-center gap-6 overflow-hidden border-t border-border bg-card px-4 text-xs whitespace-nowrap text-muted-foreground [grid-area:status]">
       {#each Object.entries($status) as [id, text] (id)}
         {#if text}<span>{text}</span>{/if}
       {/each}
