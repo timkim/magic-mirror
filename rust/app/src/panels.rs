@@ -635,7 +635,10 @@ impl MirrorApp {
 
     pub fn camera_rail(&mut self, ui: &mut egui::Ui) {
         let has = self.scene.is_some();
-        ui.horizontal_wrapped(|ui| {
+        // The slots need about 340 points; below that much room beside the left-hand buttons
+        // they go on a row of their own.
+        let narrow = ui.available_width() < 700.0;
+        ui.horizontal(|ui| {
             // Projection.
             let pers = self.settings.string("cam.projection", "pers") == "pers";
             let yaw = self.settings.num("cam.yaw", -135.0);
@@ -663,72 +666,157 @@ impl MirrorApp {
                 self.frame_selected();
             }
             ui.add_space(10.0);
-            // Camera slots 0-9, stored in the .vox like MagicaVoxel's.
-            let stored: Vec<i32> = self.scene.as_ref().map(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file)).unwrap_or_default();
-            for id in 0..10 {
-                let on = self.slot == Some(id);
-                let has_slot = stored.contains(&id);
-                let color = if on { theme::WELL } else if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
-                let mut b = egui::Button::new(RichText::new(id.to_string()).color(color)).min_size(egui::vec2(24.0, 28.0));
-                if on {
-                    b = b.fill(theme::LIVE);
-                } else if self.storing {
-                    b = b.stroke(egui::Stroke::new(1.0, theme::LIVE));
+            if icon(ui, icons::FILE_ARROW_DOWN, "Export the camera (and its keys) to a .json file", false).clicked() {
+                self.export_camera();
+            }
+            if icon(ui, icons::FILE_ARROW_UP, "Import a camera .json file", false).clicked() {
+                self.import_camera();
+            }
+            if narrow {
+                return;
+            }
+            self.camera_slots(ui, has);
+        });
+        if narrow {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| self.camera_slots(ui, has));
+        }
+        self.camera_values(ui);
+    }
+
+    /// Camera slots 0-9 and Store, right-aligned.
+    fn camera_slots(&mut self, ui: &mut egui::Ui, has: bool) {
+        {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
+                    self.storing = !self.storing;
                 }
-                let tip = if self.storing { format!("Store the view in slot {id}") } else if has_slot { format!("Load camera slot {id} (Shift+click: store the view here)") } else { format!("Slot {id} is empty (Shift+click: store the view here)") };
-                let r = ui.add_enabled(has, b).on_hover_text(tip);
-                if r.clicked() {
-                    if self.storing || ui.input(|i| i.modifiers.shift) {
-                        self.store_slot(id);
-                    } else if has_slot {
-                        self.load_slot(id);
+                ui.add_space(4.0);
+                // Slots 0-9, stored in the .vox like MagicaVoxel's.
+                let stored: Vec<i32> = self.scene.as_ref().map(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file)).unwrap_or_default();
+                for id in (0..10).rev() {
+                    let on = self.slot == Some(id);
+                    let has_slot = stored.contains(&id);
+                    let color = if on { theme::WELL } else if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
+                    let mut b = egui::Button::new(RichText::new(id.to_string()).color(color)).min_size(egui::vec2(24.0, 28.0));
+                    if on {
+                        b = b.fill(theme::LIVE);
+                    } else if self.storing {
+                        b = b.stroke(egui::Stroke::new(1.0, theme::LIVE));
+                    }
+                    let tip = if self.storing { format!("Store the view in slot {id}") } else if has_slot { format!("Load camera slot {id} (Shift+click: store the view here)") } else { format!("Slot {id} is empty (Shift+click: store the view here)") };
+                    let r = ui.add_enabled(has, b).on_hover_text(tip);
+                    if r.clicked() {
+                        if self.storing || ui.input(|i| i.modifiers.shift) {
+                            self.store_slot(id);
+                        } else if has_slot {
+                            self.load_slot(id);
+                        }
                     }
                 }
-            }
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
-                self.storing = !self.storing;
-            }
-        });
+            });
+        }
+    }
+
+    /// Yaw, pitch, zoom, target, aperture and focus, spread across the bar (the target gets
+    /// room for its three fields).
+    fn camera_values(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
+        #[allow(clippy::too_many_arguments)]
+        fn scrub(ui: &mut egui::Ui, glyph: &str, tip: &str, key: &str, d: f64, speed: f64, range: std::ops::RangeInclusive<f64>, s: &mut magic_prism::settings::Snapshot) -> bool {
+            ui.label(RichText::new(glyph).size(15.0).color(theme::DIM)).on_hover_text(tip);
+            let mut v = s.num(key, d);
+            let c = ui.add(egui::DragValue::new(&mut v).speed(speed).range(range).max_decimals(1)).on_hover_text(tip).changed();
+            if c {
+                s.set(key, json!(v));
+            }
+            c
+        }
+        /// One group in a cell `w` wide.
+        fn cell(ui: &mut egui::Ui, w: f32, f: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
+            ui.allocate_ui_with_layout(egui::vec2(w, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(w);
+                f(ui)
+            })
+            .inner
+        }
+        let pers = self.settings.string("cam.projection", "pers") == "pers";
+        // Cells in units of width: one per value, 2.6 for the target's three fields.
+        let units = if pers { 8.6 } else { 7.6 };
+        let unit = ((ui.available_width() - 4.0 * 7.0) / units).max(84.0);
+        let s = &mut self.settings;
+        let mut changed = false;
         ui.horizontal_wrapped(|ui| {
-            let mut changed = false;
-            #[allow(clippy::too_many_arguments)]
-            fn scrub(ui: &mut egui::Ui, glyph: &str, tip: &str, key: &str, d: f64, speed: f64, range: std::ops::RangeInclusive<f64>, s: &mut magic_prism::settings::Snapshot) -> bool {
-                ui.label(RichText::new(glyph).size(15.0).color(theme::DIM)).on_hover_text(tip);
-                let mut v = s.num(key, d);
-                let c = ui.add(egui::DragValue::new(&mut v).speed(speed).range(range).max_decimals(1)).on_hover_text(tip).changed();
-                if c {
-                    s.set(key, json!(v));
-                }
-                ui.add_space(8.0);
-                c
-            }
-            let s = &mut self.settings;
-            changed |= scrub(ui, icons::ARROWS_CLOCKWISE, "Yaw (turn around)", "cam.yaw", -135.0, 0.5, -180.0..=180.0, s);
-            changed |= scrub(ui, icons::ARROWS_VERTICAL, "Pitch (look up or down)", "cam.pitch", 30.0, 0.5, -89.0..=89.0, s);
-            if s.string("cam.projection", "pers") == "pers" {
-                changed |= scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Distance from the target", "cam.distance", 100.0, 1.0, 1.0..=50000.0, s);
-                changed |= scrub(ui, icons::EYE, "Field of view (vertical, degrees)", "cam.fov", 45.0, 0.5, 5.0..=120.0, s);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            changed |= cell(ui, unit, |ui| scrub(ui, icons::ARROWS_CLOCKWISE, "Yaw (turn around)", "cam.yaw", -135.0, 0.5, -180.0..=180.0, s));
+            changed |= cell(ui, unit, |ui| scrub(ui, icons::ARROWS_VERTICAL, "Pitch (look up or down)", "cam.pitch", 30.0, 0.5, -89.0..=89.0, s));
+            if pers {
+                changed |= cell(ui, unit, |ui| scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Distance from the target", "cam.distance", 100.0, 1.0, 1.0..=50000.0, s));
+                changed |= cell(ui, unit, |ui| scrub(ui, icons::EYE, "Field of view (vertical, degrees)", "cam.fov", 45.0, 0.5, 5.0..=120.0, s));
             } else {
-                changed |= scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Zoom (height of the view, in voxels)", "cam.orthoSize", 100.0, 1.0, 1.0..=20000.0, s);
+                changed |= cell(ui, unit, |ui| scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Zoom (height of the view, in voxels)", "cam.orthoSize", 100.0, 1.0, 1.0..=20000.0, s));
             }
-            ui.label(RichText::new(icons::CROSSHAIR).size(15.0).color(theme::DIM)).on_hover_text("Target X, Y, Z");
-            let mut t = s.vec("cam.target", [0.0; 3]);
-            let mut moved = false;
-            for c in t.iter_mut() {
-                moved |= ui.add(egui::DragValue::new(c).speed(0.5).max_decimals(1)).changed();
-            }
-            if moved {
-                s.set("cam.target", json!(t));
-                changed = true;
-            }
-            ui.add_space(8.0);
-            changed |= scrub(ui, icons::APERTURE, "Aperture (depth of field; 0 = everything sharp)", "cam.aperture", 0.0, 0.02, 0.0..=10.0, s);
-            changed |= scrub(ui, icons::CIRCLE_HALF, "Focus distance (0 = the target)", "cam.focus", 0.0, 1.0, 0.0..=5000.0, s);
-            if changed {
-                self.changed();
-            }
+            changed |= cell(ui, unit * 2.6, |ui| {
+                ui.label(RichText::new(icons::CROSSHAIR).size(15.0).color(theme::DIM)).on_hover_text("Target X, Y, Z");
+                let mut t = s.vec("cam.target", [0.0; 3]);
+                let mut moved = false;
+                for c in t.iter_mut() {
+                    moved |= ui.add(egui::DragValue::new(c).speed(0.5).max_decimals(1)).changed();
+                }
+                if moved {
+                    s.set("cam.target", json!(t));
+                }
+                moved
+            });
+            changed |= cell(ui, unit, |ui| scrub(ui, icons::APERTURE, "Aperture (depth of field; 0 = everything sharp)", "cam.aperture", 0.0, 0.02, 0.0..=10.0, s));
+            changed |= cell(ui, unit, |ui| scrub(ui, icons::CIRCLE_HALF, "Focus distance (0 = the target)", "cam.focus", 0.0, 1.0, 0.0..=5000.0, s));
         });
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// The camera fields saved by Export camera.
+    const CAMERA_KEYS: [&'static str; 9] = ["cam.projection", "cam.target", "cam.yaw", "cam.pitch", "cam.distance", "cam.fov", "cam.orthoSize", "cam.aperture", "cam.focus"];
+
+    /// Save the camera (and its keys) as JSON.
+    pub fn export_camera(&mut self) {
+        let mut cam = serde_json::Map::new();
+        for k in Self::CAMERA_KEYS {
+            if let Some(v) = self.settings.0.get(k) {
+                cam.insert(k.trim_start_matches("cam.").into(), v.clone());
+            }
+        }
+        let doc = json!({ "magic_mirror_camera": 1, "camera": cam, "keys": self.camera_keys() });
+        let stem = self.scene.as_ref().map(|s| s.name.trim_end_matches(".vox").to_string()).unwrap_or_else(|| "camera".into());
+        let Some(p) = rfd::FileDialog::new().add_filter("Camera", &["json"]).set_file_name(format!("{stem}-camera.json")).save_file() else { return };
+        match std::fs::write(&p, serde_json::to_string_pretty(&doc).unwrap_or_default()) {
+            Ok(()) => self.say(format!("Saved the camera to {}", p.display())),
+            Err(e) => self.say(format!("Couldn't save {}: {e}", p.display())),
+        }
+    }
+
+    /// Load a camera saved by Export camera: the view, and its keys if the file has any.
+    pub fn import_camera(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Camera", &["json"]).pick_file() else { return };
+        let doc: serde_json::Value = match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+            Ok(v) => v,
+            Err(e) => return self.say(format!("Couldn't read {}: {e}", p.display())),
+        };
+        let Some(cam) = doc["camera"].as_object() else { return self.say(format!("{} isn't a Magic Mirror camera file", p.display())) };
+        for k in Self::CAMERA_KEYS {
+            if let Some(v) = cam.get(k.trim_start_matches("cam.")) {
+                self.settings.set(k, v.clone());
+            }
+        }
+        let keys = doc["keys"].as_array().cloned().unwrap_or_default();
+        let n = keys.len();
+        if n > 0 {
+            self.set_camera_keys(keys);
+        }
+        self.slot = None;
+        self.changed();
+        self.say(if n > 0 { format!("Loaded the camera and {n} camera keys") } else { "Loaded the camera".to_string() });
     }
 
     pub fn status_bar(&mut self, ui: &mut egui::Ui) {
