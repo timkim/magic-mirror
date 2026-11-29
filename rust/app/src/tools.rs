@@ -13,7 +13,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 
 - Coordinates are integers and Z is up. A scene has models (voxel volumes, each up to 256 per axis) placed by objects (transforms). Several objects can share one model.
 - Voxel edits use the model's own coordinates: 0..size-1 on each axis. Colours are palette indices 1-255; colour 0 erases.
-- Start with get_scene (objects list their group; groups list their members). Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
+- Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
 - To build something new, add_model with a size that fits it, then draw into it. Put its bottom on the ground: position z = size z / 2 plus the ground height that get_scene reports.
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
 - Animation: objects move between keyframes with set_object_animation (MagicaVoxel interpolates position linearly). The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. To check a camera move, preview a few frames (set_frame, then render_preview).
@@ -29,7 +29,9 @@ fn int(d: &str) -> Value {
 
 pub fn defs() -> Value {
     json!([
-        { "name": "get_scene", "description": "Summary of the open scene: objects (id, name, model, size, position, keyframes), groups, layers, bounds, ground height, animation length, palette colours in use, unused palette slots, camera and current frame.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "get_scene", "description": "Short summary of the open scene: counts, bounds, ground height, animation, layers, the top-level objects and groups, palette colours in use, unused palette slots, camera and current frame. Big scenes have thousands of objects: page through them with list_objects.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "list_objects", "description": "Objects and groups, one per line: id, name, model and size (or member count for groups), world bounds, layer, keyframe count, hidden. By default the top level; group lists one group's members; name searches the whole scene (case-insensitive substring). Paged: offset, limit (default 100, max 300).", "inputSchema": { "type": "object", "properties": { "group": int("Group object id"), "name": { "type": "string" }, "offset": { "type": "integer" }, "limit": { "type": "integer" } } } },
+        { "name": "get_object", "description": "One object or group in detail: path of groups, position, rotation, keyframes, model and voxel count, or a group's first members.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id") }, "required": ["object_id"] } },
         { "name": "get_model", "description": "A model's size and voxels as [x, y, z, colour] in its own coordinates (capped at max_voxels).", "inputSchema": { "type": "object", "properties": { "model_id": int("Model id from get_scene"), "max_voxels": int("Default 5000, at most 50000") }, "required": ["model_id"] } },
         { "name": "set_voxels", "description": "Set individual voxels of a model: each entry is [x, y, z, colour] in model coordinates; colour 0 erases.", "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "voxels": { "type": "array", "items": { "type": "array", "items": { "type": "integer" }, "minItems": 4, "maxItems": 4 } } }, "required": ["model_id", "voxels"] } },
         { "name": "draw_shapes", "description": "Draw shapes into a model (model coordinates, inclusive). Shapes: box {from, to}; sphere {center, radius}; cylinder {center (bottom centre), radius, height} standing on Z; line {from, to, radius?}. mode: 'set' overwrites (default), 'add' only fills empty cells, 'paint' only recolours filled cells, 'erase' removes. hollow: true keeps only the outer shell (box, sphere, cylinder).",
@@ -176,7 +178,24 @@ impl MirrorApp {
             return error("No scene is open. Ask the user to open a .vox in Magic Mirror.");
         }
         match self.tool(name, a) {
-            Ok(v) => v,
+            Ok(mut v) => {
+                // Keep every result well under what a client accepts in one go.
+                const CAP: usize = 24_000;
+                if let Some(items) = v["content"].as_array_mut() {
+                    for c in items.iter_mut() {
+                        if let Some(t) = c["text"].as_str() {
+                            if t.len() > CAP {
+                                let mut cut = CAP;
+                                while !t.is_char_boundary(cut) {
+                                    cut -= 1;
+                                }
+                                c["text"] = json!(format!("{}\n… cut at {CAP} of {} characters. Ask for less (filters, offset and limit, max_voxels).", &t[..cut], t.len()));
+                            }
+                        }
+                    }
+                }
+                v
+            }
             Err(e) => error(e),
         }
     }
@@ -217,6 +236,61 @@ impl MirrorApp {
         let time = self.time;
         match name {
             "get_scene" => Ok(text(self.scene_summary())),
+            "list_objects" => {
+                let group = a["group"].as_i64().map(|g| g as i32);
+                let name = a["name"].as_str().unwrap_or("").to_lowercase();
+                let offset = a["offset"].as_u64().unwrap_or(0) as usize;
+                let limit = a["limit"].as_u64().unwrap_or(100).clamp(1, 300) as usize;
+                // With a name filter and no group, search the whole scene.
+                let all: Vec<(Vec<i32>, Option<magic_prism::scene::Placed>)> = if !name.is_empty() && group.is_none() {
+                    let file = &self.scene.as_ref().unwrap().baker.file;
+                    let mut out: Vec<(Vec<i32>, Option<magic_prism::scene::Placed>)> = placements(file, self.time).into_iter().map(|(p, pl)| (p, Some(pl))).collect();
+                    // Groups too.
+                    for (id, n) in &file.nodes {
+                        if let Node::Transform { child, .. } = n {
+                            if *id != 0 && matches!(file.nodes.get(child), Some(Node::Group { .. })) {
+                                if let Ok(p) = self.object_path(*id) {
+                                    out.push((p, None));
+                                }
+                            }
+                        }
+                    }
+                    out
+                } else {
+                    self.members(group)?
+                };
+                let file = &self.scene.as_ref().unwrap().baker.file;
+                let matched: Vec<_> = all.into_iter().filter(|(p, _)| name.is_empty() || crate::edit::name_of(file, *p.last().unwrap()).to_lowercase().contains(&name)).collect();
+                let total = matched.len();
+                let page: Vec<String> = matched.iter().skip(offset).take(limit).map(|(p, pl)| self.object_record(p, pl.as_ref()).to_string()).collect();
+                let more = if offset + page.len() < total { format!("; next page: offset {}", offset + page.len()) } else { String::new() };
+                Ok(text(format!("{} of {total} objects (offset {offset}){more}\n{}", page.len(), page.join("\n"))))
+            }
+            "get_object" => {
+                let id = a["object_id"].as_i64().ok_or("object_id needed")? as i32;
+                let path = self.object_path(id)?;
+                let file = &self.scene.as_ref().unwrap().baker.file;
+                let pl = placements(file, self.time).into_iter().find(|(p, _)| *p == path).map(|x| x.1);
+                let mut v = self.object_record(&path, pl.as_ref());
+                v["path"] = json!(path);
+                if let Some(Node::Transform { frames, .. }) = file.nodes.get(&id) {
+                    v["position"] = json!(frames[0].translation);
+                    v["rotation_z"] = json!(z_of(&frames[0].rotation));
+                    let keys: Vec<Value> = frames.iter().filter(|f| f.frame.is_some()).take(200).map(|f| json!([f.frame, f.translation[0], f.translation[1], f.translation[2]])).collect();
+                    if !keys.is_empty() {
+                        v["keyframes"] = json!(keys);
+                    }
+                }
+                if let Some(pl) = &pl {
+                    v["voxel_count"] = json!(file.models[pl.model].voxels.len());
+                    v["world_position"] = json!(pl.translation);
+                }
+                if v.get("members").is_some() {
+                    let m = self.members(Some(id))?;
+                    v["first_members"] = json!(m.iter().take(50).map(|(p, _)| json!({ "id": p.last(), "name": crate::edit::name_of(file, *p.last().unwrap()) })).collect::<Vec<_>>());
+                }
+                Ok(text(v))
+            }
             "get_model" => {
                 let file = &self.scene.as_ref().unwrap().baker.file;
                 let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
@@ -489,68 +563,131 @@ impl MirrorApp {
         }
     }
 
+    /// One object as a compact record.
+    fn object_record(&self, path: &[i32], p: Option<&magic_prism::scene::Placed>) -> Value {
+        let s = self.scene.as_ref().unwrap();
+        let file = &s.baker.file;
+        let node = *path.last().unwrap();
+        let b = s.bounds.get(&node);
+        let mut v = json!({ "id": node, "name": crate::edit::name_of(file, node) });
+        if path.len() >= 2 {
+            v["group"] = json!(path[path.len() - 2]);
+        }
+        match p {
+            Some(p) => {
+                v["model"] = json!(p.model);
+                v["size"] = json!(file.models[p.model].size);
+            }
+            None => {
+                if let Some(Node::Transform { child, .. }) = file.nodes.get(&node) {
+                    if let Some(Node::Group { children, .. }) = file.nodes.get(child) {
+                        v["members"] = json!(children.len());
+                    }
+                }
+            }
+        }
+        if let Some(b) = b {
+            v["bounds"] = json!([b.0, b.1]);
+        }
+        if let Some(Node::Transform { frames, layer, .. }) = file.nodes.get(&node) {
+            if *layer != 0 {
+                v["layer"] = json!(layer);
+            }
+            let keys = frames.iter().filter(|f| f.frame.is_some()).count();
+            if keys > 0 {
+                v["keyframes"] = json!(keys);
+            }
+        }
+        if objects::is_hidden(file, node) {
+            v["hidden"] = json!(true);
+        }
+        v
+    }
+
+    /// Everything under a group (or the top level), with paths: (path, placement if a model).
+    fn members(&self, group: Option<i32>) -> Result<Vec<(Vec<i32>, Option<magic_prism::scene::Placed>)>, String> {
+        let s = self.scene.as_ref().unwrap();
+        let file = &s.baker.file;
+        let base = match group {
+            Some(g) => self.object_path(g)?,
+            None => vec![],
+        };
+        let group_node = match group {
+            Some(g) => match file.nodes.get(&g) {
+                Some(Node::Transform { child, .. }) if matches!(file.nodes.get(child), Some(Node::Group { .. })) => *child,
+                _ => return Err(format!("{g} isn't a group")),
+            },
+            None => match file.nodes.get(&0) {
+                Some(Node::Transform { child, .. }) => *child,
+                _ => return Ok(vec![]),
+            },
+        };
+        let placed: std::collections::HashMap<i32, magic_prism::scene::Placed> = placements(file, self.time).into_iter().filter_map(|(p, pl)| p.last().map(|&n| (n, pl))).collect();
+        let kids = match file.nodes.get(&group_node) {
+            Some(Node::Group { children, .. }) => children.clone(),
+            _ => vec![],
+        };
+        Ok(kids
+            .into_iter()
+            .filter(|k| matches!(file.nodes.get(k), Some(Node::Transform { .. })))
+            .map(|k| {
+                let mut p = base.clone();
+                p.push(k);
+                (p, placed.get(&k).cloned())
+            })
+            .collect())
+    }
+
+    /// A short summary that fits in one tool result however big the scene is.
     fn scene_summary(&self) -> Value {
         let s = self.scene.as_ref().unwrap();
         let file = &s.baker.file;
         let g = &s.baker.grid;
         let placed = placements(file, self.time);
-        let objects: Vec<Value> = placed
-            .iter()
-            .take(400)
-            .map(|(path, p)| {
-                let node = *path.last().unwrap();
-                let (keys, layer) = match file.nodes.get(&node) {
-                    Some(Node::Transform { frames, layer, .. }) => (frames.iter().filter(|f| f.frame.is_some()).map(|f| json!([f.frame, f.translation[0], f.translation[1], f.translation[2]])).collect::<Vec<_>>(), *layer),
-                    _ => (vec![], 0),
-                };
-                let b = s.bounds.get(&node);
-                json!({
-                    "object_id": node, "name": crate::edit::name_of(file, node), "layer": layer,
-                    "group": if path.len() >= 2 { json!(path[path.len() - 2]) } else { Value::Null },
-                    "model_id": p.model, "size": file.models[p.model].size, "voxels": file.models[p.model].voxels.len(),
-                    "position": p.translation, "rotation_z": z_of(&p.rotation), "world_bounds": b.map(|b| json!([b.0, b.1])),
-                    "keyframes": if keys.is_empty() { Value::Null } else { json!(keys) },
-                })
-            })
-            .collect();
+        let groups = file.nodes.iter().filter(|(id, n)| **id != 0 && matches!(n, Node::Transform { child, .. } if matches!(file.nodes.get(child), Some(Node::Group { .. })))).count();
+        let hidden = file.nodes.values().filter(|n| matches!(n, Node::Transform { .. }) && n.attrs().get("_hidden").is_some_and(|v| v == "1")).count();
+        let top = self.members(None).unwrap_or_default();
         let mut used = std::collections::BTreeMap::<u8, usize>::new();
         for m in &file.models {
             for v in &m.voxels {
                 *used.entry(v[3]).or_default() += 1;
             }
         }
-        let unused: Vec<u8> = (1..=255u8).filter(|i| !used.contains_key(i)).take(40).collect();
+        // Unused palette slots as ranges, e.g. "120-140, 200".
+        let mut ranges = vec![];
+        let mut i = 1u16;
+        while i <= 255 {
+            if used.contains_key(&(i as u8)) {
+                i += 1;
+                continue;
+            }
+            let a = i;
+            while i <= 255 && !used.contains_key(&(i as u8)) {
+                i += 1;
+            }
+            ranges.push(if i - 1 == a { a.to_string() } else { format!("{a}-{}", i - 1) });
+        }
         let mut in_use: Vec<(u8, usize)> = used.into_iter().collect();
         in_use.sort_by_key(|x| std::cmp::Reverse(x.1));
-        let groups: Vec<Value> = file
-            .nodes
-            .iter()
-            .filter_map(|(id, n)| match n {
-                Node::Transform { child, frames, attrs, .. } if *id != 0 => match file.nodes.get(child) {
-                    Some(Node::Group { children, .. }) => Some(json!({ "object_id": id, "name": attrs.get("_name"), "members": children.iter().filter_map(|c| match file.nodes.get(c) { Some(Node::Transform { .. }) => Some(*c), _ => None }).collect::<Vec<_>>(), "position": frames[0].translation })),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .take(200)
-            .collect();
-        let st = &self.settings;
         let hi = [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1);
+        let st = &self.settings;
+        let keys = self.camera_keys();
         json!({
             "file": s.name, "voxels": g.voxel_count,
+            "counts": { "objects": placed.len(), "groups": groups, "models": file.models.len(), "hidden": hidden, "top_level": top.len() },
             "world_bounds": [g.origin, hi],
             "ground_height": g.origin[2],
             "animation": { "last_frame": self.timeline_end(), "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 12.0) },
-            "camera_keyframes": self.camera_keys(),
-            "layers": file.layers.iter().map(|(id, d)| json!({ "id": id, "name": d.get("_name"), "hidden": file.hidden_layers.contains(id) })).collect::<Vec<_>>(),
-            "groups": groups,
-            "hidden_objects": file.nodes.iter().filter(|(_, n)| matches!(n, Node::Transform { .. }) && n.attrs().get("_hidden").is_some_and(|v| v == "1")).map(|(id, _)| json!({ "object_id": id, "name": crate::edit::name_of(file, *id) })).collect::<Vec<_>>(),
-            "objects_listed": format!("{} of {}", objects.len(), placed.len()),
-            "objects": objects,
-            "palette_in_use": in_use.iter().map(|(i, n)| json!({ "index": i, "hex": hex(file.palette[*i as usize]), "voxels": n, "material": file.materials.get(&(*i as i32)).and_then(|m| m.get("_type")).map(|t| t.trim_start_matches('_').to_string()).unwrap_or_else(|| "diffuse".into()) })).collect::<Vec<_>>(),
-            "unused_palette_slots": unused,
+            "camera_keyframes": if keys.len() <= 12 { json!(keys) } else { json!(format!("{} keys from frame {} to {}", keys.len(), keys[0]["frame"], keys[keys.len() - 1]["frame"])) },
+            "layers": file.layers.iter().filter(|(id, d)| d.contains_key("_name") || file.hidden_layers.contains(id)).map(|(id, d)| json!({ "id": id, "name": d.get("_name"), "hidden": file.hidden_layers.contains(id) })).collect::<Vec<_>>(),
+            "top_level": top.iter().take(60).map(|(p, pl)| self.object_record(p, pl.as_ref())).collect::<Vec<_>>(),
+            "top_level_listed": format!("{} of {} (list_objects pages through the rest and into groups)", top.len().min(60), top.len()),
+            "palette_in_use": in_use.iter().take(48).map(|(i, n)| format!("{i}:{}:{n}{}", hex(file.palette[*i as usize]), file.materials.get(&(*i as i32)).and_then(|m| m.get("_type")).filter(|t| *t != "_diffuse").map(|t| format!(":{}", t.trim_start_matches('_'))).unwrap_or_default())).collect::<Vec<_>>(),
+            "palette_note": format!("index:hex:voxels[:material]; {} colours in use", in_use.len()),
+            "unused_palette_slots": ranges.join(", "),
             "camera": { "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", -135.0), "pitch": st.num("cam.pitch", 30.0), "distance": st.num("cam.distance", 100.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0) },
-            "editor": { "editing_model": self.editor.editing.as_ref().map(|e| e.model), "colour": self.editor.color },
+            "editor": { "selected": self.editor.selected, "editing_model": self.editor.editing.as_ref().map(|e| e.model), "colour": self.editor.color },
+            "next": "list_objects (group, name filter, offset, limit) to find objects; get_object for one object's details.",
         })
     }
 
