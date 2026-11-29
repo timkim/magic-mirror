@@ -9,6 +9,9 @@ use magic_prism::scene::{animation_length, placements};
 use magic_prism::vox::{decode_rotation, Node, Rot3};
 use serde_json::{json, Value};
 
+/// An object's path of transforms, and its placement when it's a model (not a group).
+type Member = (Vec<i32>, Option<magic_prism::scene::Placed>);
+
 pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-compatible voxel editor and path-traced renderer. The user sees the scene update live in the app on their PC.
 
 - Coordinates are integers and Z is up. A scene has models (voxel volumes, each up to 256 per axis) placed by objects (transforms). Several objects can share one model.
@@ -605,7 +608,7 @@ impl MirrorApp {
     }
 
     /// Everything under a group (or the top level), with paths: (path, placement if a model).
-    fn members(&self, group: Option<i32>) -> Result<Vec<(Vec<i32>, Option<magic_prism::scene::Placed>)>, String> {
+    fn members(&self, group: Option<i32>) -> Result<Vec<Member>, String> {
         let s = self.scene.as_ref().unwrap();
         let file = &s.baker.file;
         let base = match group {
