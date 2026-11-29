@@ -18,6 +18,8 @@ pub struct Changes {
     pub layers: bool,
     /// Render settings (rOBJ) changed, e.g. camera keyframes.
     pub render_objects: bool,
+    /// Palette materials (MATL) changed.
+    pub materials: bool,
     /// Nodes added, removed, moved or renamed, or models added: the whole scene graph (and all
     /// models) is written again.
     pub graph: bool,
@@ -145,6 +147,16 @@ fn graph_chunks(out: &mut Vec<u8>, file: &VoxFile) {
     }
 }
 
+fn matl_chunks(out: &mut Vec<u8>, file: &VoxFile) {
+    let mut ids: Vec<&i32> = file.materials.keys().collect();
+    ids.sort();
+    for id in ids {
+        let mut c = id.to_le_bytes().to_vec();
+        dict(&mut c, &file.materials[id]);
+        chunk(out, b"MATL", &c);
+    }
+}
+
 fn robj_chunks(out: &mut Vec<u8>, file: &VoxFile) {
     for d in &file.render_objects {
         let mut c = vec![];
@@ -168,6 +180,7 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
     let mut cameras_written = false;
     let mut layers_written = false;
     let mut robj_written = false;
+    let mut matl_written = false;
     let had_models = file.chunks.iter().filter(|c| &c.id == b"XYZI").count();
     let graph = changes.graph || had_models != file.models.len();
     if graph {
@@ -181,6 +194,13 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
     for c in &file.chunks {
         let structural = matches!(&c.id, b"SIZE" | b"XYZI" | b"nTRN" | b"nGRP" | b"nSHP");
         if graph && structural {
+            continue;
+        }
+        if &c.id == b"MATL" && changes.materials {
+            if !matl_written {
+                matl_chunks(&mut body, file);
+                matl_written = true;
+            }
             continue;
         }
         if &c.id == b"rOBJ" && changes.render_objects {
@@ -217,6 +237,9 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
             }
             _ => body.extend_from_slice(&original[c.start..c.end]),
         }
+    }
+    if changes.materials && !matl_written {
+        matl_chunks(&mut body, file);
     }
     if changes.render_objects && !robj_written {
         robj_chunks(&mut body, file);
@@ -295,10 +318,16 @@ mod tests {
         file.cameras.retain(|c| c.0 != 3);
         file.cameras.push((3, d));
         file.palette[7] = [1, 2, 3, 255];
-        let changes = Changes { models: [0].into(), palette: true, cameras: true, ..Default::default() };
+        let mut glass = Dict::new();
+        glass.insert("_type".into(), "_glass".into());
+        glass.insert("_trans".into(), "0.8".into());
+        file.materials.insert(7, glass);
+        let changes = Changes { models: [0].into(), palette: true, cameras: true, materials: true, ..Default::default() };
         let again = crate::vox::parse(&save(&bytes, &file, &changes)).unwrap();
         assert_eq!(again.models[0].voxels.len(), file.models[0].voxels.len());
         assert_eq!(again.palette[7], [1, 2, 3, 255]);
+        assert_eq!(again.materials[&7]["_type"], "_glass");
+        assert_eq!(again.materials.len(), file.materials.len());
         assert_eq!(again.cameras.iter().find(|c| c.0 == 3).unwrap().1["_radius"], "50");
         assert_eq!(again.nodes.len(), file.nodes.len());
     }

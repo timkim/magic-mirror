@@ -669,14 +669,17 @@ impl Renderer {
         out
     }
 
-    /// The rendered image, as an sRGB view the UI can draw (None before the first resize).
+    /// The rendered image for the UI to draw (None before the first resize). The present pass
+    /// has already gamma-encoded it, and egui writes texture values to the screen as they are,
+    /// so this is a plain (not sRGB) view: an sRGB view would decode the gamma a second time and
+    /// darken everything.
     pub fn output_view(&self) -> Option<wgpu::TextureView> {
-        self.target.as_ref().map(srgb_view)
+        self.target.as_ref().map(|t| t.create_view(&Default::default()))
     }
 
-    /// The Model view image, as an sRGB view the UI can draw.
+    /// The Model view image for the UI to draw (see output_view).
     pub fn model_view(&self) -> Option<wgpu::TextureView> {
-        self.model_target.as_ref().map(srgb_view)
+        self.model_target.as_ref().map(|t| t.create_view(&Default::default()))
     }
 
     pub fn resize_model(&mut self, width: u32, height: u32) {
@@ -784,12 +787,8 @@ fn output_texture(device: &wgpu::Device, label: &str, width: u32, height: u32) -
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        view_formats: &[],
     })
-}
-
-fn srgb_view(t: &wgpu::Texture) -> wgpu::TextureView {
-    t.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8UnormSrgb), ..Default::default() })
 }
 
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
