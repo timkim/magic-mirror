@@ -129,6 +129,8 @@ pub struct MirrorApp {
     /// An object being dragged in the world view: the snapshot for undo, the plane height and
     /// the grab point, and how far it has moved so far.
     pub moving: Option<Moving>,
+    /// A Select-mode drag: where it started and the selection before it.
+    pub select_start: Option<(crate::edit::Target, std::collections::HashSet<[i32; 3]>)>,
     title: String,
     confirm_close: bool,
 }
@@ -187,6 +189,7 @@ impl MirrorApp {
             message: None,
             folded: Folded::default(),
             moving: None,
+            select_start: None,
             title: String::new(),
             confirm_close: false,
         };
@@ -666,6 +669,78 @@ impl MirrorApp {
         });
     }
 
+    pub fn resize_editing(&mut self, size: [i32; 3]) {
+        if let Some(s) = &mut self.scene {
+            if self.editor.resize(&mut s.baker, size) {
+                self.regrid();
+                self.graph_changed(false);
+                self.say(format!("Resized to {} × {} × {}", size[0], size[1], size[2]));
+            }
+        }
+    }
+
+    pub fn run_command(&mut self, cmd: crate::edit::Command) {
+        if let Some(s) = &mut self.scene {
+            let boxes = self.editor.command(&mut s.baker, cmd);
+            self.upload(&boxes);
+        }
+    }
+
+    /// Ctrl+C: the selected voxels (or the whole model) while editing; the selected model in the
+    /// world view.
+    pub fn copy(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let n = if self.editor.editing.is_some() {
+            self.editor.copy(&s.baker.file)
+        } else {
+            let model = self.selected_path().and_then(|path| magic_prism::scene::placements(&s.baker.file, self.time).into_iter().find(|(p, _)| *p == path).map(|x| x.1.model));
+            match model {
+                Some(m) => self.editor.copy_model(&s.baker.file, m),
+                None => {
+                    self.say("Select a model (not a group) to copy it");
+                    return;
+                }
+            }
+        };
+        self.say(format!("Copied {n} voxels: Ctrl+V pastes them as a pattern while editing, or as a new model"));
+    }
+
+    pub fn cut(&mut self) {
+        if self.editor.editing.is_none() || self.editor.selection.is_empty() {
+            return self.copy();
+        }
+        self.copy();
+        self.run_command(crate::edit::Command::Clear);
+    }
+
+    /// Ctrl+V: while editing, the clipboard becomes the pattern brush; in the world view, a new
+    /// model made from it at the camera's target.
+    pub fn paste(&mut self) {
+        let Some(clip) = self.editor.clip.clone() else {
+            self.say("Nothing copied yet");
+            return;
+        };
+        if self.editor.editing.is_some() {
+            self.editor.brush = crate::edit::Brush::Pattern;
+            if self.editor.tool == crate::edit::Tool::Select {
+                self.editor.tool = crate::edit::Tool::Attach;
+            }
+            self.say("Pattern brush: click to stamp the copied voxels");
+            return;
+        }
+        let size = clip.size().map(|v| v.clamp(1, 256));
+        let t = self.settings.vec("cam.target", [0.0; 3]);
+        let at = [t[0].round() as i32, t[1].round() as i32, self.ground() as i32];
+        let time = self.time;
+        self.with_graph(true, |f, _, focus| {
+            let n = crate::objects::add_model(f, focus, size, at, time)?;
+            let m = f.models.len() - 1;
+            f.models[m].voxels = clip.cells.iter().filter(|(p, _)| (0..3).all(|i| p[i] < 256)).map(|(p, c)| [p[0] as u8, p[1] as u8, p[2] as u8, *c]).collect();
+            Some(n)
+        });
+        self.say("Pasted as a new model");
+    }
+
     pub fn set_layer_hidden(&mut self, layer: i32, hidden: bool) {
         if let Some(s) = &mut self.scene {
             crate::objects::set_layer_hidden(&mut s.baker.file, layer, hidden);
@@ -700,6 +775,27 @@ impl MirrorApp {
         }
         if cmd && k(egui::Key::D) {
             self.duplicate_selected();
+        }
+        if cmd && k(egui::Key::C) {
+            self.copy();
+        }
+        if cmd && k(egui::Key::X) {
+            self.cut();
+        }
+        if cmd && k(egui::Key::V) {
+            self.paste();
+        }
+        if let (true, Some(s)) = (self.editor.editing.is_some(), &self.scene) {
+            if cmd && k(egui::Key::A) {
+                if shift {
+                    self.editor.selection.clear();
+                } else {
+                    self.editor.select_all(&s.baker.file);
+                }
+            }
+            if cmd && k(egui::Key::I) {
+                self.editor.invert_selection(&s.baker.file);
+            }
         }
         if cmd {
             return;
@@ -754,12 +850,15 @@ impl MirrorApp {
         // MagicaVoxel's brush keys.
         use crate::edit::{Brush, Tool};
         if self.editor.editing.is_some() {
-            for (key, tool) in [(egui::Key::A, Tool::Attach), (egui::Key::E, Tool::Erase), (egui::Key::P, Tool::Paint)] {
+            if (k(egui::Key::Delete) || k(egui::Key::Backspace)) && !self.editor.selection.is_empty() {
+                self.run_command(crate::edit::Command::Clear);
+            }
+            for (key, tool) in [(egui::Key::A, Tool::Attach), (egui::Key::E, Tool::Erase), (egui::Key::P, Tool::Paint), (egui::Key::S, Tool::Select)] {
                 if k(key) {
                     self.editor.tool = tool;
                 }
             }
-            for (key, brush) in [(egui::Key::V, Brush::Voxel), (egui::Key::G, Brush::Face), (egui::Key::B, Brush::Box)] {
+            for (key, brush) in [(egui::Key::V, Brush::Voxel), (egui::Key::G, Brush::Face), (egui::Key::B, Brush::Box), (egui::Key::T, Brush::Pattern)] {
                 if k(key) {
                     self.editor.brush = brush;
                 }

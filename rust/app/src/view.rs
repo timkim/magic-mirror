@@ -200,6 +200,24 @@ impl MirrorApp {
                 let (o, d) = lens.ray(p);
                 self.editor.target(&scene.baker, o, d)
             });
+            if self.editor.tool == edit::Tool::Select {
+                let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                if response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && self.select_start.is_none()) {
+                    if let Some(t) = target {
+                        self.select_start = Some((t, self.editor.selection.clone()));
+                    } else if !shift && !ctrl {
+                        self.editor.selection.clear();
+                    }
+                }
+                if let (Some((start, base)), Some(t)) = (&self.select_start, target) {
+                    let (start, base) = (*start, base.clone());
+                    self.editor.select(&scene.baker.file, start, t, &base, shift, ctrl);
+                }
+                if ui.input(|i| i.pointer.primary_released()) {
+                    self.select_start = None;
+                }
+                return;
+            }
             let mut boxes = vec![];
             if response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging()) {
                 if let Some(t) = target {
@@ -300,23 +318,52 @@ impl MirrorApp {
                 lens.cells(&painter, *lo, *hi, Stroke::new(1.5, theme::LIVE));
             }
         }
-        // The model being edited, and the brush target.
+        // The model being edited, the voxel selection, and the brush target.
         if let Some(e) = &self.editor.editing {
             if let Some((lo, hi)) = scene.bounds.get(&e.node) {
                 lens.cells(&painter, *lo, *hi, Stroke::new(1.0, theme::DIM));
             }
+            if let (false, Some(pl)) = (self.editor.selection.is_empty(), self.editor.edit_placement(&scene.baker)) {
+                let sel = &self.editor.selection;
+                let stroke = Stroke::new(1.0, Color32::from_rgb(0xff, 0xd8, 0x4a));
+                if sel.len() <= 1500 {
+                    for c in sel {
+                        let w = transform_voxel(file, &pl, c[0], c[1], c[2]);
+                        lens.cells(&painter, w, w, stroke);
+                    }
+                } else {
+                    let lo = [0, 1, 2].map(|i| sel.iter().map(|p| p[i]).min().unwrap());
+                    let hi = [0, 1, 2].map(|i| sel.iter().map(|p| p[i]).max().unwrap());
+                    let (a, b) = (transform_voxel(file, &pl, lo[0], lo[1], lo[2]), transform_voxel(file, &pl, hi[0], hi[1], hi[2]));
+                    lens.cells(&painter, [0, 1, 2].map(|i| a[i].min(b[i])), [0, 1, 2].map(|i| a[i].max(b[i])), Stroke::new(1.5, stroke.color));
+                }
+                painter.text(lens.rect.right_top() + egui::vec2(-14.0, 12.0), egui::Align2::RIGHT_TOP, format!("{} selected", sel.len()), egui::FontId::proportional(12.0), stroke.color);
+            }
             if let Some(p) = response.hover_pos() {
                 let (o, d) = lens.ray(p);
                 if let (Some(t), Some(pl)) = (self.editor.target(&scene.baker, o, d), self.editor.edit_placement(&scene.baker)) {
-                    let local = if self.editor.tool == edit::Tool::Attach { t.above() } else { t.hit };
-                    let w = transform_voxel(file, &pl, local[0], local[1], local[2]);
-                    let color = match self.editor.tool {
-                        edit::Tool::Erase => Color32::from_rgb(0xf0, 0x60, 0x50),
-                        _ => theme::LIVE,
-                    };
-                    // A dark edge under the colour keeps it visible on any palette colour.
-                    lens.cells(&painter, w, w, Stroke::new(3.5, Color32::from_black_alpha(170)));
-                    lens.cells(&painter, w, w, Stroke::new(1.5, color));
+                    if self.editor.brush == edit::Brush::Pattern && self.editor.tool != edit::Tool::Select {
+                        // Outline where the pattern would land.
+                        let cells = self.editor.brush_cells(file, t);
+                        if !cells.is_empty() {
+                            let ws: Vec<[i32; 3]> = cells.iter().map(|c| transform_voxel(file, &pl, c[0], c[1], c[2])).collect();
+                            let lo = [0, 1, 2].map(|i| ws.iter().map(|p| p[i]).min().unwrap());
+                            let hi = [0, 1, 2].map(|i| ws.iter().map(|p| p[i]).max().unwrap());
+                            lens.cells(&painter, lo, hi, Stroke::new(3.5, Color32::from_black_alpha(170)));
+                            lens.cells(&painter, lo, hi, Stroke::new(1.5, theme::LIVE));
+                        }
+                    } else {
+                        let local = if self.editor.tool == edit::Tool::Attach { t.above() } else { t.hit };
+                        let w = transform_voxel(file, &pl, local[0], local[1], local[2]);
+                        let color = match self.editor.tool {
+                            edit::Tool::Erase => Color32::from_rgb(0xf0, 0x60, 0x50),
+                            edit::Tool::Select => Color32::from_rgb(0xff, 0xd8, 0x4a),
+                            _ => theme::LIVE,
+                        };
+                        // A dark edge under the colour keeps it visible on any palette colour.
+                        lens.cells(&painter, w, w, Stroke::new(3.5, Color32::from_black_alpha(170)));
+                        lens.cells(&painter, w, w, Stroke::new(1.5, color));
+                    }
                 }
             }
         }
