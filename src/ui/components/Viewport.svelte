@@ -77,7 +77,8 @@
       drag = { x: e.clientX, y: e.clientY, pan: e.button === 1 || (e.button === 2 && e.shiftKey), moved: 0, button: e.button };
       return;
     }
-    drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey, moved: 0, button: e.button };
+    // Same as the Model view (and MagicaVoxel): right- or left-drag orbits, middle or Shift+right pans.
+    drag = { x: e.clientX, y: e.clientY, pan: e.button === 1 || (e.button === 2 && e.shiftKey), moved: 0, button: e.button };
   }
 
   function pointerup(e: PointerEvent) {
