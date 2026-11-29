@@ -1,6 +1,7 @@
 <script lang="ts">
   // Toolbar: edit mode on/off, undo/redo, new scene, save .vox. Also the keyboard shortcuts.
   import type { App } from '../../app';
+  import { get } from 'svelte/store';
   import { Button } from '$lib/components/ui/button';
   import { Toggle } from '$lib/components/ui/toggle';
   import PencilIcon from '@lucide/svelte/icons/pencil';
@@ -37,6 +38,8 @@
     if (mod && k === 'z') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
     if (mod && k === 'y') { e.preventDefault(); return redo(); }
     if (mod && k === 's') { e.preventDefault(); return app.saveVox(); }
+    // The Render view only moves the camera: no selecting or editing from the keyboard either.
+    if (get(app.view) === 'render') return;
     // Clipboard and duplicate/delete act on the selected object or group.
     const sel = $selected;
     try {

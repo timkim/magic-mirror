@@ -3,6 +3,7 @@
   // mirroring, and the current colour. Picking a tool turns on editing.
   import type { Component } from 'svelte';
   import type { App } from '../../app';
+  import { get } from 'svelte/store';
   import * as Tooltip from '$lib/components/ui/tooltip';
   import SquarePlusIcon from '@lucide/svelte/icons/square-plus';
   import EraserIcon from '@lucide/svelte/icons/eraser';
@@ -44,11 +45,17 @@
 
   // Picking a tool starts editing the selected model; with no model selected the tool is just
   // remembered (shown outlined) for when you start.
+  // Editing happens in the Model view, so picking a tool there switches to it.
+  function toModel() {
+    if (get(app.view) === 'render') app.view.set('model');
+  }
   function pickMode(m: EditMode) {
+    toModel();
     mode.set(m);
     if ($scene) ed.useTool();
   }
   function pickBrush(b: Brush) {
+    toModel();
     brush.set(b);
     if ($mode === 'move') mode.set('attach');
     if ($scene) ed.useTool();

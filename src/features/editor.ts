@@ -26,9 +26,9 @@ export const editorFeature: Feature = {
   init(app) {
     const ed = app.editor;
     app.viewportTools.push({
-      // Always on with a scene: in the world view clicks select and drags move, while editing
-      // clicks edit voxels. Empty space orbits either way.
-      active: () => !!app.file,
+      // On with a scene in the Model view: in the world view clicks select and drags move, while
+      // editing clicks edit voxels. Empty space orbits either way. The Render view only moves the camera.
+      active: () => !!app.file && get(app.view) === 'model',
       pointerDown: (u, v, a, e) => ed.pointerDown(u, v, a, e),
       pointerMove: (u, v, a) => ed.pointerMove(u, v, a),
       pointerUp: () => ed.pointerUp(),

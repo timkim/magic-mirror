@@ -82,6 +82,8 @@ export class App {
    * it (traceHold) — exports, farm frames and assistant previews.
    */
   readonly view = writable<ViewMode>(loadView());
+  /** Viewport display options (the ⋯ menu by the Model/Render switch), remembered between visits. */
+  readonly viewOptions = writable<ViewOptions>(loadViewOptions());
   /** Size of the picture the viewport shows: the whole viewport in the model view, the render's resolution in the render view. */
   readonly displaySize = writable<[number, number]>([1, 1]);
   /** Render output size in pixels. */
@@ -126,6 +128,9 @@ export class App {
       this.renderer.setFocus(b);
     };
     for (const s of [this.editor.focus, this.editor.enabled, this.editor.selected, this.history.state, this.scene] as const) (s as { subscribe(f: () => void): unknown }).subscribe(focus);
+    this.viewOptions.subscribe((o) => {
+      try { localStorage.setItem('mm.viewOptions', JSON.stringify(o)); } catch { /* storage unavailable */ }
+    });
     this.view.subscribe((v) => {
       this.viewMode = v;
       try { localStorage.setItem('mm.view', v); } catch { /* storage unavailable */ }
@@ -403,6 +408,22 @@ export class App {
 }
 
 export type ViewMode = 'model' | 'render';
+
+export interface ViewOptions {
+  /** Model view: shade what's outside the render's frame. */
+  renderFrame: boolean;
+  /** Render view: pixel rulers along the top and left edges. */
+  ruler: boolean;
+}
+
+function loadViewOptions(): ViewOptions {
+  const d: ViewOptions = { renderFrame: false, ruler: false };
+  try {
+    return { ...d, ...JSON.parse(localStorage.getItem('mm.viewOptions') ?? '{}') };
+  } catch {
+    return d;
+  }
+}
 
 function loadView(): ViewMode {
   try {

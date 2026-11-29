@@ -51,8 +51,10 @@ npm run build                # static build in dist/
 
 The switch at the top of the viewport (or the backquote key, `` ` ``) picks what it shows, like MagicaVoxel's Model and Render tabs. Both use the same camera, so switching keeps the framing.
 
-- **Model** (the default): a fast, non-path-traced view for editing. It fills the whole viewport; faint guides and shading mark the part the render will show (the same vertical view at the render's width). Palette colours with fixed face shading, soft corner shading, thin voxel edges and a ground grid (a stronger line every 16 voxels). It's drawn in one pass and only when something changes, so editing and orbiting stay instant even in big scenes.
-- **Render**: the path tracer, accumulating samples as before.
+- **Model** (the default): a fast, non-path-traced view for editing. It fills the whole viewport (the same vertical view as the render, wider). Selecting and editing happen here. Palette colours with fixed face shading, soft corner shading, thin voxel edges and a ground grid (a stronger line every 16 voxels). It's drawn in one pass and only when something changes, so editing and orbiting stay instant even in big scenes.
+- **Render**: the path tracer, accumulating samples as before. Here the mouse only moves the camera: nothing can be selected or edited (picking a tool switches back to Model).
+
+The **⋯** menu next to the switch holds display options, remembered between visits: **Shade outside the render frame** (Model view, off by default) and a **Ruler** for the Render view, with pixel rulers along the top and left edges in output pixels and the cursor's pixel position read out in the corner.
 
 The path tracer only runs in the Render view, so the model view leaves the GPU idle. Things that need a real render still get one from the model view: the assistant's previews, animation export and farm frames hold the path tracer on while they work (`app.holdTrace()`). Switching back to Render keeps the samples already accumulated if nothing changed. **Save PNG** saves whichever view is showing, and `npm run render -- in.vox out.png --model` draws the model view without a browser.
 
