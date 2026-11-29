@@ -121,6 +121,7 @@ pub struct MirrorApp {
     pub slot: Option<i32>,
     pub storing: bool,
     pub palette_dirty: bool,
+    pub materials_dirty: bool,
     pub cameras_dirty: bool,
     pub layers_dirty: bool,
     pub keys_dirty: bool,
@@ -191,6 +192,7 @@ impl MirrorApp {
             slot: None,
             storing: false,
             palette_dirty: false,
+            materials_dirty: false,
             cameras_dirty: false,
             layers_dirty: false,
             keys_dirty: false,
@@ -219,7 +221,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty
     }
 
     /// Ask what to do with unsaved edits. False = cancel.
@@ -310,6 +312,7 @@ impl MirrorApp {
                 }
                 self.editor.reset();
                 self.palette_dirty = false;
+                self.materials_dirty = false;
                 self.cameras_dirty = false;
                 self.layers_dirty = false;
                 self.keys_dirty = false;
@@ -340,6 +343,7 @@ impl MirrorApp {
         }
         let scene = self.scene.as_ref().unwrap();
         let changes = Changes {
+            materials: self.materials_dirty,
             render_objects: self.keys_dirty,
             models: self.editor.changed_models.clone(),
             palette: self.palette_dirty,
@@ -364,6 +368,7 @@ impl MirrorApp {
         self.editor.changed_models.clear();
         self.editor.changed_graph = false;
         self.palette_dirty = false;
+        self.materials_dirty = false;
         self.cameras_dirty = false;
         self.layers_dirty = false;
         self.keys_dirty = false;
@@ -508,11 +513,12 @@ impl MirrorApp {
         self.say(format!("Stored the view in camera slot {id} (saved with the .vox)"));
     }
 
-    /// A palette colour changed: new materials, and remember to save the palette.
+    /// A palette colour or material changed: new material table, and remember to save both.
     pub fn palette_changed(&mut self) {
         if let Some(s) = &self.scene {
             self.renderer.set_materials(&build_material_table(&s.baker.file));
             self.palette_dirty = true;
+            self.materials_dirty = true;
             self.changed();
         }
     }
@@ -550,6 +556,7 @@ impl MirrorApp {
             crate::edit::Undone::Nothing => {}
             crate::edit::Undone::Voxels(boxes) => self.upload(&boxes),
             crate::edit::Undone::Graph => self.graph_changed(true),
+            crate::edit::Undone::Palette => self.palette_changed(),
         }
     }
 
@@ -766,6 +773,7 @@ impl MirrorApp {
             layers: self.layers_dirty,
             graph: self.editor.changed_graph,
             render_objects: false,
+            materials: self.materials_dirty,
         };
         Some(vox_write::save(&s.bytes, &s.baker.file, &changes))
     }

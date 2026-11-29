@@ -50,6 +50,7 @@ pub fn defs() -> Value {
         { "name": "set_layer", "description": "Rename a layer (0-15) or show/hide it with everything on it.", "inputSchema": { "type": "object", "properties": { "layer_id": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" } }, "required": ["layer_id"] } },
         { "name": "set_object_animation", "description": "Give an object position keyframes (MagicaVoxel interpolates linearly between them). Use extra keys to ease. rotation_z per key: 0/90/180/270.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["frame", "position"] } } }, "required": ["object_id", "keyframes"] } },
         { "name": "set_palette", "description": "Set palette colours: [{index (1-255), hex \"#rrggbb\"}].", "inputSchema": { "type": "object", "properties": { "colors": { "type": "array", "items": { "type": "object", "properties": { "index": { "type": "integer" }, "hex": { "type": "string" } }, "required": ["index", "hex"] } } }, "required": ["colors"] } },
+        { "name": "set_material", "description": "Set a palette index's material. type: diffuse, metal, glass, emit, blend, media. properties (0-1 unless noted): metal: metal, rough, sp (specular); glass: trans, rough, ri (refractive index 1-3), d (absorption); emit: emit, flux (0-4); blend: trans, rough, metal, ri, d; media: d (density), g.", "inputSchema": { "type": "object", "properties": { "index": int("Palette index 1-255"), "type": { "type": "string", "enum": ["diffuse", "metal", "glass", "emit", "blend", "media"] }, "properties": { "type": "object", "additionalProperties": { "type": "number" } } }, "required": ["index", "type"] } },
         { "name": "list_settings", "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range. Optional group filter, e.g. \"cam\".", "inputSchema": { "type": "object", "properties": { "group": { "type": "string" } } } },
         { "name": "set_settings", "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1.", "inputSchema": { "type": "object", "properties": { "values": { "type": "object" } }, "required": ["values"] } },
         { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (\"smooth\" default, or \"linear\" from this key to the next). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the last frame of the timeline.",
@@ -471,6 +472,28 @@ impl MirrorApp {
                 }
                 self.palette_changed();
                 Ok(text(format!("Set {n} colours")))
+            }
+            "set_material" => {
+                let i = a["index"].as_u64().filter(|i| (1..=255).contains(i)).ok_or("index 1-255 needed")? as usize;
+                let ty = a["type"].as_str().unwrap_or("diffuse");
+                let s = self.scene.as_mut().unwrap();
+                let mut m = s.baker.file.materials.get(&(i as i32)).cloned().unwrap_or_default();
+                m.insert("_type".into(), format!("_{ty}"));
+                for &(k, _, _, _, d) in crate::panels::material_fields(&format!("_{ty}")) {
+                    m.entry(k.to_string()).or_insert_with(|| d.to_string());
+                }
+                if let Some(props) = a["properties"].as_object() {
+                    for (k, v) in props {
+                        if let Some(n) = v.as_f64() {
+                            m.insert(format!("_{}", k.trim_start_matches('_')), format!("{n}"));
+                        }
+                    }
+                }
+                let color = s.baker.file.palette[i];
+                self.editor.set_palette(&mut s.baker.file, i, color, Some(m));
+                self.editor.seal_palette();
+                self.palette_changed();
+                Ok(text(format!("Colour {i} is now {ty}")))
             }
             "list_settings" => {
                 let filter = a["group"].as_str().unwrap_or("");

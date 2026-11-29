@@ -174,9 +174,17 @@ struct GraphStep {
     model: Option<(usize, Model, Model)>,
 }
 
+/// A palette entry's colour and material, before and after.
+struct PaletteStep {
+    index: usize,
+    before: ([u8; 4], Option<magic_prism::vox::Dict>),
+    after: ([u8; 4], Option<magic_prism::vox::Dict>),
+}
+
 enum Step {
     Voxels(Stroke),
     Graph(GraphStep),
+    Palette(PaletteStep),
 }
 
 /// Taken before a scene graph change; see `Editor::commit_graph`.
@@ -190,6 +198,7 @@ pub enum Undone {
     Nothing,
     Voxels(Vec<GridBox>),
     Graph,
+    Palette,
 }
 
 struct Active {
@@ -225,6 +234,7 @@ pub struct Editor {
     /// Bumped on every edit, so views know to redraw.
     pub version: u64,
     pending_reenter: Option<i32>,
+    palette_sealed: bool,
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -357,6 +367,7 @@ impl Editor {
             changed_graph: false,
             version: 0,
             pending_reenter: None,
+            palette_sealed: true,
         }
     }
 
@@ -1010,8 +1021,60 @@ impl Editor {
         self.version += 1;
     }
 
+    /// Change a palette entry's colour and material as one undoable step. Consecutive changes to
+    /// the same entry (dragging a colour or a slider) merge into one.
+    pub fn set_palette(&mut self, file: &mut VoxFile, index: usize, color: [u8; 4], material: Option<magic_prism::vox::Dict>) {
+        if index == 0 || index > 255 {
+            return;
+        }
+        let before = (file.palette[index], file.materials.get(&(index as i32)).cloned());
+        let after = (color, material.clone());
+        if before == after {
+            return;
+        }
+        file.palette[index] = color;
+        match material {
+            Some(m) => {
+                file.materials.insert(index as i32, m);
+            }
+            None => {
+                file.materials.remove(&(index as i32));
+            }
+        }
+        if let (false, Some(Step::Palette(p))) = (self.palette_sealed, self.undo.last_mut()) {
+            if p.index == index && self.redo.is_empty() {
+                p.after = after;
+                self.version += 1;
+                return;
+            }
+        }
+        self.undo.push(Step::Palette(PaletteStep { index, before, after }));
+        self.redo.clear();
+        self.palette_sealed = false;
+        self.version += 1;
+    }
+
+    /// The next palette change starts a new undo step (call when a drag or edit ends).
+    pub fn seal_palette(&mut self) {
+        self.palette_sealed = true;
+    }
+
     fn step(&mut self, baker: &mut SceneBaker, s: &Step, forward: bool) -> Undone {
         match s {
+            Step::Palette(p) => {
+                let (c, m) = if forward { &p.after } else { &p.before };
+                baker.file.palette[p.index] = *c;
+                match m {
+                    Some(m) => {
+                        baker.file.materials.insert(p.index as i32, m.clone());
+                    }
+                    None => {
+                        baker.file.materials.remove(&(p.index as i32));
+                    }
+                }
+                self.version += 1;
+                Undone::Palette
+            }
             Step::Voxels(stroke) => Undone::Voxels(self.replay(baker, stroke, forward)),
             Step::Graph(g) => {
                 let f = &mut baker.file;

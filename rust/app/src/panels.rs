@@ -178,7 +178,8 @@ impl MirrorApp {
             ui.label(theme::dim("Open a scene to see its palette"));
             return;
         };
-        let pal = &mut scene.baker.file.palette;
+        let file = &mut scene.baker.file;
+        let used: std::collections::HashSet<u8> = file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect();
         let size = ((ui.available_width() - 2.0) / 16.0).floor().clamp(10.0, 20.0);
         let (rect, response) = ui.allocate_exact_size(egui::vec2(size * 16.0, size * 16.0), Sense::click());
         let painter = ui.painter_at(rect);
@@ -187,8 +188,26 @@ impl MirrorApp {
         for i in 1..256usize {
             let k = i - 1;
             let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % 16) as f32 * size, (k / 16) as f32 * size), egui::vec2(size, size));
-            let c = pal[i];
+            let c = file.palette[i];
             painter.rect_filled(cell.shrink(0.5), 1.0, Color32::from_rgb(c[0], c[1], c[2]));
+            // A corner mark for materials other than diffuse.
+            let ty = file.materials.get(&(i as i32)).and_then(|m| m.get("_type")).map(|t| t.as_str()).unwrap_or("_diffuse");
+            let mark = match ty {
+                "_metal" => Some(Color32::from_rgb(0xd8, 0xdc, 0xe4)),
+                "_glass" => Some(Color32::from_rgb(0x7f, 0xe3, 0xff)),
+                "_emit" => Some(Color32::from_rgb(0xff, 0xd4, 0x3b)),
+                "_blend" => Some(Color32::from_rgb(0xc3, 0x9b, 0xff)),
+                "_media" | "_cloud" => Some(Color32::from_rgb(0xff, 0xff, 0xff)),
+                _ => None,
+            };
+            if let Some(m) = mark {
+                let t = (size * 0.45).max(4.0);
+                let tr = cell.right_top() + egui::vec2(-0.5, 0.5);
+                painter.add(egui::Shape::convex_polygon(vec![tr, tr + egui::vec2(-t, 0.0), tr + egui::vec2(0.0, t)], m, egui::Stroke::new(0.5, Color32::from_black_alpha(160))));
+            }
+            if used.contains(&(i as u8)) && self.editor.color as usize != i {
+                painter.rect_filled(egui::Rect::from_min_size(cell.right_bottom() - egui::vec2(3.5, 3.5), egui::vec2(3.0, 3.0)), 0.0, Color32::from_black_alpha(150));
+            }
             if self.editor.color as usize == i {
                 painter.rect_stroke(cell.shrink(0.5), 1.0, egui::Stroke::new(2.0, theme::INK), egui::StrokeKind::Inside);
             }
@@ -198,20 +217,71 @@ impl MirrorApp {
         }
         if let Some(i) = picked {
             self.editor.color = i;
+            self.editor.seal_palette();
         }
+        if let Some(i) = response.hover_pos().and_then(|p| {
+            let k = (((p.y - rect.top()) / size).floor() * 16.0 + ((p.x - rect.left()) / size).floor()) as usize;
+            (k < 255).then_some(k + 1)
+        }) {
+            response.on_hover_text(format!("Colour {i}{}", if used.contains(&(i as u8)) { "" } else { " (unused)" }));
+        }
+
+        // The selected colour: its RGB and material.
         let i = self.editor.color as usize;
+        let mut color = file.palette[i];
+        let mut mat = file.materials.get(&(i as i32)).cloned().unwrap_or_default();
+        let ty = mat.get("_type").cloned().unwrap_or_else(|| "_diffuse".into());
         let mut changed = false;
-        ui.horizontal(|ui| {
+        let mut done = false;
+        egui::Grid::new("material").num_columns(2).spacing([12.0, 6.0]).min_col_width(92.0).show(ui, |ui| {
             ui.label(theme::dim(format!("Colour {i}")));
-            let mut rgb = [pal[i][0], pal[i][1], pal[i][2]];
-            if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Change this palette colour (saved with the .vox)").changed() {
-                pal[i] = [rgb[0], rgb[1], rgb[2], pal[i][3]];
+            ui.horizontal(|ui| {
+                let mut rgb = [color[0], color[1], color[2]];
+                let r = ui.color_edit_button_srgb(&mut rgb).on_hover_text("Change this palette colour (saved with the .vox)");
+                if r.changed() {
+                    color = [rgb[0], rgb[1], rgb[2], color[3]];
+                    changed = true;
+                }
+                ui.label(theme::dim(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])));
+            });
+            ui.end_row();
+            ui.label(theme::dim("Material"));
+            let mut pick = ty.clone();
+            let types = [("_diffuse", "Diffuse"), ("_metal", "Metal"), ("_glass", "Glass"), ("_emit", "Emit"), ("_blend", "Blend"), ("_media", "Cloud / media")];
+            let shown = types.iter().find(|t| t.0 == ty || (ty == "_cloud" && t.0 == "_media")).map(|t| t.1).unwrap_or("Diffuse");
+            egui::ComboBox::from_id_salt("mat-type").selected_text(shown).show_ui(ui, |ui| {
+                for (v, l) in types {
+                    ui.selectable_value(&mut pick, v.to_string(), l);
+                }
+            });
+            ui.end_row();
+            if pick != ty {
+                mat.insert("_type".into(), pick.clone());
+                for &(k, _, _, _, d) in material_fields(&pick) {
+                    mat.entry(k.to_string()).or_insert_with(|| d.to_string());
+                }
                 changed = true;
+                done = true;
             }
-            ui.label(theme::dim(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])));
+            for &(key, label, min, max, def) in material_fields(mat.get("_type").map(|s| s.as_str()).unwrap_or("_diffuse")) {
+                ui.label(theme::dim(label));
+                let mut v: f64 = mat.get(key).and_then(|x| x.parse().ok()).unwrap_or(def);
+                let r = ui.add(egui::Slider::new(&mut v, min..=max).max_decimals(2));
+                if r.changed() {
+                    mat.insert(key.into(), format!("{}", (v * 1000.0).round() / 1000.0));
+                    changed = true;
+                }
+                done |= r.drag_stopped() || r.lost_focus();
+                ui.end_row();
+            }
         });
         if changed {
+            let material = if mat.get("_type").is_none_or(|t| t == "_diffuse") && mat.len() <= 1 { None } else { Some(mat) };
+            self.editor.set_palette(&mut self.scene.as_mut().unwrap().baker.file, i, color, material);
             self.palette_changed();
+        }
+        if done {
+            self.editor.seal_palette();
         }
     }
 
@@ -714,6 +784,19 @@ impl MirrorApp {
                 }
             });
         });
+    }
+}
+
+/// MagicaVoxel's material properties per type: key, label, range and default (as in the web
+/// app's palette panel).
+pub fn material_fields(ty: &str) -> &'static [(&'static str, &'static str, f64, f64, f64)] {
+    match ty {
+        "_metal" => &[("_metal", "Metal", 0.0, 1.0, 1.0), ("_rough", "Rough", 0.0, 1.0, 0.1), ("_sp", "Specular", 0.0, 1.0, 0.5)],
+        "_glass" => &[("_trans", "Transparent", 0.0, 1.0, 1.0), ("_rough", "Rough", 0.0, 1.0, 0.1), ("_ri", "IOR", 1.0, 3.0, 1.3), ("_d", "Density", 0.0, 1.0, 0.0)],
+        "_emit" => &[("_emit", "Emission", 0.0, 1.0, 0.5), ("_flux", "Power", 0.0, 4.0, 1.0)],
+        "_blend" => &[("_trans", "Transparent", 0.0, 1.0, 0.5), ("_rough", "Rough", 0.0, 1.0, 0.1), ("_metal", "Metal", 0.0, 1.0, 0.0), ("_ri", "IOR", 1.0, 3.0, 1.3), ("_d", "Density", 0.0, 1.0, 0.0)],
+        "_media" | "_cloud" => &[("_d", "Density", 0.0, 1.0, 0.5), ("_g", "Glow", -0.9, 0.9, 0.0)],
+        _ => &[],
     }
 }
 
