@@ -383,6 +383,67 @@ pub fn bounds(file: &VoxFile, p: &Placed) -> ([i32; 3], [i32; 3]) {
     (lo, hi)
 }
 
+/// World bounds covering every frame of the animation, from the keyframes alone: positions
+/// between keys are interpolated, so they stay between the keys' positions, and rotations hold
+/// until the next key. Works node by node (keyframes × nodes rather than frames × objects), so
+/// long animations with thousands of moving pieces don't slow loading down. When a group and
+/// something inside it both move, the result can be a little larger than strictly needed.
+pub fn animation_bounds(file: &VoxFile) -> Option<([i32; 3], [i32; 3])> {
+    type B = Option<([i32; 3], [i32; 3])>;
+    fn join(a: B, b: B) -> B {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(([0, 1, 2].map(|i| a.0[i].min(b.0[i])), [0, 1, 2].map(|i| a.1[i].max(b.1[i])))),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+    /// A box under a rotation and offset (exact for axis-aligned boxes).
+    fn moved(b: ([i32; 3], [i32; 3]), r: &Rot3, t: [i32; 3]) -> ([i32; 3], [i32; 3]) {
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for k in 0..8 {
+            let c = [if k & 1 == 0 { b.0[0] } else { b.1[0] }, if k & 2 == 0 { b.0[1] } else { b.1[1] }, if k & 4 == 0 { b.0[2] } else { b.1[2] }];
+            let w = apply(r, c);
+            for i in 0..3 {
+                lo[i] = lo[i].min(w[i] + t[i]);
+                hi[i] = hi[i].max(w[i] + t[i]);
+            }
+        }
+        (lo, hi)
+    }
+    /// Bounds of a subtree in the coordinates of the node above it.
+    fn sub(file: &VoxFile, id: i32, depth: u32, memo: &mut HashMap<i32, B>) -> B {
+        if let Some(b) = memo.get(&id) {
+            return *b;
+        }
+        let node = file.nodes.get(&id)?;
+        if depth > 256 || node.attrs().get("_hidden").map(|v| v == "1").unwrap_or(false) {
+            return None;
+        }
+        let b = match node {
+            Node::Transform { child, layer, frames, .. } => {
+                if file.hidden_layers.contains(layer) {
+                    return None;
+                }
+                let inner = sub(file, *child, depth + 1, memo)?;
+                frames.iter().fold(None, |acc, f| join(acc, Some(moved(inner, &f.rotation, f.translation))))
+            }
+            Node::Group { children, .. } => children.iter().fold(None, |acc, c| join(acc, sub(file, *c, depth + 1, memo))),
+            Node::Shape { models, .. } => models.iter().fold(None, |acc, &(m, _)| {
+                let Some(model) = file.models.get(m as usize).filter(|_| m >= 0) else { return acc };
+                let s = model.size;
+                // transform_voxel puts voxel v at R(v - s/2) + t.
+                join(acc, Some(([0, 1, 2].map(|i| -(s[i] / 2)), [0, 1, 2].map(|i| s[i] - 1 - s[i] / 2))))
+            }),
+        };
+        memo.insert(id, b);
+        b
+    }
+    if file.nodes.is_empty() {
+        return file.models.iter().fold(None, |acc, m| join(acc, Some(([0, 1, 2].map(|i| -(m.size[i] / 2)), [0, 1, 2].map(|i| m.size[i] - 1 - m.size[i] / 2)))));
+    }
+    sub(file, 0, 0, &mut HashMap::new())
+}
+
 /// One grid for the whole animation; moving between frames only rewrites what moved.
 pub struct SceneBaker {
     pub file: VoxFile,
@@ -393,21 +454,7 @@ pub struct SceneBaker {
 
 impl SceneBaker {
     pub fn new(file: VoxFile, time: i32) -> Result<Self, String> {
-        let len = animation_length(&file);
-        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
-        for t in 0..=len {
-            for p in place_models(&file, t) {
-                let (a, b) = bounds(&file, &p);
-                for i in 0..3 {
-                    lo[i] = lo[i].min(a[i]);
-                    hi[i] = hi[i].max(b[i]);
-                }
-            }
-        }
-        if lo[0] == i32::MAX {
-            lo = [0; 3];
-            hi = [0; 3];
-        }
+        let (lo, hi) = animation_bounds(&file).unwrap_or(([0; 3], [0; 3]));
         let dims = [0, 1, 2].map(|i| (hi[i] - lo[i] + 1) as usize);
         let placed = place_models(&file, time);
         let mut baker = SceneBaker { file, grid: Grid::new(lo, dims)?, placed, time };
@@ -637,6 +684,38 @@ mod tests {
         for (name, count) in [("01-diffuse.vox", 15264), ("02-materials.vox", 9040), ("03-rotations.vox", 2884), ("04-glass.vox", 10392), ("05-fog-media.vox", 12201)] {
             let b = SceneBaker::new(load(name), 0).unwrap();
             assert_eq!(b.grid.voxel_count, count, "{name}");
+        }
+    }
+
+    /// The keyframe bounds hold every frame's voxels.
+    #[test]
+    fn animation_bounds_cover_every_frame() {
+        let mut names: Vec<String> = ["01-diffuse.vox", "02-materials.vox", "03-rotations.vox", "04-glass.vox", "05-fog-media.vox"].iter().map(|n| format!("../test-scenes/{n}")).collect();
+        for extra in ["../dist/simcity_v2.vox", "/tmp/bench/fall20k.vox"] {
+            if std::path::Path::new(extra).exists() {
+                names.push(extra.into());
+            }
+        }
+        for name in names {
+            let file = crate::vox::parse(&std::fs::read(&name).unwrap()).unwrap();
+            let (lo, hi) = animation_bounds(&file).unwrap();
+            let (mut elo, mut ehi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for t in 0..=animation_length(&file) {
+                for p in place_models(&file, t) {
+                    let (a, b) = bounds(&file, &p);
+                    for i in 0..3 {
+                        elo[i] = elo[i].min(a[i]);
+                        ehi[i] = ehi[i].max(b[i]);
+                    }
+                }
+            }
+            for i in 0..3 {
+                assert!(lo[i] <= elo[i] && hi[i] >= ehi[i], "{name}: {lo:?}..{hi:?} doesn't cover {elo:?}..{ehi:?}");
+            }
+            // Flat scenes come out exactly the same.
+            if !name.contains("simcity") {
+                assert_eq!((lo, hi), (elo, ehi), "{name}");
+            }
         }
     }
 
