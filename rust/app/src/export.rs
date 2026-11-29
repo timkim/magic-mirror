@@ -69,7 +69,7 @@ impl Export {
                 Ok(Some(match &target {
                     Target::Image(p) => (format!("Saved {}", p.display()), p.clone()),
                     Target::Animation { dir, name, first, last } => {
-                        let fps = settings.num("anim.fps", 12.0).max(1.0);
+                        let fps = settings.num("anim.fps", 30.0).max(1.0);
                         let _ = tx.send(Msg::Progress(1.0, "Making the video…".into()));
                         match magic_prism::coordinator::stitch_frames(dir, name, fps, *first) {
                             Ok(v) => (format!("Rendered frames {first}-{last} and {}", v.display()), dir.clone()),

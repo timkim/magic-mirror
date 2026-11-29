@@ -703,7 +703,7 @@ impl MirrorApp {
             "counts": { "objects": placed.len(), "groups": groups, "models": file.models.len(), "hidden": hidden, "top_level": top.len() },
             "world_bounds": [g.origin, hi],
             "ground_height": g.origin[2],
-            "animation": { "last_frame": self.timeline_end(), "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 12.0) },
+            "animation": { "last_frame": self.timeline_end(), "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 30.0) },
             "camera_keyframes": if keys.len() <= 12 { json!(keys) } else { json!(format!("{} keys from frame {} to {}", keys.len(), keys[0]["frame"], keys[keys.len() - 1]["frame"])) },
             "layers": file.layers.iter().filter(|(id, d)| d.contains_key("_name") || file.hidden_layers.contains(id)).map(|(id, d)| json!({ "id": id, "name": d.get("_name"), "hidden": file.hidden_layers.contains(id) })).collect::<Vec<_>>(),
             "top_level": top.iter().take(60).map(|(p, pl)| self.object_record(p, pl.as_ref())).collect::<Vec<_>>(),

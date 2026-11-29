@@ -472,7 +472,12 @@ impl MirrorApp {
         self.changed();
     }
 
+    /// The last frame: the end frame set in the timeline, or else the last key in the scene.
     pub fn timeline_end(&self) -> i32 {
+        let set = self.settings.num("anim.end", 0.0) as i32;
+        if set > 0 {
+            return set;
+        }
         let last_key = self.camera_keys().iter().filter_map(|k| k["frame"].as_f64()).fold(0.0, f64::max) as i32;
         self.scene.as_ref().map(|s| s.frames).unwrap_or(0).max(self.settings.num("anim.end", 0.0) as i32).max(last_key)
     }
@@ -1077,7 +1082,7 @@ impl MirrorApp {
             return;
         }
         let ready = match self.view {
-            View::Model => self.play_clock.elapsed().as_secs_f64() >= 1.0 / self.settings.num("anim.fps", 12.0).max(1.0),
+            View::Model => self.play_clock.elapsed().as_secs_f64() >= 1.0 / self.settings.num("anim.fps", 30.0).max(1.0),
             View::Render => self.renderer.samples >= self.settings.num("anim.playSamples", 4.0) as u32,
         };
         if ready {
