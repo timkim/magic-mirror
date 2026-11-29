@@ -149,8 +149,8 @@ export const samplingFeature: Feature = {
       slot: 'left',
       label: 'Sample',
       defs: [
-        { key: 'rt.stochastic', label: 'Stochastic', type: 'bool', default: true, help: 'Random sample positions; off uses an even pattern' },
-        { key: 'rt.misReflect', label: 'MIS-Reflect', type: 'bool', default: false, help: 'Reflections can see the sun: highlights on metal and glossy coats' },
+        { key: 'rt.stochastic', label: 'Stochastic', type: 'bool', default: true, help: 'Random positions inside each pixel; off uses an even pattern' },
+        { key: 'rt.misReflect', label: 'MIS-Reflect', type: 'bool', default: false, help: 'Less noise in sun highlights on rough metal and glossy coats' },
         { key: 'rt.misScatter', label: 'MIS-Scatter', type: 'bool', default: false, help: 'Fog and media also find the sun by scattering (less noise in glowing haze)' },
         { key: 'rt.pixelated', label: 'Pixelated', type: 'bool', default: false, help: 'Light each voxel face once, for a pixel-art look' },
         { key: 'rt.antiAliasing', label: 'Anti-Aliasing', type: 'bool', default: true, help: 'Smooth edges by sampling across each pixel' },

@@ -53,8 +53,8 @@ struct Material {
 
 const PI = 3.14159265359;
 // MagicaVoxel's Sample switches (Render tab, sampling settings).
-const FLAG_STOCHASTIC = 1u;   // random sample positions (off: an even, low-discrepancy pattern)
-const FLAG_MIS_REFLECT = 2u;  // reflections can see the sun (highlights on metal and glossy coats)
+const FLAG_STOCHASTIC = 1u;   // random positions inside the pixel (off: an even R2 pattern)
+const FLAG_MIS_REFLECT = 2u;  // glossy reflections also aim at the sun, weighed against the lobe (less highlight noise)
 const FLAG_MIS_SCATTER = 4u;  // fog and media also find the sun by scattering, weighed against sun sampling
 const FLAG_PIXELATED = 8u;    // lighting is worked out once per voxel face, for a pixel-art look
 const FLAG_AA = 16u;          // anti-aliasing: jitter inside the pixel

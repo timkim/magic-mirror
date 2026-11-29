@@ -125,10 +125,10 @@ pub static BOUNCE: Group = Group {
 pub static SAMPLE: Group = Group {
     title: "Sample",
     fields: &[
-        flag("rt.misReflect", "MIS-Reflect", || json!(true), "Reflections can see the sun"),
-        flag("rt.misScatter", "MIS-Scatter", || json!(true), "Fog and media find the sun by scattering"),
-        flag("rt.trShadow", "TR-Shadow", || json!(true), "Sunlight passes through glass, tinted"),
-        flag("rt.stochastic", "Stochastic", || json!(true), "Random sample positions"),
+        flag("rt.misReflect", "MIS-Reflect", || json!(false), "Less noise in sun highlights on rough metal and glossy coats"),
+        flag("rt.misScatter", "MIS-Scatter", || json!(false), "Fog and media also find the sun by scattering"),
+        flag("rt.trShadow", "TR-Shadow", || json!(false), "Sunlight passes through glass, tinted"),
+        flag("rt.stochastic", "Stochastic", || json!(true), "Random positions inside each pixel; off uses an even pattern"),
         flag("rt.shadow", "Shadow", || json!(true), "The sun casts shadows"),
         flag("rt.antiAliasing", "Anti-aliasing", || json!(true), "Smooth edges"),
         flag("rt.pixelated", "Pixelated", || json!(false), "Light each voxel face once"),
