@@ -219,6 +219,8 @@ pub struct Editor {
     /// Groups opened, outermost first (transform node ids).
     pub focus: Vec<i32>,
     pub selected: Option<i32>,
+    /// More selected objects (Shift/Ctrl + click), besides `selected`, all inside the open group.
+    pub also: Vec<i32>,
     pub editing: Option<Editing>,
     pub tool: Tool,
     pub brush: Brush,
@@ -355,6 +357,7 @@ impl Editor {
             pattern_brush_colour: false,
             focus: vec![],
             selected: None,
+            also: vec![],
             editing: None,
             tool: Tool::Attach,
             brush: Brush::Voxel,
@@ -413,6 +416,7 @@ impl Editor {
         if is_group(&baker.file, node) {
             self.focus.push(node);
             self.selected = None;
+            self.also.clear();
         } else {
             self.start_editing(baker, node);
         }
@@ -432,6 +436,7 @@ impl Editor {
             }
         }
         self.selected = Some(node);
+        self.also.clear();
         self.selection.clear();
         self.editing = Some(Editing { node, model: p.model, size: s, index });
     }
@@ -444,6 +449,7 @@ impl Editor {
             self.version += 1;
             return;
         }
+        self.also.clear();
         if let Some(e) = self.editing.take() {
             self.selected = Some(e.node);
         } else if let Some(g) = self.focus.pop() {
@@ -1096,6 +1102,10 @@ impl Editor {
                 self.editing = None;
                 self.focus.retain(|n| f.nodes.contains_key(n));
                 self.selected = self.selected.filter(|n| f.nodes.contains_key(n));
+                self.also.retain(|n| f.nodes.contains_key(n));
+                if self.selected.is_none() {
+                    self.selected = self.also.pop();
+                }
                 self.changed_graph = true;
                 self.version += 1;
                 Undone::Graph
@@ -1291,5 +1301,62 @@ mod tests {
             ed.undo(&mut baker);
             assert_eq!(world(&baker), before, "{name} undo");
         }
+    }
+}
+
+impl Editor {
+    /// Every selected object: the main one first, then the others.
+    pub fn objects(&self) -> Vec<i32> {
+        self.selected.into_iter().chain(self.also.iter().copied()).collect()
+    }
+
+    /// Select one object (or none), dropping the rest.
+    pub fn select_only(&mut self, node: Option<i32>) {
+        self.selected = node;
+        self.also.clear();
+    }
+
+    /// Shift + click: add to the selection (it becomes the main one).
+    pub fn select_add(&mut self, node: i32) {
+        if self.selected == Some(node) {
+            return;
+        }
+        self.also.retain(|&n| n != node);
+        if let Some(old) = self.selected.replace(node) {
+            self.also.push(old);
+        }
+    }
+
+    /// Ctrl + click: add it, or take it out if it's already selected.
+    pub fn select_toggle(&mut self, node: i32) {
+        if self.selected == Some(node) {
+            self.selected = self.also.pop();
+        } else if self.also.contains(&node) {
+            self.also.retain(|&n| n != node);
+        } else {
+            self.select_add(node);
+        }
+    }
+}
+
+#[cfg(test)]
+mod multi_select_tests {
+    use super::*;
+
+    #[test]
+    fn shift_adds_ctrl_toggles() {
+        let mut e = Editor::new();
+        e.select_only(Some(1));
+        e.select_add(2);
+        e.select_add(3);
+        assert_eq!(e.objects(), vec![3, 1, 2]);
+        e.select_toggle(1);
+        assert_eq!(e.objects(), vec![3, 2]);
+        e.select_toggle(3);
+        assert_eq!(e.objects(), vec![2]);
+        e.select_toggle(5);
+        assert_eq!(e.objects(), vec![5, 2]);
+        e.select_only(Some(7));
+        assert_eq!(e.objects(), vec![7]);
     }
 }

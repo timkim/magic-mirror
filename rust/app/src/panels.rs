@@ -311,7 +311,7 @@ impl MirrorApp {
                     self.toggle_hidden();
                 }
             });
-            ui.label(theme::dim("Drag an object to move it (Alt: up and down), or use the arrow keys and Page Up/Down. Double-click a model to edit its voxels."));
+            ui.label(theme::dim("Shift + click adds to the selection, Ctrl + click adds or removes. Drag an arrow to move along it, or drag an object to slide it (Alt: up and down); arrow keys and Page Up/Down nudge. Double-click a model to edit its voxels."));
             ui.separator();
         }
         ui.label(RichText::new("Tools").text_style(egui::TextStyle::Heading));
@@ -582,7 +582,7 @@ impl MirrorApp {
             outliner::Action::Select(path) => {
                 self.editor.editing = None;
                 self.editor.focus = path[..path.len() - 1].to_vec();
-                self.editor.selected = path.last().copied();
+                self.editor.select_only(path.last().copied());
             }
             outliner::Action::Enter(path) => {
                 self.editor.editing = None;
