@@ -326,6 +326,10 @@ impl MirrorApp {
                 self.regrid_pending = false;
                 self.time = 0;
                 self.playing = false;
+                // A scene with camera keys opens on its keyed view.
+                if !self.camera_keys().is_empty() {
+                    settings::apply_camera_keys(&mut self.settings, 0.0);
+                }
                 self.changed();
             }
         }
@@ -412,14 +416,56 @@ impl MirrorApp {
         if t == self.time {
             return;
         }
-        self.time = t;
         let boxes = s.baker.set_time(t);
         s.bounds = node_bounds(&s.baker.file, t);
+        // The camera follows its keys, unless it has been moved away from them: then it stays
+        // where it is until the move is keyed or dropped (camera_key_bar in view.rs).
+        let follow = !self.camera_keys().is_empty() && !self.camera_off_keys_at(self.time);
+        self.time = t;
         self.upload(&boxes);
-        if !self.camera_keys().is_empty() {
+        if follow {
             settings::apply_camera_keys(&mut self.settings, t as f64);
             self.changed();
         }
+    }
+
+    /// The camera fields that keys drive.
+    const KEYED: [&'static str; 6] = ["cam.target", "cam.yaw", "cam.pitch", "cam.distance", "cam.fov", "cam.orthoSize"];
+
+    /// Whether the camera differs from where its keys put it at frame `t` (false without keys).
+    pub fn camera_off_keys_at(&self, t: i32) -> bool {
+        if self.camera_keys().is_empty() {
+            return false;
+        }
+        let mut keyed = settings::Snapshot(Default::default());
+        for k in Self::KEYED.iter().chain(["cam.keys"].iter()) {
+            if let Some(v) = self.settings.0.get(*k) {
+                keyed.set(k, v.clone());
+            }
+        }
+        settings::apply_camera_keys(&mut keyed, t as f64);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3 * a.abs().max(1.0);
+        Self::KEYED.iter().any(|k| match *k {
+            "cam.target" => {
+                let (a, b) = (self.settings.vec(k, [0.0; 3]), keyed.vec(k, [0.0; 3]));
+                (0..3).any(|i| !near(a[i], b[i]))
+            }
+            "cam.yaw" => {
+                let d = (self.settings.num(k, 0.0) - keyed.num(k, 0.0)).rem_euclid(360.0);
+                d > 1e-3 && d < 360.0 - 1e-3
+            }
+            _ => !near(self.settings.num(k, 0.0), keyed.num(k, 0.0)),
+        })
+    }
+
+    pub fn camera_off_keys(&self) -> bool {
+        self.camera_off_keys_at(self.time)
+    }
+
+    /// Drop a camera move that wasn't keyed: back to where the keys put it.
+    pub fn camera_back_to_keys(&mut self) {
+        settings::apply_camera_keys(&mut self.settings, self.time as f64);
+        self.changed();
     }
 
     pub fn timeline_end(&self) -> i32 {
