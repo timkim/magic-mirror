@@ -53,6 +53,9 @@ impl MirrorApp {
             ui.add_space(16.0);
             ui.selectable_value(&mut self.view, View::Model, "Model").on_hover_text("Look around, select and edit (1)");
             ui.selectable_value(&mut self.view, View::Render, "Render").on_hover_text("The path tracer, through the camera (2). Only the camera moves here.");
+            if ui.add_enabled(has && self.export.is_none(), egui::Button::new(RichText::new(icons::IMAGE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save image: render this frame at the export size (Output section) and save a PNG").clicked() {
+                self.save_image();
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Fold buttons, right to left.
                 let f = &mut self.folded;
@@ -420,7 +423,10 @@ impl MirrorApp {
             section(ui, "Selection", true, |ui| self.selection(ui));
             let mut c = Changed::default();
             section(ui, "Camera", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::CAMERA));
-            section(ui, "Output", true, |ui| c |= schema::show(ui, &mut self.settings, &schema::OUTPUT));
+            section(ui, "Output", true, |ui| {
+                c |= schema::show(ui, &mut self.settings, &schema::OUTPUT);
+                self.export_ui(ui);
+            });
             section(ui, "Image", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::POST));
             self.apply(c);
             let last_frame = self.timeline_end();
@@ -438,6 +444,57 @@ impl MirrorApp {
                 self.farm.ui(ui, scene);
             });
         });
+    }
+
+    fn export_ui(&mut self, ui: &mut egui::Ui) {
+        let has = self.scene.is_some();
+        egui::Grid::new("export").num_columns(2).spacing([12.0, 6.0]).min_col_width(92.0).show(ui, |ui| {
+            ui.label(theme::dim("Export size"));
+            egui::ComboBox::from_id_salt("export-scale").selected_text(format!("{:.0}%", self.export_scale * 100.0)).show_ui(ui, |ui| {
+                for k in [0.25, 0.5, 1.0, 2.0] {
+                    ui.selectable_value(&mut self.export_scale, k, format!("{:.0}%", k * 100.0));
+                }
+            });
+            ui.end_row();
+            let end = self.timeline_end();
+            if end > 0 {
+                ui.label(theme::dim("Frames"));
+                ui.horizontal(|ui| {
+                    let (mut a, mut b) = (self.export_range.0.clamp(0, end), if self.export_range.1 < 0 { end } else { self.export_range.1.min(end) });
+                    ui.add(egui::DragValue::new(&mut a).range(0..=end));
+                    ui.label("to");
+                    ui.add(egui::DragValue::new(&mut b).range(a..=end));
+                    self.export_range = (a, if b == end { -1 } else { b });
+                });
+                ui.end_row();
+            }
+        });
+        let (w, h) = magic_prism::settings::output_size(&{
+            let mut s = magic_prism::settings::Snapshot(self.settings.0.clone());
+            s.set("out.previewScale", json!(self.export_scale));
+            s
+        });
+        ui.label(theme::dim(format!("{w} × {h} pixels")));
+        let busy = self.export.is_some();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(has && !busy, egui::Button::new(format!("{} Save image…", icons::IMAGE))).on_hover_text("Render this frame at the export size and save a PNG").clicked() {
+                self.save_image();
+            }
+            if ui.add_enabled(has && !busy && self.timeline_end() > 0, egui::Button::new(format!("{} Render animation…", icons::FILM_STRIP))).on_hover_text("Render the frames to numbered PNGs in a folder, then an MP4 if ffmpeg is installed").clicked() {
+                self.render_animation();
+            }
+        });
+        if let Some(e) = &self.export {
+            ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_height(18.0));
+            if ui.button("Cancel").clicked() {
+                e.cancel();
+            }
+        } else if let Some(p) = self.exported.clone() {
+            if ui.button("Show the last export").clicked() {
+                let dir = if p.is_dir() { p } else { p.parent().map(|d| d.to_path_buf()).unwrap_or(p) };
+                crate::farm::reveal(&dir);
+            }
+        }
     }
 
     fn outliner(&mut self, ui: &mut egui::Ui) {
@@ -638,6 +695,9 @@ impl MirrorApp {
                 if self.view == View::Render && self.scene.is_some() {
                     let max = self.settings.num("rt.maxSamples", 1024.0) as u32;
                     ui.label(theme::dim(format!("{} / {max} samples · {:.0}/s", self.renderer.samples, self.samples_per_second)));
+                }
+                if let Some(e) = &self.export {
+                    ui.add(egui::ProgressBar::new(e.fraction).desired_width(160.0).text(RichText::new(format!("Exporting {:.0}%", e.fraction * 100.0)).small()));
                 }
                 if self.farm.hosting() {
                     ui.label(RichText::new("Running the farm").small().color(theme::LIVE));

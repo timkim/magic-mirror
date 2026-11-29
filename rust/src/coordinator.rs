@@ -293,6 +293,23 @@ fn has_ffmpeg() -> bool {
     std::process::Command::new("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+/// Stitch `dir/name_####.png` (from frame `first`) into `dir/name.mp4` with ffmpeg, when it's
+/// installed. Returns the video's path.
+pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32) -> Result<PathBuf, String> {
+    if !has_ffmpeg() {
+        return Err("ffmpeg isn't installed (or isn't on PATH)".into());
+    }
+    let video = dir.join(format!("{name}.mp4"));
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
+        .arg(dir.join(format!("{name}_%04d.png")))
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])
+        .arg(&video)
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok { Ok(video) } else { Err("ffmpeg failed".into()) }
+}
+
 /// Make the job's video, if ffmpeg is installed.
 fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
     let (dir, name, fps, first, label) = {

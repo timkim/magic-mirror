@@ -163,7 +163,8 @@ pub static OUTPUT: Group = Group {
             when: None,
         },
         Field { key: "out.previewScale", label: "Preview", kind: Kind::Select(&[("0.25", "25%"), ("0.5", "50%"), ("1", "100%")]), default: || json!(0.5), help: "Render at a fraction of the size while working", resets: true, when: None },
-        Field { key: "rt.maxSamples", label: "Stop at", kind: Kind::Num { min: 1.0, max: 65536.0, step: 1.0 }, default: || json!(1024), help: "Samples per pixel", resets: false, when: None },
+        Field { key: "rt.maxSamples", label: "Stop at", kind: Kind::Num { min: 1.0, max: 65536.0, step: 1.0 }, default: || json!(1024), help: "Samples per pixel in the Render view", resets: false, when: None },
+        Field { key: "anim.exportSamples", label: "Export samples", kind: Kind::Num { min: 1.0, max: 65536.0, step: 1.0 }, default: || json!(256), help: "Samples per pixel for saved images and animations", resets: false, when: None },
     ],
 };
 

@@ -14,6 +14,7 @@
 mod app;
 mod camera;
 mod edit;
+mod export;
 mod farm;
 mod icons;
 mod objects;

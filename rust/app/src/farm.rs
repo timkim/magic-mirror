@@ -55,7 +55,7 @@ fn default_out() -> std::path::PathBuf {
 }
 
 /// Show a folder in the system's file browser.
-fn reveal(dir: &std::path::Path) {
+pub fn reveal(dir: &std::path::Path) {
     #[cfg(windows)]
     let cmd = "explorer";
     #[cfg(target_os = "macos")]
