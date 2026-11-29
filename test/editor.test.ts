@@ -192,7 +192,8 @@ describe('VoxelEditor', () => {
     const back = cameraFromSlot(parseVox(serializeVox(file)), 3);
     for (const k of ['cam.target', 'cam.pitch', 'cam.yaw', 'cam.distance', 'cam.fov', 'cam.projection']) expect(back[k]).toEqual(view[k]);
     // Orthographic keeps its zoom.
-    editor.setCamera(3, slotFromCamera((k) => ({ ...view, 'cam.projection': 'orth' })[k], file.cameras.find((c) => c.id === 3)!.attrs));
+    const orth: Record<string, SettingValue> = { ...view, 'cam.projection': 'orth' };
+    editor.setCamera(3, slotFromCamera((k) => orth[k], file.cameras.find((c) => c.id === 3)!.attrs));
     expect(cameraFromSlot(file, 3)['cam.orthoSize']).toBe(90);
     history.undo();
     history.undo();
