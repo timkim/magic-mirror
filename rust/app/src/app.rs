@@ -129,6 +129,8 @@ pub struct MirrorApp {
     pub cameras_dirty: bool,
     pub layers_dirty: bool,
     pub keys_dirty: bool,
+    /// The timeline panel's open rows and key cache.
+    pub tl: crate::timeline::State,
     /// An object was moved outside the grid during a drag: rebuild it when the drag ends.
     pub regrid_pending: bool,
     pub message: Option<(String, Instant)>,
@@ -202,6 +204,7 @@ impl MirrorApp {
             cameras_dirty: false,
             layers_dirty: false,
             keys_dirty: false,
+            tl: Default::default(),
             regrid_pending: false,
             message: None,
             // The assistant column starts folded on smaller screens.
@@ -326,6 +329,7 @@ impl MirrorApp {
                 self.regrid_pending = false;
                 self.time = 0;
                 self.playing = false;
+                self.tl.generation += 1;
                 // A scene with camera keys opens on its keyed view.
                 if !self.camera_keys().is_empty() {
                     settings::apply_camera_keys(&mut self.settings, 0.0);
@@ -638,6 +642,7 @@ impl MirrorApp {
         }
         let s = self.scene.as_mut().unwrap();
         s.bounds = node_bounds(&s.baker.file, self.time);
+        self.tl.generation += 1;
         if structure {
             s.outline = outliner::build(&s.baker.file);
         }
@@ -1140,8 +1145,6 @@ impl eframe::App for MirrorApp {
         let side = egui::Frame::new().fill(theme::BENCH).inner_margin(egui::Margin::same(14)).stroke(egui::Stroke::new(1.0, theme::RULE));
         egui::Panel::top("toolbar").exact_size(44.0).frame(bar).show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").exact_size(30.0).frame(bar).show(ui, |ui| self.status_bar(ui));
-        let mut open = !self.folded.timeline;
-        egui::Panel::top("timeline").frame(bar).show_collapsible(ui, &mut open, |ui| self.timeline(ui));
         let mut open = !self.folded.left;
         egui::Panel::left("palette").default_size(288.0).size_range(240.0..=420.0).frame(side).show_collapsible(ui, &mut open, |ui| self.left_column(ui));
         let mut open = !self.folded.tools;
@@ -1150,6 +1153,9 @@ impl eframe::App for MirrorApp {
         egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| self.right_column(ui));
         let mut open = !self.folded.assistant;
         egui::Panel::right("assistant").default_size(340.0).size_range(260.0..=600.0).frame(side).show_collapsible(ui, &mut open, |ui| self.assistant.ui(ui));
+        let mut open = !self.folded.timeline;
+        let tl_frame = egui::Frame::new().fill(theme::BENCH).inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 4 }).stroke(egui::Stroke::new(1.0, theme::RULE));
+        egui::Panel::bottom("timeline").default_size(230.0).size_range(90.0..=640.0).resizable(true).frame(tl_frame).show_collapsible(ui, &mut open, |ui| self.timeline_panel(ui));
         let mut open = !self.folded.rail;
         egui::Panel::bottom("rail").frame(side).show_collapsible(ui, &mut open, |ui| self.camera_rail(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui, frame));

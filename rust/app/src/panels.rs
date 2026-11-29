@@ -99,26 +99,7 @@ impl MirrorApp {
             let keys = self.camera_keys();
             let frames: Vec<i32> = keys.iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
             let keyed = frames.contains(&self.time);
-            let mut t = self.time;
-            let w = (ui.available_width() - 330.0).max(120.0);
-            ui.spacing_mut().slider_width = w;
-            let slider = ui.add_enabled(end > 0 || !frames.is_empty(), egui::Slider::new(&mut t, 0..=end.max(1)).show_value(false));
-            if slider.changed() {
-                self.set_time(t);
-            }
-            // Camera key markers along the slider; click one to go there.
-            let r = slider.rect.shrink2(egui::vec2(8.0, 0.0));
-            for f in &frames {
-                let x = r.left() + r.width() * (*f as f32 / end.max(1) as f32);
-                let c = egui::pos2(x, r.bottom() + 2.0);
-                let pts = vec![c + egui::vec2(0.0, -4.0), c + egui::vec2(4.0, 0.0), c + egui::vec2(0.0, 4.0), c + egui::vec2(-4.0, 0.0)];
-                ui.painter().add(egui::Shape::convex_polygon(pts, if *f == self.time { theme::LIVE } else { theme::INK }, egui::Stroke::NONE));
-                let hit = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
-                if ui.rect_contains_pointer(hit) && ui.input(|i| i.pointer.primary_clicked()) {
-                    self.set_time(*f);
-                }
-            }
-            ui.label(format!("{t} / {end}"));
+            ui.label(egui::RichText::new(format!("{} / {end}", self.time)).monospace());
             let has = self.scene.is_some();
             let tip = if keyed { "Update the camera key at this frame" } else { "Key the camera at this frame: playback moves the camera between keys" };
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::DIAMOND).size(16.0).color(if keyed { theme::WELL } else { theme::INK })).fill(if keyed { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
@@ -481,6 +462,7 @@ impl MirrorApp {
         }
         if renamed {
             self.layers_dirty = true;
+            self.tl.generation += 1;
         }
         if let Some((id, hide)) = toggle {
             self.set_layer_hidden(id, hide);
