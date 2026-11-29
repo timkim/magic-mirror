@@ -47,6 +47,8 @@ export interface EditorHost {
   cameraFrame(): FrameParams['camera'] | null;
   modelsChanged(modelIds: number[]): void;
   materialsChanged(): void;
+  /** The file's camera slots changed. */
+  camerasChanged?(): void;
   /** The scene graph or a model size changed: rebuild everything, keeping the view. */
   structureChanged(): void;
   setStatus(id: string, text: string): void;
@@ -398,6 +400,18 @@ export class VoxelEditor {
       this.host.structureChanged();
     };
     this.history.run({ label, apply: () => set(after), revert: () => set(existed ? before : null) });
+  }
+
+  /** Store (or with null, clear) one of the file's ten camera slots. One undo step. */
+  setCamera(id: number, attrs: VoxDict | null, label = `Camera slot ${id}`) {
+    const file = this.host.file!;
+    const before = file.cameras.find((c) => c.id === id)?.attrs ?? null;
+    const set = (a: VoxDict | null) => {
+      file.cameras = file.cameras.filter((c) => c.id !== id);
+      if (a) file.cameras = [...file.cameras, { id, attrs: { ...a } }].sort((x, y) => x.id - y.id);
+      this.host.camerasChanged?.();
+    };
+    this.history.run({ label, apply: () => set(attrs), revert: () => set(before) });
   }
 
   /** The group directly holding a node, if any. */
