@@ -331,6 +331,12 @@ impl Renderer {
         Ok(())
     }
 
+    /// New material table (after a palette edit).
+    pub fn set_materials(&mut self, materials: &[f32]) {
+        self.queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
+        self.samples = 0;
+    }
+
     /// Re-upload only the bricks inside the changed regions of the grid passed to set_scene.
     pub fn update_regions(&mut self, grid: &Grid, boxes: &[GridBox]) {
         if self.brick_tex.is_none() || boxes.is_empty() {

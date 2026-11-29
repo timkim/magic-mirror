@@ -12,9 +12,14 @@
 
 mod app;
 mod camera;
+mod edit;
 mod farm;
+mod icons;
 mod outliner;
+mod panels;
+mod schema;
 mod theme;
+mod view;
 
 use eframe::egui;
 use std::sync::Arc;

@@ -1,0 +1,301 @@
+//! The viewport. Model view: MagicaVoxel's world view (click selects, double-click goes in,
+//! Esc goes out) and voxel editing with the brush. Render view: the path tracer through the
+//! camera's frame; only the camera moves there. Both: right-drag rotates, middle-drag or
+//! Shift + right-drag pans, the wheel zooms.
+
+use crate::app::{MirrorApp, View};
+use crate::camera;
+use crate::edit;
+use crate::theme;
+use eframe::egui::{self, Color32, PointerButton, Pos2, Rect, Sense, Stroke};
+use magic_prism::scene::transform_voxel;
+use magic_prism::settings::{self, Camera};
+
+/// The camera as the shaders see it, for rays from the mouse and drawing outlines.
+struct Lens {
+    cam: Camera,
+    rect: Rect,
+}
+
+impl Lens {
+    fn ndc(&self, p: Pos2) -> (f64, f64, f64) {
+        let x = ((p.x - self.rect.left()) / self.rect.width()) as f64 * 2.0 - 1.0;
+        let y = 1.0 - ((p.y - self.rect.top()) / self.rect.height()) as f64 * 2.0;
+        (x, y, (self.rect.width() / self.rect.height()) as f64)
+    }
+
+    /// World ray under a screen point (same as previewRay in the Model view shader).
+    fn ray(&self, p: Pos2) -> ([f64; 3], [f64; 3]) {
+        let (x, y, aspect) = self.ndc(p);
+        let c = &self.cam;
+        let k = c.scale;
+        let side = |i: usize| c.right[i] * x * k * aspect + c.up[i] * y * k;
+        if c.orthographic {
+            ([0, 1, 2].map(|i| c.position[i] + side(i)), c.forward)
+        } else {
+            let d = [0, 1, 2].map(|i| c.forward[i] + side(i));
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            (c.position, d.map(|v| v / l))
+        }
+    }
+
+    fn project(&self, w: [f64; 3]) -> Option<Pos2> {
+        let c = &self.cam;
+        let d = [0, 1, 2].map(|i| w[i] - c.position[i]);
+        let dot = |a: [f64; 3]| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
+        let aspect = (self.rect.width() / self.rect.height()) as f64;
+        let (x, y) = if c.orthographic {
+            (dot(c.right) / (c.scale * aspect), dot(c.up) / c.scale)
+        } else {
+            let z = dot(c.forward);
+            if z < 0.05 {
+                return None;
+            }
+            (dot(c.right) / (z * c.scale * aspect), dot(c.up) / (z * c.scale))
+        };
+        Some(Pos2::new(self.rect.left() + ((x + 1.0) / 2.0) as f32 * self.rect.width(), self.rect.top() + ((1.0 - y) / 2.0) as f32 * self.rect.height()))
+    }
+
+    /// Outline a world box [lo, hi + 1).
+    fn cube(&self, painter: &egui::Painter, lo: [f64; 3], hi: [f64; 3], stroke: Stroke) {
+        let c = |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
+        for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            if let (Some(p), Some(q)) = (self.project(c(a)), self.project(c(b))) {
+                painter.line_segment([p, q], stroke);
+            }
+        }
+    }
+
+    fn cells(&self, painter: &egui::Painter, lo: [i32; 3], hi: [i32; 3], stroke: Stroke) {
+        self.cube(painter, lo.map(|v| v as f64), hi.map(|v| v as f64 + 1.0), stroke);
+    }
+}
+
+impl MirrorApp {
+    /// Point egui at a renderer texture, re-registering it when it was recreated.
+    fn show_texture(frame: &eframe::Frame, shown: &mut crate::app::Shown, view: Option<eframe::wgpu::TextureView>, size: (u32, u32), filter: eframe::wgpu::FilterMode) -> Option<egui::TextureId> {
+        let view = view?;
+        let rs = frame.wgpu_render_state()?;
+        if shown.id.is_none() || shown.size != size {
+            let mut r = rs.renderer.write();
+            match shown.id {
+                Some(id) => r.update_egui_texture_from_wgpu_texture(&rs.device, &view, filter, id),
+                None => shown.id = Some(r.register_native_texture(&rs.device, &view, filter)),
+            }
+            shown.size = size;
+        }
+        shown.id
+    }
+
+    pub fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 0.0, theme::WELL);
+        let center_text = |ui: &egui::Ui, t: String| {
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(13.0), theme::DIM);
+        };
+        if self.scene.is_none() {
+            let t = self.loading_label().or_else(|| self.error.clone()).unwrap_or_else(|| "Open a .vox file (Ctrl+O), or drop one here".into());
+            center_text(ui, t);
+            return;
+        }
+
+        self.camera_input(ui, &response, rect);
+        let f = settings::frame(&self.settings, self.ground());
+        let lens = Lens { cam: f.camera.clone(), rect };
+        let ppp = ui.ctx().pixels_per_point();
+        match self.view {
+            View::Model => {
+                self.edit_input(ui, &response, &lens);
+                let (w, h) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
+                if (w, h) != (self.renderer.model_width, self.renderer.model_height) {
+                    self.renderer.resize_model(w, h);
+                    self.model_dirty = true;
+                }
+                if self.model_dirty {
+                    let focus = self.focus_box().map(|(lo, hi)| (lo.map(|v| v as f32), hi.map(|v| v as f32)));
+                    self.renderer.draw_model(&f, focus);
+                    self.model_dirty = false;
+                }
+                let size = (self.renderer.model_width, self.renderer.model_height);
+                if let Some(id) = Self::show_texture(frame, &mut self.model_tex, self.renderer.model_view(), size, eframe::wgpu::FilterMode::Nearest) {
+                    ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                self.overlays(ui, &response, &lens);
+            }
+            View::Render => {
+                let (w, h) = settings::output_size(&self.settings);
+                self.renderer.resize(w, h);
+                let max = self.settings.num("rt.maxSamples", 1024.0) as u32;
+                if self.renderer.samples < max {
+                    // As many samples per screen refresh as keeps the window smooth.
+                    let n = (self.per_frame.round() as u32).clamp(1, max - self.renderer.samples);
+                    self.renderer.trace(&f, n);
+                    self.renderer.present(&settings::post(&self.settings));
+                    self.rate_window.1 += n;
+                    self.image_dirty = false;
+                    ui.ctx().request_repaint();
+                } else if self.image_dirty {
+                    self.renderer.present(&settings::post(&self.settings));
+                    self.image_dirty = false;
+                }
+                let aspect = w as f32 / h as f32;
+                let fit = if rect.width() / rect.height() > aspect { egui::vec2(rect.height() * aspect, rect.height()) } else { egui::vec2(rect.width(), rect.width() / aspect) };
+                let image = Rect::from_center_size(rect.center(), fit * 0.96);
+                if let Some(id) = Self::show_texture(frame, &mut self.render_tex, self.renderer.output_view(), (w, h), eframe::wgpu::FilterMode::Linear) {
+                    ui.painter().image(id, image, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                ui.painter().rect_stroke(image, 0.0, Stroke::new(1.0, theme::RULE), egui::StrokeKind::Outside);
+            }
+        }
+        if let Some(t) = self.loading_label() {
+            ui.painter().text(rect.center_bottom() - egui::vec2(0.0, 16.0), egui::Align2::CENTER_BOTTOM, t, egui::FontId::proportional(12.0), theme::DIM);
+        }
+    }
+
+    fn camera_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect) {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let delta = response.drag_delta();
+        let mut moved = false;
+        if response.dragged_by(PointerButton::Middle) || (shift && response.dragged_by(PointerButton::Secondary)) {
+            camera::pan(&mut self.settings, delta.x, delta.y, rect.height());
+            moved = true;
+        } else if response.dragged_by(PointerButton::Secondary) {
+            camera::rotate(&mut self.settings, delta.x, delta.y);
+            moved = true;
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta().y);
+            if scroll != 0.0 {
+                camera::zoom(&mut self.settings, scroll);
+                moved = true;
+            }
+        }
+        if moved {
+            self.changed();
+        }
+    }
+
+    /// What the Model view dims around: the model being edited, or the open group.
+    fn focus_box(&self) -> Option<([i32; 3], [i32; 3])> {
+        let s = self.scene.as_ref()?;
+        let node = self.editor.editing.as_ref().map(|e| e.node).or_else(|| self.editor.focus.last().copied())?;
+        s.bounds.get(&node).copied()
+    }
+
+    fn edit_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
+        let Some(scene) = &mut self.scene else { return };
+        let pointer = response.hover_pos().or(response.interact_pointer_pos());
+        if self.editor.editing.is_some() {
+            let target = pointer.and_then(|p| {
+                let (o, d) = lens.ray(p);
+                self.editor.target(&scene.baker, o, d)
+            });
+            let mut boxes = vec![];
+            if response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging()) {
+                if let Some(t) = target {
+                    boxes = self.editor.press(&mut scene.baker, t);
+                }
+            } else if response.dragged_by(PointerButton::Primary) && self.editor.dragging() {
+                if let Some(t) = target {
+                    boxes = self.editor.drag(&mut scene.baker, t);
+                }
+            }
+            if ui.input(|i| i.pointer.primary_released()) {
+                self.editor.release();
+            }
+            if response.double_clicked() && target.is_none() {
+                // Double-click on nothing: back out, like MagicaVoxel.
+                self.editor.exit();
+                self.model_dirty = true;
+            }
+            self.upload(&boxes);
+            return;
+        }
+        // World and group levels: click selects, double-click goes in.
+        if response.clicked_by(PointerButton::Primary) || response.double_clicked() {
+            let picked = pointer.and_then(|p| {
+                let (o, d) = lens.ray(p);
+                self.editor.pick_object(&scene.baker, o, d)
+            });
+            if response.double_clicked() {
+                match picked {
+                    Some(n) => self.editor.enter(&scene.baker, n),
+                    None => self.editor.exit(),
+                }
+            } else {
+                self.editor.selected = picked;
+            }
+            self.model_dirty = true;
+        }
+    }
+
+    fn overlays(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
+        let Some(scene) = &self.scene else { return };
+        let painter = ui.painter_at(lens.rect);
+        let file = &scene.baker.file;
+        // The selected object.
+        if self.editor.editing.is_none() {
+            if let Some((lo, hi)) = self.editor.selected.and_then(|n| scene.bounds.get(&n)) {
+                lens.cells(&painter, *lo, *hi, Stroke::new(1.5, theme::LIVE));
+            }
+        }
+        // The model being edited, and the brush target.
+        if let Some(e) = &self.editor.editing {
+            if let Some((lo, hi)) = scene.bounds.get(&e.node) {
+                lens.cells(&painter, *lo, *hi, Stroke::new(1.0, theme::DIM));
+            }
+            if let Some(p) = response.hover_pos() {
+                let (o, d) = lens.ray(p);
+                if let (Some(t), Some(pl)) = (self.editor.target(&scene.baker, o, d), self.editor.edit_placement(&scene.baker)) {
+                    let local = if self.editor.tool == edit::Tool::Attach { t.above() } else { t.hit };
+                    let w = transform_voxel(file, &pl, local[0], local[1], local[2]);
+                    let color = match self.editor.tool {
+                        edit::Tool::Erase => Color32::from_rgb(0xf0, 0x60, 0x50),
+                        _ => theme::LIVE,
+                    };
+                    // A dark edge under the colour keeps it visible on any palette colour.
+                    lens.cells(&painter, w, w, Stroke::new(3.5, Color32::from_black_alpha(170)));
+                    lens.cells(&painter, w, w, Stroke::new(1.5, color));
+                }
+            }
+        }
+        // Where we are: Scene › group › model.
+        let mut crumbs = vec![("Scene".to_string(), None::<usize>)];
+        for (k, g) in self.editor.focus.iter().enumerate() {
+            crumbs.push((edit::name_of(file, *g), Some(k)));
+        }
+        if let Some(e) = &self.editor.editing {
+            crumbs.push((format!("{} (editing)", edit::name_of(file, e.node)), None));
+        }
+        let mut pos = lens.rect.left_top() + egui::vec2(14.0, 12.0);
+        let mut go_to = None;
+        let n = crumbs.len();
+        for (i, (name, level)) in crumbs.into_iter().enumerate() {
+            let last = i + 1 == n;
+            let galley = painter.layout_no_wrap(name, egui::FontId::proportional(12.0), if last { theme::INK } else { theme::DIM });
+            let r = Rect::from_min_size(pos, galley.size());
+            painter.galley(pos, galley, theme::INK);
+            if !last && ui.rect_contains_pointer(r) && ui.input(|i| i.pointer.primary_clicked()) {
+                go_to = Some(level.map(|k| k + 1).unwrap_or(0));
+            }
+            pos.x = r.right() + 6.0;
+            if !last {
+                painter.text(pos, egui::Align2::LEFT_TOP, "›", egui::FontId::proportional(12.0), theme::DIM);
+                pos.x += 12.0;
+            }
+        }
+        let hint = if self.editor.editing.is_some() {
+            "Left: brush · Right: rotate · Esc: done"
+        } else {
+            "Click: select · Double-click: open or edit · Right: rotate"
+        };
+        painter.text(lens.rect.left_bottom() + egui::vec2(14.0, -12.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(11.0), theme::DIM);
+        if let Some(depth) = go_to {
+            self.editor.editing = None;
+            self.editor.focus.truncate(depth);
+            self.editor.selected = None;
+            self.model_dirty = true;
+        }
+    }
+}

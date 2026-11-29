@@ -1,0 +1,317 @@
+//! Every setting, with its label, default and range: the native twin of the settings declared
+//! by the web app's features (src/features/core.ts), with the same keys, so snapshots move freely
+//! between the two and the render farm.
+
+use crate::theme;
+use eframe::egui;
+use magic_prism::settings::Snapshot;
+use serde_json::{json, Value};
+
+pub enum Kind {
+    Num { min: f64, max: f64, step: f64 },
+    Bool,
+    Select(&'static [(&'static str, &'static str)]),
+    Color,
+    Vec3 { step: f64 },
+}
+
+pub struct Field {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: Kind,
+    pub default: fn() -> Value,
+    pub help: &'static str,
+    /// False for settings applied after tracing (exposure, bloom...): no need to start over.
+    pub resets: bool,
+    /// Shown only when this returns true.
+    pub when: Option<fn(&Snapshot) -> bool>,
+}
+
+pub struct Group {
+    pub title: &'static str,
+    pub fields: &'static [Field],
+}
+
+const fn num(key: &'static str, label: &'static str, default: fn() -> Value, min: f64, max: f64, step: f64, help: &'static str) -> Field {
+    Field { key, label, kind: Kind::Num { min, max, step }, default, help, resets: true, when: None }
+}
+const fn flag(key: &'static str, label: &'static str, default: fn() -> Value, help: &'static str) -> Field {
+    Field { key, label, kind: Kind::Bool, default, help, resets: true, when: None }
+}
+const fn post(mut f: Field) -> Field {
+    f.resets = false;
+    f
+}
+const fn when(mut f: Field, w: fn(&Snapshot) -> bool) -> Field {
+    f.when = Some(w);
+    f
+}
+
+fn atmosphere(s: &Snapshot) -> bool {
+    s.string("sky.mode", "uniform") == "atmosphere"
+}
+fn hdr(s: &Snapshot) -> bool {
+    s.string("sky.mode", "uniform") == "hdr"
+}
+fn not_hdr(s: &Snapshot) -> bool {
+    !hdr(s)
+}
+fn pers(s: &Snapshot) -> bool {
+    s.string("cam.projection", "pers") == "pers"
+}
+fn orth(s: &Snapshot) -> bool {
+    !pers(s)
+}
+fn bg_colour(s: &Snapshot) -> bool {
+    s.string("bg.mode", "sky") == "color"
+}
+fn bloom_on(s: &Snapshot) -> bool {
+    s.num("bloom.mix", 0.0) > 0.0
+}
+
+pub static SUN: Group = Group {
+    title: "Sun",
+    fields: &[
+        flag("sun.enabled", "Sun", || json!(true), ""),
+        num("sun.intensity", "Intensity", || json!(0.7), 0.0, 10.0, 0.01, ""),
+        Field { key: "sun.color", label: "Colour", kind: Kind::Color, default: || json!([1.0, 1.0, 1.0]), help: "", resets: true, when: None },
+        num("sun.yaw", "Yaw", || json!(50.0), -180.0, 180.0, 0.5, "MagicaVoxel's sun angle: 0 faces the front"),
+        num("sun.pitch", "Pitch", || json!(50.0), -90.0, 90.0, 0.5, "Height above the horizon"),
+        num("sun.size", "Size", || json!(3.0), 0.0, 30.0, 0.1, "Angular diameter in degrees; larger = softer shadows"),
+        flag("sun.disk", "Disk", || json!(false), "Show the sun in the sky"),
+    ],
+};
+
+pub static SKY: Group = Group {
+    title: "Sky",
+    fields: &[
+        Field { key: "sky.mode", label: "Sky", kind: Kind::Select(&[("uniform", "Uniform"), ("atmosphere", "Atmosphere"), ("hdr", "HDR image")]), default: || json!("uniform"), help: "", resets: true, when: None },
+        when(num("sky.intensity", "Intensity", || json!(0.6), 0.0, 10.0, 0.01, ""), not_hdr),
+        when(Field { key: "sky.color", label: "Colour", kind: Kind::Color, default: || json!([1.0, 1.0, 1.0]), help: "", resets: true, when: None }, not_hdr),
+        when(num("atm.intensity", "Brightness", || json!(0.8), 0.0, 10.0, 0.01, ""), atmosphere),
+        when(num("atm.rayleighDensity", "Rayleigh", || json!(0.4), 0.0, 2.0, 0.01, "Blue sky scattering"), atmosphere),
+        when(Field { key: "atm.rayleighColor", label: "Rayleigh colour", kind: Kind::Color, default: || json!([0.24, 0.45, 1.0]), help: "", resets: true, when: None }, atmosphere),
+        when(num("atm.mieDensity", "Haze", || json!(0.4), 0.0, 2.0, 0.01, "Mie scattering"), atmosphere),
+        when(num("atm.mieG", "Glow size", || json!(0.85), 0.0, 0.99, 0.01, "Higher = tighter glow around the sun"), atmosphere),
+        when(num("hdr.intensity", "HDR intensity", || json!(1.0), 0.0, 10.0, 0.01, ""), hdr),
+        when(num("hdr.rotation", "HDR rotation", || json!(0.0), -180.0, 180.0, 0.5, ""), hdr),
+    ],
+};
+
+pub static GROUND: Group = Group {
+    title: "Ground and fog",
+    fields: &[
+        Field { key: "bg.mode", label: "Background", kind: Kind::Select(&[("sky", "Sky"), ("color", "Colour")]), default: || json!("sky"), help: "", resets: true, when: None },
+        when(Field { key: "bg.color", label: "Background colour", kind: Kind::Color, default: || json!([0.5, 0.5, 0.5]), help: "", resets: true, when: None }, bg_colour),
+        flag("ground.enabled", "Ground", || json!(true), ""),
+        Field { key: "ground.color", label: "Ground colour", kind: Kind::Color, default: || json!([0.078, 0.078, 0.078]), help: "", resets: true, when: None },
+        num("ground.horizon", "Horizon fade", || json!(1.0), 0.0, 20.0, 0.05, "1 = like MagicaVoxel, 0 = off"),
+        num("fog.density", "Fog", || json!(0.0), 0.0, 1.0, 0.005, ""),
+        Field { key: "fog.color", label: "Fog colour", kind: Kind::Color, default: || json!([1.0, 1.0, 1.0]), help: "", resets: true, when: None },
+        num("fog.g", "Fog glow", || json!(0.0), -0.9, 0.9, 0.01, "Positive scatters light forwards"),
+    ],
+};
+
+pub static BOUNCE: Group = Group {
+    title: "Bounce",
+    fields: &[
+        num("rt.diffuse", "Diffuse", || json!(2.0), 0.0, 16.0, 1.0, "Bounces off matte surfaces"),
+        num("rt.specular", "Specular", || json!(5.0), 0.0, 32.0, 1.0, "Reflections, and passes through glass"),
+        num("rt.scatter", "Scatter", || json!(5.0), 0.0, 32.0, 1.0, "Scattering in fog, clouds and media"),
+        num("rt.energy", "Energy", || json!(3.0), 0.0, 64.0, 0.5, "Cap on indirect light per sample (0 = none)"),
+    ],
+};
+
+pub static SAMPLE: Group = Group {
+    title: "Sample",
+    fields: &[
+        flag("rt.misReflect", "MIS-Reflect", || json!(true), "Reflections can see the sun"),
+        flag("rt.misScatter", "MIS-Scatter", || json!(true), "Fog and media find the sun by scattering"),
+        flag("rt.trShadow", "TR-Shadow", || json!(true), "Sunlight passes through glass, tinted"),
+        flag("rt.stochastic", "Stochastic", || json!(true), "Random sample positions"),
+        flag("rt.shadow", "Shadow", || json!(true), "The sun casts shadows"),
+        flag("rt.antiAliasing", "Anti-aliasing", || json!(true), "Smooth edges"),
+        flag("rt.pixelated", "Pixelated", || json!(false), "Light each voxel face once"),
+    ],
+};
+
+pub static CAMERA: Group = Group {
+    title: "Camera",
+    fields: &[
+        Field { key: "cam.projection", label: "Projection", kind: Kind::Select(&[("pers", "Perspective"), ("orth", "Orthographic")]), default: || json!("pers"), help: "", resets: true, when: None },
+        Field { key: "cam.target", label: "Target", kind: Kind::Vec3 { step: 0.5 }, default: || json!([0.0, 0.0, 0.0]), help: "", resets: true, when: None },
+        num("cam.yaw", "Yaw", || json!(-135.0), -180.0, 180.0, 0.5, ""),
+        num("cam.pitch", "Pitch", || json!(30.0), -89.0, 89.0, 0.5, ""),
+        when(num("cam.distance", "Distance", || json!(100.0), 1.0, 50000.0, 1.0, ""), pers),
+        when(num("cam.fov", "Field of view", || json!(45.0), 5.0, 120.0, 0.5, "Vertical, degrees"), pers),
+        when(num("cam.orthoSize", "Zoom", || json!(100.0), 1.0, 20000.0, 1.0, "Height of the view, in voxels"), orth),
+        num("cam.aperture", "Aperture", || json!(0.0), 0.0, 10.0, 0.05, "Depth of field; 0 = everything sharp"),
+        num("cam.focus", "Focus distance", || json!(0.0), 0.0, 5000.0, 1.0, "0 = the target"),
+    ],
+};
+
+pub static OUTPUT: Group = Group {
+    title: "Output",
+    fields: &[
+        Field {
+            key: "out.resolution",
+            label: "Size",
+            kind: Kind::Select(&[("1080x1920", "1080 × 1920 portrait"), ("1920x1080", "1920 × 1080"), ("1080x1080", "1080 × 1080"), ("1080x1350", "1080 × 1350"), ("2160x3840", "2160 × 3840 portrait"), ("3840x2160", "3840 × 2160")]),
+            default: || json!("1080x1920"),
+            help: "",
+            resets: true,
+            when: None,
+        },
+        Field { key: "out.previewScale", label: "Preview", kind: Kind::Select(&[("0.25", "25%"), ("0.5", "50%"), ("1", "100%")]), default: || json!(0.5), help: "Render at a fraction of the size while working", resets: true, when: None },
+        Field { key: "rt.maxSamples", label: "Stop at", kind: Kind::Num { min: 1.0, max: 65536.0, step: 1.0 }, default: || json!(1024), help: "Samples per pixel", resets: false, when: None },
+    ],
+};
+
+pub static POST: Group = Group {
+    title: "Image",
+    fields: &[
+        post(num("post.exposure", "Exposure", || json!(0.0), -6.0, 6.0, 0.05, "EV")),
+        post(Field { key: "post.tonemap", label: "Tone mapping", kind: Kind::Select(&[("aces", "ACES"), ("reinhard", "Reinhard"), ("none", "None")]), default: || json!("aces"), help: "", resets: true, when: None }),
+        post(num("post.gamma", "Gamma", || json!(2.2), 1.0, 3.0, 0.01, "")),
+        post(num("post.vignette", "Vignette", || json!(0.0), 0.0, 1.0, 0.01, "")),
+        post(flag("dn.enabled", "Denoise", || json!(true), "Fades out as the image converges")),
+        post(num("dn.strength", "Denoise strength", || json!(1.0), 0.1, 4.0, 0.05, "")),
+        post(num("bloom.mix", "Bloom", || json!(0.0), 0.0, 1.0, 0.01, "")),
+        post(when(num("bloom.scale", "Bloom size", || json!(0.4), 0.0, 1.0, 0.01, ""), bloom_on)),
+        post(when(num("bloom.aspect", "Bloom stretch", || json!(0.5), 0.0, 1.0, 0.01, "0.5 = round"), bloom_on)),
+        post(when(num("bloom.threshold", "Bloom threshold", || json!(0.0), 0.0, 4.0, 0.01, ""), bloom_on)),
+    ],
+};
+
+pub static ANIMATION: Group = Group {
+    title: "Animation",
+    fields: &[
+        Field { key: "anim.fps", label: "FPS", kind: Kind::Num { min: 1.0, max: 60.0, step: 1.0 }, default: || json!(12), help: "", resets: false, when: None },
+        Field { key: "anim.loop", label: "Loop", kind: Kind::Bool, default: || json!(true), help: "", resets: false, when: None },
+        Field { key: "anim.playSamples", label: "Samples while playing", kind: Kind::Num { min: 1.0, max: 4096.0, step: 1.0 }, default: || json!(4), help: "Render view: samples per frame before moving on", resets: false, when: None },
+    ],
+};
+
+pub static ALL: [&Group; 9] = [&SUN, &SKY, &GROUND, &BOUNCE, &SAMPLE, &CAMERA, &OUTPUT, &POST, &ANIMATION];
+
+/// Every setting at its default.
+pub fn defaults() -> Snapshot {
+    let mut s = Snapshot(Default::default());
+    for g in ALL {
+        for f in g.fields {
+            s.set(f.key, (f.default)());
+        }
+    }
+    s
+}
+
+/// What a group's widgets changed.
+#[derive(Default, Clone, Copy)]
+pub struct Changed {
+    /// Something that needs the render to start over.
+    pub render: bool,
+    /// Only the image settings applied after tracing.
+    pub image: bool,
+}
+
+impl std::ops::BitOrAssign for Changed {
+    fn bitor_assign(&mut self, o: Self) {
+        self.render |= o.render;
+        self.image |= o.image;
+    }
+}
+
+/// Draw a group's fields as label / control rows.
+pub fn show(ui: &mut egui::Ui, s: &mut Snapshot, g: &Group) -> Changed {
+    let mut out = Changed::default();
+    egui::Grid::new(g.title).num_columns(2).spacing([12.0, 6.0]).min_col_width(92.0).show(ui, |ui| {
+        for f in g.fields {
+            if f.when.is_some_and(|w| !w(s)) {
+                continue;
+            }
+            let label = ui.label(theme::dim(f.label));
+            if !f.help.is_empty() {
+                label.on_hover_text(f.help);
+            }
+            if field(ui, s, f) {
+                if f.resets {
+                    out.render = true;
+                } else {
+                    out.image = true;
+                }
+            }
+            ui.end_row();
+        }
+    });
+    out
+}
+
+fn as_f32x3(v: [f64; 3]) -> [f32; 3] {
+    v.map(|x| x as f32)
+}
+
+pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
+    let default = (f.default)();
+    match &f.kind {
+        Kind::Num { min, max, step } => {
+            let mut v = s.num(f.key, default.as_f64().unwrap_or(0.0));
+            let decimals = if *step >= 1.0 { 0 } else if *step >= 0.1 { 1 } else { 2 };
+            let r = ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(*step).max_decimals(decimals));
+            if r.changed() {
+                s.set(f.key, json!(v));
+            }
+            r.changed()
+        }
+        Kind::Bool => {
+            let mut v = s.boolean(f.key, default.as_bool().unwrap_or(false));
+            let c = ui.checkbox(&mut v, "").changed();
+            if c {
+                s.set(f.key, json!(v));
+            }
+            c
+        }
+        Kind::Select(options) => {
+            // Values may be stored as strings or numbers (the preview scale).
+            let cur = match s.0.get(f.key).unwrap_or(&default) {
+                Value::String(x) => x.clone(),
+                Value::Number(n) => n.as_f64().map(|v| format!("{v}")).unwrap_or_default(),
+                _ => String::new(),
+            };
+            let mut pick = cur.clone();
+            let text = options.iter().find(|o| o.0 == cur).map(|o| o.1).unwrap_or(cur.as_str()).to_string();
+            egui::ComboBox::from_id_salt(f.key).selected_text(text).show_ui(ui, |ui| {
+                for (v, label) in options.iter() {
+                    ui.selectable_value(&mut pick, v.to_string(), *label);
+                }
+            });
+            if pick != cur {
+                let value = if default.is_number() { json!(pick.parse::<f64>().unwrap_or(0.0)) } else { json!(pick) };
+                s.set(f.key, value);
+                return true;
+            }
+            false
+        }
+        Kind::Color => {
+            let d = default.as_array().map(|a| [0, 1, 2].map(|i| a[i].as_f64().unwrap_or(1.0))).unwrap_or([1.0; 3]);
+            let mut c = as_f32x3(s.vec(f.key, d));
+            let r = ui.color_edit_button_rgb(&mut c);
+            if r.changed() {
+                s.set(f.key, json!(c));
+            }
+            r.changed()
+        }
+        Kind::Vec3 { step } => {
+            let mut v = s.vec(f.key, [0.0; 3]);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                for c in v.iter_mut() {
+                    changed |= ui.add(egui::DragValue::new(c).speed(*step).max_decimals(1)).changed();
+                }
+            });
+            if changed {
+                s.set(f.key, json!(v));
+            }
+            changed
+        }
+    }
+}

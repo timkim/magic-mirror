@@ -1,0 +1,469 @@
+//! The columns and bars around the viewport.
+
+use crate::app::{MirrorApp, View};
+use crate::edit::{self, Brush, Tool};
+use crate::farm::JobScene;
+use crate::icons;
+use crate::outliner;
+use crate::schema::{self, Changed};
+use crate::theme;
+use eframe::egui::{self, Color32, RichText, Sense};
+use serde_json::json;
+use std::time::Instant;
+
+/// A square icon button; `on` draws it pressed.
+pub fn icon(ui: &mut egui::Ui, glyph: &str, tip: &str, on: bool) -> egui::Response {
+    let text = RichText::new(glyph).size(16.0).color(if on { theme::WELL } else { theme::INK });
+    let mut b = egui::Button::new(text).min_size(egui::vec2(30.0, 28.0));
+    if on {
+        b = b.fill(theme::LIVE);
+    }
+    ui.add(b).on_hover_text(tip)
+}
+
+fn section(ui: &mut egui::Ui, title: &str, open: bool, body: impl FnOnce(&mut egui::Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).text_style(egui::TextStyle::Heading)).default_open(open).show(ui, body);
+}
+
+impl MirrorApp {
+    fn apply(&mut self, c: Changed) {
+        if c.render {
+            self.changed();
+        }
+        if c.image {
+            self.image_dirty = true;
+        }
+    }
+
+    pub fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.label(RichText::new("Magic Mirror").text_style(egui::TextStyle::Heading));
+            ui.add_space(10.0);
+            if icon(ui, icons::FOLDER_OPEN, "Open a .vox (Ctrl+O). You can also drop one on the window.", false).clicked() {
+                self.pick_file();
+            }
+            let has = self.scene.is_some();
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::FLOPPY_DISK).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save (Ctrl+S). Ctrl+Shift+S saves as a new file.").clicked() {
+                self.save(false);
+            }
+            if let Some(s) = &self.scene {
+                let name = if self.unsaved() { format!("{} •", s.name) } else { s.name.clone() };
+                ui.label(theme::dim(name)).on_hover_text(s.path.display().to_string());
+            }
+            ui.add_space(16.0);
+            ui.selectable_value(&mut self.view, View::Model, "Model").on_hover_text("Look around, select and edit (1)");
+            ui.selectable_value(&mut self.view, View::Render, "Render").on_hover_text("The path tracer, through the camera (2). Only the camera moves here.");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Fold buttons, right to left.
+                let f = &mut self.folded;
+                for (flag, glyph, tip) in [
+                    (&mut f.right, icons::SIDEBAR_SIMPLE, "Show or hide the right column"),
+                    (&mut f.rail, icons::CAMERA, "Show or hide the camera rail"),
+                    (&mut f.timeline, icons::FILM_STRIP, "Show or hide the timeline"),
+                    (&mut f.tools, icons::WRENCH, "Show or hide the tools"),
+                    (&mut f.left, icons::PALETTE, "Show or hide the palette column"),
+                ] {
+                    if icon(ui, glyph, tip, !*flag).clicked() {
+                        *flag = !*flag;
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn timeline(&mut self, ui: &mut egui::Ui) {
+        let end = self.timeline_end();
+        ui.horizontal(|ui| {
+            if icon(ui, icons::SKIP_BACK, "First frame", false).clicked() {
+                self.set_time(0);
+            }
+            if icon(ui, icons::CARET_LEFT, "Previous frame (,)", false).clicked() {
+                self.set_time(self.time - 1);
+            }
+            let play = if self.playing { icons::PAUSE } else { icons::PLAY };
+            if icon(ui, play, "Play or pause (Space)", self.playing).clicked() && end > 0 {
+                self.playing = !self.playing;
+                self.play_clock = Instant::now();
+            }
+            if icon(ui, icons::CARET_RIGHT, "Next frame (.)", false).clicked() {
+                self.set_time(self.time + 1);
+            }
+            if icon(ui, icons::SKIP_FORWARD, "Last frame", false).clicked() {
+                self.set_time(end);
+            }
+            ui.add_space(8.0);
+            let mut t = self.time;
+            let w = (ui.available_width() - 260.0).max(120.0);
+            ui.spacing_mut().slider_width = w;
+            if ui.add_enabled(end > 0, egui::Slider::new(&mut t, 0..=end.max(1)).show_value(false)).changed() {
+                self.set_time(t);
+            }
+            ui.label(format!("{t} / {end}"));
+            ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0), |ui| {
+                ui.set_min_width(260.0);
+                let c = schema::show(ui, &mut self.settings, &schema::ANIMATION);
+                self.apply(c);
+                ui.horizontal(|ui| {
+                    ui.label(theme::dim("Timeline end"));
+                    let mut e = self.settings.num("anim.end", 0.0) as i32;
+                    if ui.add(egui::DragValue::new(&mut e).range(0..=10000)).on_hover_text("Last frame, when it should go past the scene's own keyframes").changed() {
+                        self.settings.set("anim.end", json!(e));
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Playback settings");
+        });
+    }
+
+    pub fn left_column(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            section(ui, "Palette", true, |ui| self.palette(ui));
+            let mut c = Changed::default();
+            section(ui, "Sun", true, |ui| c |= schema::show(ui, &mut self.settings, &schema::SUN));
+            section(ui, "Sky", true, |ui| {
+                c |= schema::show(ui, &mut self.settings, &schema::SKY);
+                if self.settings.string("sky.mode", "uniform") == "hdr" {
+                    ui.horizontal(|ui| {
+                        if ui.button("Open HDR…").clicked() {
+                            self.open_hdr();
+                        }
+                        let name = self.hdr.as_ref().map(|h| h.0.clone()).unwrap_or_else(|| "none (atmosphere until one is open)".into());
+                        ui.label(theme::dim(name));
+                    });
+                }
+            });
+            section(ui, "Ground and fog", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::GROUND));
+            section(ui, "Sampling", false, |ui| {
+                ui.label(theme::dim("Bounce"));
+                c |= schema::show(ui, &mut self.settings, &schema::BOUNCE);
+                ui.label(theme::dim("Sample"));
+                c |= schema::show(ui, &mut self.settings, &schema::SAMPLE);
+            });
+            self.apply(c);
+        });
+    }
+
+    fn palette(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &mut self.scene else {
+            ui.label(theme::dim("Open a scene to see its palette"));
+            return;
+        };
+        let pal = &mut scene.baker.file.palette;
+        let size = ((ui.available_width() - 2.0) / 16.0).floor().clamp(10.0, 20.0);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(size * 16.0, size * 16.0), Sense::click());
+        let painter = ui.painter_at(rect);
+        let mut picked = None;
+        #[allow(clippy::needless_range_loop)]
+        for i in 1..256usize {
+            let k = i - 1;
+            let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % 16) as f32 * size, (k / 16) as f32 * size), egui::vec2(size, size));
+            let c = pal[i];
+            painter.rect_filled(cell.shrink(0.5), 1.0, Color32::from_rgb(c[0], c[1], c[2]));
+            if self.editor.color as usize == i {
+                painter.rect_stroke(cell.shrink(0.5), 1.0, egui::Stroke::new(2.0, theme::INK), egui::StrokeKind::Inside);
+            }
+            if response.clicked() && response.interact_pointer_pos().is_some_and(|p| cell.contains(p)) {
+                picked = Some(i as u8);
+            }
+        }
+        if let Some(i) = picked {
+            self.editor.color = i;
+        }
+        let i = self.editor.color as usize;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(theme::dim(format!("Colour {i}")));
+            let mut rgb = [pal[i][0], pal[i][1], pal[i][2]];
+            if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Change this palette colour (saved with the .vox)").changed() {
+                pal[i] = [rgb[0], rgb[1], rgb[2], pal[i][3]];
+                changed = true;
+            }
+            ui.label(theme::dim(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])));
+        });
+        if changed {
+            self.palette_changed();
+        }
+    }
+
+    pub fn tool_column(&mut self, ui: &mut egui::Ui) {
+        // Up to three icon buttons per row.
+        ui.spacing_mut().button_padding = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let editing = self.editor.editing.is_some();
+        ui.label(RichText::new("Tools").text_style(egui::TextStyle::Heading));
+        if !editing {
+            ui.label(theme::dim("Double-click a model to edit its voxels"));
+        }
+        ui.add_enabled_ui(editing, |ui| {
+            ui.label(theme::dim("Mode"));
+            ui.horizontal_wrapped(|ui| {
+                for (t, g, tip) in [(Tool::Attach, icons::CUBE, "Attach (A): add voxels"), (Tool::Erase, icons::ERASER, "Erase (E): remove voxels"), (Tool::Paint, icons::PAINT_BRUSH, "Paint (P): recolour voxels")] {
+                    if icon(ui, g, tip, self.editor.tool == t).clicked() {
+                        self.editor.tool = t;
+                    }
+                }
+            });
+            ui.label(theme::dim("Brush"));
+            ui.horizontal_wrapped(|ui| {
+                for (b, g, tip) in [(Brush::Voxel, icons::SQUARE, "Voxel (V): one at a time, drag to keep going"), (Brush::Face, icons::PAINT_BUCKET, "Face (G): the connected face of one colour"), (Brush::Box, icons::BOUNDING_BOX, "Box (B): drag out a box")] {
+                    if icon(ui, g, tip, self.editor.brush == b).clicked() {
+                        self.editor.brush = b;
+                    }
+                }
+            });
+            ui.label(theme::dim("Mirror"));
+            ui.horizontal_wrapped(|ui| {
+                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                    let on = self.editor.mirror[axis];
+                    let mut b = egui::Button::new(RichText::new(*name).color(if on { theme::WELL } else { theme::INK })).min_size(egui::vec2(30.0, 28.0));
+                    if on {
+                        b = b.fill(theme::LIVE);
+                    }
+                    if ui.add(b).on_hover_text(format!("Mirror across the model's middle along {name}")).clicked() {
+                        self.editor.mirror[axis] = !on;
+                    }
+                }
+            });
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(self.editor.can_undo(), egui::Button::new(RichText::new(icons::ARROW_U_UP_LEFT).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Undo (Ctrl+Z)").clicked() {
+                self.undo();
+            }
+            if ui.add_enabled(self.editor.can_redo(), egui::Button::new(RichText::new(icons::ARROW_U_UP_RIGHT).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Redo (Ctrl+Y)").clicked() {
+                self.redo();
+            }
+        });
+        if editing {
+            ui.separator();
+            if ui.button("Done").on_hover_text("Stop editing (Esc)").clicked() {
+                self.editor.exit();
+                self.model_dirty = true;
+            }
+        }
+    }
+
+    pub fn right_column(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            section(ui, "Outliner", true, |ui| self.outliner(ui));
+            section(ui, "Selection", true, |ui| self.selection(ui));
+            let mut c = Changed::default();
+            section(ui, "Camera", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::CAMERA));
+            section(ui, "Output", true, |ui| c |= schema::show(ui, &mut self.settings, &schema::OUTPUT));
+            section(ui, "Image", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::POST));
+            self.apply(c);
+            let last_frame = self.timeline_end();
+            section(ui, "Render farm", false, |ui| {
+                let scene = self.scene.as_ref().map(|sc| JobScene {
+                    name: &sc.name,
+                    vox: &sc.bytes,
+                    settings: &self.settings,
+                    last_frame,
+                    hdr: self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.as_slice()),
+                });
+                if self.unsaved() {
+                    ui.label(theme::dim("The farm renders the file as last saved."));
+                }
+                self.farm.ui(ui, scene);
+            });
+        });
+    }
+
+    fn outliner(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.scene else {
+            ui.label(theme::dim("No scene open"));
+            return;
+        };
+        ui.label(theme::dim(format!("{} items · double-click to open or edit", outliner::count(&s.outline))));
+        let current = self.editor.editing.as_ref().map(|e| e.node).or(self.editor.selected);
+        let mut action = None;
+        egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| outliner::show(ui, &s.outline, current, &mut vec![], &mut action));
+        let Some(action) = action else { return };
+        let s = self.scene.as_ref().unwrap();
+        match action {
+            outliner::Action::Select(path) => {
+                self.editor.editing = None;
+                self.editor.focus = path[..path.len() - 1].to_vec();
+                self.editor.selected = path.last().copied();
+            }
+            outliner::Action::Enter(path) => {
+                self.editor.editing = None;
+                self.editor.focus = path[..path.len() - 1].to_vec();
+                self.editor.enter(&s.baker, *path.last().unwrap());
+                self.frame_selected();
+            }
+        }
+        self.model_dirty = true;
+    }
+
+    fn selection(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = &self.scene else { return };
+        let node = self.editor.editing.as_ref().map(|e| e.node).or(self.editor.selected);
+        let Some(node) = node else {
+            ui.label(theme::dim("Nothing selected. Click something in the Model view."));
+            return;
+        };
+        let file = &s.baker.file;
+        egui::Grid::new("sel").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(theme::dim("Name"));
+            ui.label(edit::name_of(file, node));
+            ui.end_row();
+            ui.label(theme::dim("Kind"));
+            ui.label(if edit::is_group(file, node) { "Group" } else { "Model" });
+            ui.end_row();
+            if let Some((lo, hi)) = s.bounds.get(&node) {
+                ui.label(theme::dim("Size"));
+                ui.label(format!("{} × {} × {}", hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1));
+                ui.end_row();
+                ui.label(theme::dim("From"));
+                ui.label(format!("{}, {}, {}", lo[0], lo[1], lo[2]));
+                ui.end_row();
+            }
+            if let Some(e) = &self.editor.editing {
+                ui.label(theme::dim("Voxels"));
+                ui.label(format!("{}", file.models[e.model].voxels.len()));
+                ui.end_row();
+            }
+        });
+    }
+
+    pub fn camera_rail(&mut self, ui: &mut egui::Ui) {
+        let has = self.scene.is_some();
+        ui.horizontal_wrapped(|ui| {
+            // Projection.
+            let pers = self.settings.string("cam.projection", "pers") == "pers";
+            let yaw = self.settings.num("cam.yaw", -135.0);
+            let iso = !pers && (self.settings.num("cam.pitch", 30.0) - 35.26).abs() < 0.1 && ((yaw.rem_euclid(90.0)) - 45.0).abs() < 0.1;
+            if icon(ui, icons::PERSPECTIVE, "Perspective: things further away look smaller", pers).clicked() {
+                self.settings.set("cam.projection", json!("pers"));
+                self.changed();
+            }
+            if icon(ui, icons::SQUARE, "Orthographic: parallel lines stay parallel", !pers && !iso).clicked() {
+                self.settings.set("cam.projection", json!("orth"));
+                self.changed();
+            }
+            if icon(ui, icons::CUBE, "Isometric: orthographic from a 45° corner", iso).clicked() {
+                let y = ((yaw - 45.0) / 90.0).round() * 90.0 + 45.0;
+                self.settings.set("cam.projection", json!("orth"));
+                self.settings.set("cam.pitch", json!(35.26));
+                self.settings.set("cam.yaw", json!(if y > 180.0 { y - 360.0 } else { y }));
+                self.changed();
+            }
+            ui.add_space(10.0);
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::CORNERS_OUT).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Frame the scene").clicked() {
+                self.frame_all();
+            }
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::SELECTION).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Frame the selection (F)").clicked() {
+                self.frame_selected();
+            }
+            ui.add_space(10.0);
+            // Camera slots 0-9, stored in the .vox like MagicaVoxel's.
+            let stored: Vec<i32> = self.scene.as_ref().map(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file)).unwrap_or_default();
+            for id in 0..10 {
+                let on = self.slot == Some(id);
+                let has_slot = stored.contains(&id);
+                let color = if on { theme::WELL } else if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
+                let mut b = egui::Button::new(RichText::new(id.to_string()).color(color)).min_size(egui::vec2(24.0, 28.0));
+                if on {
+                    b = b.fill(theme::LIVE);
+                } else if self.storing {
+                    b = b.stroke(egui::Stroke::new(1.0, theme::LIVE));
+                }
+                let tip = if self.storing { format!("Store the view in slot {id}") } else if has_slot { format!("Load camera slot {id} (Shift+click: store the view here)") } else { format!("Slot {id} is empty (Shift+click: store the view here)") };
+                let r = ui.add_enabled(has, b).on_hover_text(tip);
+                if r.clicked() {
+                    if self.storing || ui.input(|i| i.modifiers.shift) {
+                        self.store_slot(id);
+                    } else if has_slot {
+                        self.load_slot(id);
+                    }
+                }
+            }
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
+                self.storing = !self.storing;
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let mut changed = false;
+            #[allow(clippy::too_many_arguments)]
+            fn scrub(ui: &mut egui::Ui, glyph: &str, tip: &str, key: &str, d: f64, speed: f64, range: std::ops::RangeInclusive<f64>, s: &mut magic_prism::settings::Snapshot) -> bool {
+                ui.label(RichText::new(glyph).size(15.0).color(theme::DIM)).on_hover_text(tip);
+                let mut v = s.num(key, d);
+                let c = ui.add(egui::DragValue::new(&mut v).speed(speed).range(range).max_decimals(1)).on_hover_text(tip).changed();
+                if c {
+                    s.set(key, json!(v));
+                }
+                ui.add_space(8.0);
+                c
+            }
+            let s = &mut self.settings;
+            changed |= scrub(ui, icons::ARROWS_CLOCKWISE, "Yaw (turn around)", "cam.yaw", -135.0, 0.5, -180.0..=180.0, s);
+            changed |= scrub(ui, icons::ARROWS_VERTICAL, "Pitch (look up or down)", "cam.pitch", 30.0, 0.5, -89.0..=89.0, s);
+            if s.string("cam.projection", "pers") == "pers" {
+                changed |= scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Distance from the target", "cam.distance", 100.0, 1.0, 1.0..=50000.0, s);
+                changed |= scrub(ui, icons::EYE, "Field of view (vertical, degrees)", "cam.fov", 45.0, 0.5, 5.0..=120.0, s);
+            } else {
+                changed |= scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Zoom (height of the view, in voxels)", "cam.orthoSize", 100.0, 1.0, 1.0..=20000.0, s);
+            }
+            ui.label(RichText::new(icons::CROSSHAIR).size(15.0).color(theme::DIM)).on_hover_text("Target X, Y, Z");
+            let mut t = s.vec("cam.target", [0.0; 3]);
+            let mut moved = false;
+            for c in t.iter_mut() {
+                moved |= ui.add(egui::DragValue::new(c).speed(0.5).max_decimals(1)).changed();
+            }
+            if moved {
+                s.set("cam.target", json!(t));
+                changed = true;
+            }
+            ui.add_space(8.0);
+            changed |= scrub(ui, icons::APERTURE, "Aperture (depth of field; 0 = everything sharp)", "cam.aperture", 0.0, 0.02, 0.0..=10.0, s);
+            changed |= scrub(ui, icons::CIRCLE_HALF, "Focus distance (0 = the target)", "cam.focus", 0.0, 1.0, 0.0..=5000.0, s);
+            if changed {
+                self.changed();
+            }
+        });
+    }
+
+    pub fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            if let Some((m, t)) = &self.message {
+                if t.elapsed().as_secs() < 6 {
+                    ui.label(RichText::new(m.clone()).small().color(theme::LIVE));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                } else {
+                    self.message = None;
+                }
+            }
+            if let Some(s) = &self.scene {
+                ui.label(theme::dim(format!("{} voxels · loaded in {:.2}s", group_digits(s.baker.grid.voxel_count), s.load_seconds)));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(theme::dim(self.renderer.adapter_name.clone()));
+                if self.frame_ms < 100.0 {
+                    ui.label(theme::dim(format!("{:.0} fps", 1000.0 / self.frame_ms.max(0.1))));
+                }
+                if self.view == View::Render && self.scene.is_some() {
+                    let max = self.settings.num("rt.maxSamples", 1024.0) as u32;
+                    ui.label(theme::dim(format!("{} / {max} samples · {:.0}/s", self.renderer.samples, self.samples_per_second)));
+                }
+                if self.farm.working() {
+                    ui.label(RichText::new("Working for the farm").small().color(theme::LIVE));
+                }
+            });
+        });
+    }
+}
+
+pub fn group_digits(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}

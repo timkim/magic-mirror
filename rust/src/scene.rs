@@ -145,7 +145,7 @@ pub struct GridBox {
     pub max: [usize; 3],
 }
 
-fn mul_rot(a: &Rot3, b: &Rot3) -> Rot3 {
+pub fn mul_rot(a: &Rot3, b: &Rot3) -> Rot3 {
     let mut o = [0; 9];
     for i in 0..3 {
         for j in 0..3 {
@@ -155,7 +155,7 @@ fn mul_rot(a: &Rot3, b: &Rot3) -> Rot3 {
     o
 }
 
-fn apply(m: &Rot3, v: [i32; 3]) -> [i32; 3] {
+pub fn apply(m: &Rot3, v: [i32; 3]) -> [i32; 3] {
     [0, 1, 2].map(|i| m[i * 3] * v[0] + m[i * 3 + 1] * v[1] + m[i * 3 + 2] * v[2])
 }
 
@@ -300,13 +300,72 @@ pub fn node_bounds(file: &VoxFile, time: i32) -> std::collections::HashMap<i32, 
     out
 }
 
-fn transform_voxel(file: &VoxFile, p: &Placed, x: i32, y: i32, z: i32) -> [i32; 3] {
+/// Every visible model at `time` with the transform nodes leading to it (outermost first), for
+/// picking: the path says which group or model a click lands in at each level.
+pub fn placements(file: &VoxFile, time: i32) -> Vec<(Vec<i32>, Placed)> {
+    let mut out = vec![];
+    if file.nodes.is_empty() {
+        for i in 0..file.models.len() {
+            out.push((vec![-1 - i as i32], Placed { model: i, rotation: IDENTITY, translation: [0; 3] }));
+        }
+        return out;
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], depth: u32, time: i32, path: &mut Vec<i32>, out: &mut Vec<(Vec<i32>, Placed)>) {
+        let Some(node) = file.nodes.get(&id) else { return };
+        if depth > 256 || node.attrs().get("_hidden").map(|v| v == "1").unwrap_or(false) {
+            return;
+        }
+        match node {
+            Node::Transform { child, layer, frames, .. } => {
+                if file.hidden_layers.contains(layer) {
+                    return;
+                }
+                let (r, t) = pose_at(frames, time);
+                let tt = apply(&rot, t);
+                if id != 0 {
+                    path.push(id);
+                }
+                visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], depth + 1, time, path, out);
+                if id != 0 {
+                    path.pop();
+                }
+            }
+            Node::Group { children, .. } => {
+                for c in children {
+                    visit(file, *c, rot, tr, depth + 1, time, path, out);
+                }
+            }
+            Node::Shape { attrs, models } => {
+                if let Some(m) = shape_model_at(attrs, models, time) {
+                    if m >= 0 && (m as usize) < file.models.len() {
+                        out.push((path.clone(), Placed { model: m as usize, rotation: rot, translation: tr }));
+                    }
+                }
+            }
+        }
+    }
+    visit(file, 0, IDENTITY, [0; 3], 0, time, &mut vec![], &mut out);
+    out
+}
+
+/// A model-local voxel position from a world cell (the inverse of transform_voxel).
+pub fn to_local(file: &VoxFile, p: &Placed, w: [i32; 3]) -> [i32; 3] {
+    let s = file.models[p.model].size;
+    let d = [w[0] - p.translation[0], w[1] - p.translation[1], w[2] - p.translation[2]];
+    let r = &p.rotation;
+    // Rotations are orthonormal, so the inverse is the transpose.
+    let v = [0, 1, 2].map(|i| r[i] * d[0] + r[3 + i] * d[1] + r[6 + i] * d[2]);
+    [v[0] + s[0] / 2, v[1] + s[1] / 2, v[2] + s[2] / 2]
+}
+
+pub fn transform_voxel(file: &VoxFile, p: &Placed, x: i32, y: i32, z: i32) -> [i32; 3] {
     let s = file.models[p.model].size;
     let w = apply(&p.rotation, [x - s[0] / 2, y - s[1] / 2, z - s[2] / 2]);
     [w[0] + p.translation[0], w[1] + p.translation[1], w[2] + p.translation[2]]
 }
 
-fn bounds(file: &VoxFile, p: &Placed) -> ([i32; 3], [i32; 3]) {
+pub fn bounds(file: &VoxFile, p: &Placed) -> ([i32; 3], [i32; 3]) {
     let s = file.models[p.model].size;
     let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
     for cx in [0, s[0] - 1] {
@@ -354,6 +413,27 @@ impl SceneBaker {
         let all = baker.full_box();
         baker.rebuild(&[all]);
         Ok(baker)
+    }
+
+    /// Re-place what's inside `boxes` (grid cells) after models changed, e.g. a voxel edit.
+    /// Returns the regions to upload to the GPU.
+    pub fn refresh(&mut self, boxes: &[GridBox]) -> Vec<GridBox> {
+        self.rebuild(boxes)
+    }
+
+    /// Grid cells (clamped) covering a world box.
+    pub fn grid_box(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<GridBox> {
+        let g = &self.grid;
+        let a = [0, 1, 2].map(|i| lo[i] - g.origin[i]);
+        let b = [0, 1, 2].map(|i| hi[i] - g.origin[i]);
+        if (0..3).any(|i| b[i] < 0 || a[i] >= g.dims[i] as i32) {
+            return None;
+        }
+        Some(GridBox { min: a.map(|v| v.max(0) as usize), max: [0, 1, 2].map(|i| (b[i] as usize).min(g.dims[i] - 1)) })
+    }
+
+    pub fn placed(&self) -> &[Placed] {
+        &self.placed
     }
 
     fn full_box(&self) -> GridBox {

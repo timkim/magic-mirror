@@ -1,0 +1,672 @@
+//! Editing like MagicaVoxel's world view: the scene opens at the top level, where a click selects
+//! an object (a group or a model) and a double-click goes into it: groups open to show their
+//! children, models start voxel editing. Esc (or the breadcrumb) goes back out.
+//!
+//! Voxel editing works in the model's own coordinates, so rotated and shared models edit
+//! correctly: every placement of an edited model updates. Strokes are undoable.
+
+use magic_prism::scene::{bounds, placements, to_local, transform_voxel, GridBox, Placed, SceneBaker};
+use magic_prism::vox::{Node, VoxFile};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Attach,
+    Erase,
+    Paint,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Brush {
+    /// One voxel (drag to keep going).
+    Voxel,
+    /// The connected same-colour region of the face under the cursor.
+    Face,
+    /// A box between where the drag started and where it is.
+    Box,
+}
+
+/// The model being voxel-edited: its node and a dense index of its voxels.
+pub struct Editing {
+    /// The transform node of the model (what the outliner shows).
+    pub node: i32,
+    pub model: usize,
+    pub size: [i32; 3],
+    /// 1 + index into the model's voxel list for each cell (0 = empty), x fastest.
+    index: Vec<u32>,
+}
+
+impl Editing {
+    fn cell(&self, p: [i32; 3]) -> Option<usize> {
+        if (0..3).any(|i| p[i] < 0 || p[i] >= self.size[i]) {
+            return None;
+        }
+        Some(p[0] as usize + self.size[0] as usize * (p[1] as usize + self.size[1] as usize * p[2] as usize))
+    }
+
+    pub fn color_at(&self, file: &VoxFile, p: [i32; 3]) -> u8 {
+        match self.cell(p).map(|c| self.index[c]) {
+            Some(i) if i > 0 => file.models[self.model].voxels[i as usize - 1][3],
+            _ => 0,
+        }
+    }
+
+    /// Set one voxel (0 = empty); returns the old colour, or None outside the model.
+    fn set(&mut self, file: &mut VoxFile, p: [i32; 3], c: u8) -> Option<u8> {
+        let cell = self.cell(p)?;
+        let voxels = &mut file.models[self.model].voxels;
+        let i = self.index[cell];
+        let old = if i > 0 { voxels[i as usize - 1][3] } else { 0 };
+        if old == c {
+            return Some(old);
+        }
+        if c == 0 {
+            // Swap-remove, fixing the index of the voxel that moved.
+            let k = i as usize - 1;
+            voxels.swap_remove(k);
+            self.index[cell] = 0;
+            if k < voxels.len() {
+                let v = voxels[k];
+                let moved = self.cell([v[0] as i32, v[1] as i32, v[2] as i32]).unwrap();
+                self.index[moved] = k as u32 + 1;
+            }
+        } else if i > 0 {
+            voxels[i as usize - 1][3] = c;
+        } else {
+            voxels.push([p[0] as u8, p[1] as u8, p[2] as u8, c]);
+            self.index[cell] = voxels.len() as u32;
+        }
+        Some(old)
+    }
+}
+
+/// One undoable change: the first old and last new colour of every voxel it touched.
+struct Stroke {
+    model: usize,
+    cells: HashMap<[i32; 3], (u8, u8)>,
+}
+
+/// What a pointer is over while editing: the voxel hit and the face's outward normal, in model
+/// coordinates. `hit` can be just below the model's floor when pointing at the empty floor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub hit: [i32; 3],
+    pub normal: [i32; 3],
+}
+
+impl Target {
+    pub fn above(&self) -> [i32; 3] {
+        [0, 1, 2].map(|i| self.hit[i] + self.normal[i])
+    }
+}
+
+struct Active {
+    stroke: Stroke,
+    start: Target,
+    /// Cells added by this stroke, ignored when picking so an attach drag stays on its surface.
+    added: HashSet<[i32; 3]>,
+}
+
+pub struct Editor {
+    /// Groups opened, outermost first (transform node ids).
+    pub focus: Vec<i32>,
+    pub selected: Option<i32>,
+    pub editing: Option<Editing>,
+    pub tool: Tool,
+    pub brush: Brush,
+    pub mirror: [bool; 3],
+    pub color: u8,
+    undo: Vec<Stroke>,
+    redo: Vec<Stroke>,
+    active: Option<Active>,
+    /// Models changed since the last save.
+    pub changed_models: HashSet<usize>,
+    /// Bumped on every edit, so views know to redraw.
+    pub version: u64,
+}
+
+pub fn is_group(file: &VoxFile, node: i32) -> bool {
+    matches!(file.nodes.get(&node), Some(Node::Transform { child, .. }) if matches!(file.nodes.get(child), Some(Node::Group { .. })))
+}
+
+pub fn name_of(file: &VoxFile, node: i32) -> String {
+    match file.nodes.get(&node) {
+        Some(Node::Transform { attrs, child, .. }) => attrs.get("_name").filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| match file.nodes.get(child) {
+            Some(Node::Group { .. }) => "group".into(),
+            Some(Node::Shape { models, .. }) => format!("model {}", models.first().map(|m| m.0).unwrap_or(0)),
+            _ => "node".into(),
+        }),
+        _ if node < 0 => format!("model {}", -1 - node),
+        _ => "node".into(),
+    }
+}
+
+/// Step through grid cells along a ray (Amanatides & Woo). `solid` says whether a cell stops it;
+/// returns the cell and the face normal it was entered through.
+pub fn march(origin: [f64; 3], dir: [f64; 3], lo: [i32; 3], hi: [i32; 3], mut solid: impl FnMut([i32; 3]) -> bool) -> Option<([i32; 3], [i32; 3])> {
+    // Clip the ray to the box [lo, hi + 1).
+    let (mut t0, mut t1) = (0.0f64, 1e9f64);
+    for i in 0..3 {
+        if dir[i].abs() < 1e-12 {
+            if origin[i] < lo[i] as f64 || origin[i] >= (hi[i] + 1) as f64 {
+                return None;
+            }
+        } else {
+            let a = (lo[i] as f64 - origin[i]) / dir[i];
+            let b = ((hi[i] + 1) as f64 - origin[i]) / dir[i];
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    if t0 > t1 {
+        return None;
+    }
+    let t = t0 + 1e-6;
+    let p = [0, 1, 2].map(|i| origin[i] + dir[i] * t);
+    let mut cell = [0, 1, 2].map(|i| (p[i].floor() as i32).clamp(lo[i], hi[i]));
+    let step = dir.map(|d| if d > 0.0 { 1 } else { -1 });
+    let delta = dir.map(|d| if d.abs() < 1e-12 { 1e30 } else { 1.0 / d.abs() });
+    let mut next = [0, 1, 2].map(|i| {
+        if dir[i].abs() < 1e-12 {
+            1e30
+        } else {
+            let edge = if dir[i] > 0.0 { cell[i] + 1 } else { cell[i] } as f64;
+            (edge - origin[i]) / dir[i]
+        }
+    });
+    // The normal of the face the ray entered the box through.
+    let mut normal = [0; 3];
+    let entry = (0..3).max_by(|&a, &b| {
+        let ta = if dir[a].abs() < 1e-12 { -1e30 } else { ((if dir[a] > 0.0 { lo[a] } else { hi[a] + 1 }) as f64 - origin[a]) / dir[a] };
+        let tb = if dir[b].abs() < 1e-12 { -1e30 } else { ((if dir[b] > 0.0 { lo[b] } else { hi[b] + 1 }) as f64 - origin[b]) / dir[b] };
+        ta.partial_cmp(&tb).unwrap()
+    });
+    if let Some(e) = entry {
+        normal[e] = -step[e];
+    }
+    for _ in 0..4096 {
+        if solid(cell) {
+            return Some((cell, normal));
+        }
+        let i = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+        if next[i] > t1 {
+            return None;
+        }
+        cell[i] += step[i];
+        next[i] += delta[i];
+        normal = [0; 3];
+        normal[i] = -step[i];
+        if cell[i] < lo[i] || cell[i] > hi[i] {
+            return None;
+        }
+    }
+    None
+}
+
+/// World ray (origin, direction) into a placement's model coordinates.
+fn ray_to_local(file: &VoxFile, p: &Placed, origin: [f64; 3], dir: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let s = file.models[p.model].size;
+    let r = &p.rotation;
+    let rt = |v: [f64; 3]| [0, 1, 2].map(|i| r[i] as f64 * v[0] + r[3 + i] as f64 * v[1] + r[6 + i] as f64 * v[2]);
+    // World point = R (q - 0.5 - s/2) + t + 0.5, so q = Rᵀ (p - t - 0.5) + s/2 + 0.5.
+    let d = [0, 1, 2].map(|i| origin[i] - p.translation[i] as f64 - 0.5);
+    let q = rt(d);
+    (
+        [0, 1, 2].map(|i| q[i] + (s[i] / 2) as f64 + 0.5),
+        rt(dir),
+    )
+}
+
+/// A local box's world bounds for a placement.
+fn local_box_world(file: &VoxFile, p: &Placed, lo: [i32; 3], hi: [i32; 3]) -> ([i32; 3], [i32; 3]) {
+    let (mut a, mut b) = ([i32::MAX; 3], [i32::MIN; 3]);
+    for x in [lo[0], hi[0]] {
+        for y in [lo[1], hi[1]] {
+            for z in [lo[2], hi[2]] {
+                let w = transform_voxel(file, p, x, y, z);
+                for i in 0..3 {
+                    a[i] = a[i].min(w[i]);
+                    b[i] = b[i].max(w[i]);
+                }
+            }
+        }
+    }
+    (a, b)
+}
+
+impl Editor {
+    pub fn new() -> Self {
+        Editor {
+            focus: vec![],
+            selected: None,
+            editing: None,
+            tool: Tool::Attach,
+            brush: Brush::Voxel,
+            mirror: [false; 3],
+            color: 1,
+            undo: vec![],
+            redo: vec![],
+            active: None,
+            changed_models: HashSet::new(),
+            version: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let (tool, brush, mirror, color) = (self.tool, self.brush, self.mirror, self.color);
+        *self = Editor::new();
+        (self.tool, self.brush, self.mirror, self.color) = (tool, brush, mirror, color);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// The node a click lands on at the current level, from a world ray.
+    pub fn pick_object(&self, baker: &SceneBaker, origin: [f64; 3], dir: [f64; 3]) -> Option<i32> {
+        let g = &baker.grid;
+        let lo = g.origin;
+        let hi = [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1);
+        let (cell, _) = march(origin, dir, lo, hi, |c| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize) != 0)?;
+        let file = &baker.file;
+        for (path, p) in placements(file, baker.time) {
+            let (a, b) = bounds(file, &p);
+            if (0..3).any(|i| cell[i] < a[i] || cell[i] > b[i]) {
+                continue;
+            }
+            let l = to_local(file, &p, cell);
+            if !file.models[p.model].voxels.iter().any(|v| [v[0] as i32, v[1] as i32, v[2] as i32] == l) {
+                continue;
+            }
+            // Inside the opened groups, pick the next level down.
+            if path.len() > self.focus.len() && path[..self.focus.len()] == self.focus[..] {
+                return Some(path[self.focus.len()]);
+            }
+        }
+        None
+    }
+
+    /// Go into a node: open a group, or start editing a model's voxels.
+    pub fn enter(&mut self, baker: &SceneBaker, node: i32) {
+        if is_group(&baker.file, node) {
+            self.focus.push(node);
+            self.selected = None;
+        } else {
+            self.start_editing(baker, node);
+        }
+        self.version += 1;
+    }
+
+    fn start_editing(&mut self, baker: &SceneBaker, node: i32) {
+        let file = &baker.file;
+        let Some((_, p)) = placements(file, baker.time).into_iter().find(|(path, _)| path.last() == Some(&node)) else { return };
+        let m = &file.models[p.model];
+        let s = m.size;
+        let mut index = vec![0u32; (s[0] * s[1] * s[2]).max(1) as usize];
+        for (k, v) in m.voxels.iter().enumerate() {
+            let c = v[0] as usize + s[0] as usize * (v[1] as usize + s[1] as usize * v[2] as usize);
+            if c < index.len() {
+                index[c] = k as u32 + 1;
+            }
+        }
+        self.selected = Some(node);
+        self.editing = Some(Editing { node, model: p.model, size: s, index });
+    }
+
+    /// Go back out one level: stop editing, or close the innermost group.
+    pub fn exit(&mut self) {
+        if let Some(e) = self.editing.take() {
+            self.selected = Some(e.node);
+        } else if let Some(g) = self.focus.pop() {
+            self.selected = Some(g);
+        } else {
+            self.selected = None;
+        }
+        self.active = None;
+        self.version += 1;
+    }
+
+    /// The placement of the model being edited (the edited node's).
+    pub fn edit_placement(&self, baker: &SceneBaker) -> Option<Placed> {
+        let e = self.editing.as_ref()?;
+        placements(&baker.file, baker.time).into_iter().find(|(path, _)| path.last() == Some(&e.node)).map(|x| x.1)
+    }
+
+    /// What the pointer is over in the edited model.
+    pub fn target(&self, baker: &SceneBaker, origin: [f64; 3], dir: [f64; 3]) -> Option<Target> {
+        let e = self.editing.as_ref()?;
+        let p = self.edit_placement(baker)?;
+        let (o, d) = ray_to_local(&baker.file, &p, origin, dir);
+        let added = self.active.as_ref().map(|a| &a.added);
+        let hi = [e.size[0] - 1, e.size[1] - 1, e.size[2] - 1];
+        if let Some((hit, normal)) = march(o, d, [0; 3], hi, |c| e.color_at(&baker.file, c) != 0 && !added.is_some_and(|a| a.contains(&c))) {
+            return Some(Target { hit, normal });
+        }
+        // Nothing hit: the model's floor, so empty models can be built on.
+        if d[2] < 0.0 && o[2] > 0.0 {
+            let t = -o[2] / d[2];
+            let (x, y) = ((o[0] + d[0] * t).floor() as i32, (o[1] + d[1] * t).floor() as i32);
+            if x >= 0 && y >= 0 && x < e.size[0] && y < e.size[1] {
+                return Some(Target { hit: [x, y, -1], normal: [0, 0, 1] });
+            }
+        }
+        None
+    }
+
+    /// The cells a brush at `t` affects (before mirroring), with the colour each gets.
+    fn cells(&self, file: &VoxFile, start: Target, t: Target) -> Vec<([i32; 3], u8)> {
+        let Some(e) = &self.editing else { return vec![] };
+        let set = match self.tool {
+            Tool::Erase => 0,
+            _ => self.color,
+        };
+        let pos = |t: &Target| if self.tool == Tool::Attach { t.above() } else { t.hit };
+        let mut out = vec![];
+        match self.brush {
+            Brush::Voxel => out.push((pos(&t), set)),
+            Brush::Box => {
+                let (a, b) = (pos(&start), pos(&t));
+                let lo = [0, 1, 2].map(|i| a[i].min(b[i]));
+                let hi = [0, 1, 2].map(|i| a[i].max(b[i]));
+                for z in lo[2]..=hi[2] {
+                    for y in lo[1]..=hi[1] {
+                        for x in lo[0]..=hi[0] {
+                            out.push(([x, y, z], set));
+                        }
+                    }
+                }
+            }
+            Brush::Face => {
+                // Flood the face: same colour, same plane, open on the normal side.
+                let n = t.normal;
+                let from = e.color_at(file, t.hit);
+                if t.hit[2] < 0 {
+                    // The empty floor: the whole bottom layer.
+                    if self.tool == Tool::Attach {
+                        for y in 0..e.size[1] {
+                            for x in 0..e.size[0] {
+                                out.push(([x, y, 0], set));
+                            }
+                        }
+                    }
+                    return out;
+                }
+                let axes: Vec<usize> = (0..3).filter(|&i| n[i] == 0).collect();
+                let mut seen = HashSet::new();
+                let mut stack = vec![t.hit];
+                seen.insert(t.hit);
+                while let Some(c) = stack.pop() {
+                    let target = if self.tool == Tool::Attach { [c[0] + n[0], c[1] + n[1], c[2] + n[2]] } else { c };
+                    out.push((target, set));
+                    for &a in &axes {
+                        for s in [-1, 1] {
+                            let mut q = c;
+                            q[a] += s;
+                            let open = [q[0] + n[0], q[1] + n[1], q[2] + n[2]];
+                            if !seen.contains(&q) && e.color_at(file, q) == from && e.color_at(file, open) == 0 {
+                                seen.insert(q);
+                                stack.push(q);
+                            }
+                        }
+                    }
+                    if out.len() > 1 << 20 {
+                        break;
+                    }
+                }
+            }
+        }
+        // Mirror across the model's centre.
+        for axis in 0..3 {
+            if self.mirror[axis] {
+                let n = out.len();
+                for k in 0..n {
+                    let (mut c, v) = out[k];
+                    c[axis] = e.size[axis] - 1 - c[axis];
+                    out.push((c, v));
+                }
+            }
+        }
+        out
+    }
+
+    /// Apply cells to the edited model, recording them in `stroke`. Returns the changed local box.
+    fn apply(&mut self, file: &mut VoxFile, cells: &[([i32; 3], u8)], stroke: &mut Stroke, added: &mut HashSet<[i32; 3]>) -> Option<([i32; 3], [i32; 3])> {
+        let tool = self.tool;
+        let e = self.editing.as_mut()?;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for &(c, v) in cells {
+            let cur = e.color_at(file, c);
+            // Attach only fills empty cells; erase and paint only touch existing voxels.
+            let ok = match tool {
+                Tool::Attach => cur == 0,
+                Tool::Erase | Tool::Paint => cur != 0,
+            };
+            if !ok {
+                continue;
+            }
+            if let Some(old) = e.set(file, c, v) {
+                if old != v {
+                    stroke.cells.entry(c).and_modify(|x| x.1 = v).or_insert((old, v));
+                    if tool == Tool::Attach {
+                        added.insert(c);
+                    }
+                    for i in 0..3 {
+                        lo[i] = lo[i].min(c[i]);
+                        hi[i] = hi[i].max(c[i]);
+                    }
+                }
+            }
+        }
+        (lo[0] != i32::MAX).then_some((lo, hi))
+    }
+
+    /// Put cells back to the colours they had when the stroke started (for live box previews).
+    fn revert(&mut self, file: &mut VoxFile, stroke: &mut Stroke) -> Option<([i32; 3], [i32; 3])> {
+        let e = self.editing.as_mut()?;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for (c, (old, _)) in stroke.cells.drain() {
+            e.set(file, c, old);
+            for i in 0..3 {
+                lo[i] = lo[i].min(c[i]);
+                hi[i] = hi[i].max(c[i]);
+            }
+        }
+        (lo[0] != i32::MAX).then_some((lo, hi))
+    }
+
+    /// Grid regions to rebuild for a changed local box: every placement of the model.
+    fn refresh(baker: &mut SceneBaker, model: usize, lo: [i32; 3], hi: [i32; 3]) -> Vec<GridBox> {
+        let worlds: Vec<_> = baker.placed().iter().filter(|p| p.model == model).map(|p| local_box_world(&baker.file, p, lo, hi)).collect();
+        let boxes: Vec<GridBox> = worlds.into_iter().filter_map(|(a, b)| baker.grid_box(a, b)).collect();
+        if boxes.is_empty() {
+            return vec![];
+        }
+        baker.refresh(&boxes)
+    }
+
+    fn union(a: Option<([i32; 3], [i32; 3])>, b: Option<([i32; 3], [i32; 3])>) -> Option<([i32; 3], [i32; 3])> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(([0, 1, 2].map(|i| a.0[i].min(b.0[i])), [0, 1, 2].map(|i| a.1[i].max(b.1[i])))),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+
+    /// Pointer pressed on `t`. Returns grid regions that changed.
+    pub fn press(&mut self, baker: &mut SceneBaker, t: Target) -> Vec<GridBox> {
+        let Some(model) = self.editing.as_ref().map(|e| e.model) else { return vec![] };
+        let mut active = Active { stroke: Stroke { model, cells: HashMap::new() }, start: t, added: HashSet::new() };
+        let cells = self.cells(&baker.file, t, t);
+        let changed = self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added);
+        self.active = Some(active);
+        self.after(baker, model, changed)
+    }
+
+    /// Pointer dragged onto `t`.
+    pub fn drag(&mut self, baker: &mut SceneBaker, t: Target) -> Vec<GridBox> {
+        let Some(mut active) = self.active.take() else { return vec![] };
+        let model = active.stroke.model;
+        let mut changed = None;
+        if self.brush == Brush::Box {
+            // Redraw the box from the start each time.
+            changed = self.revert(&mut baker.file, &mut active.stroke);
+            active.added.clear();
+        }
+        let cells = self.cells(&baker.file, active.start, t);
+        changed = Self::union(changed, self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added));
+        self.active = Some(active);
+        self.after(baker, model, changed)
+    }
+
+    pub fn release(&mut self) {
+        if let Some(a) = self.active.take() {
+            if !a.stroke.cells.is_empty() {
+                self.undo.push(a.stroke);
+                self.redo.clear();
+            }
+        }
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.active.is_some()
+    }
+
+    fn after(&mut self, baker: &mut SceneBaker, model: usize, changed: Option<([i32; 3], [i32; 3])>) -> Vec<GridBox> {
+        let Some((lo, hi)) = changed else { return vec![] };
+        self.changed_models.insert(model);
+        self.version += 1;
+        Self::refresh(baker, model, lo, hi)
+    }
+
+    fn replay(&mut self, baker: &mut SceneBaker, stroke: &Stroke, forward: bool) -> Vec<GridBox> {
+        // Edits can be undone after leaving the model, so index it temporarily if needed.
+        let m = stroke.model;
+        let file = &mut baker.file;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        let mut index: HashMap<[i32; 3], usize> = file.models[m].voxels.iter().enumerate().map(|(k, v)| ([v[0] as i32, v[1] as i32, v[2] as i32], k)).collect();
+        for (&c, &(old, new)) in &stroke.cells {
+            let v = if forward { new } else { old };
+            let voxels = &mut file.models[m].voxels;
+            match (index.get(&c).copied(), v) {
+                (Some(k), 0) => {
+                    voxels.swap_remove(k);
+                    index.remove(&c);
+                    if k < voxels.len() {
+                        let w = voxels[k];
+                        index.insert([w[0] as i32, w[1] as i32, w[2] as i32], k);
+                    }
+                }
+                (Some(k), v) => voxels[k][3] = v,
+                (None, 0) => {}
+                (None, v) => {
+                    voxels.push([c[0] as u8, c[1] as u8, c[2] as u8, v]);
+                    index.insert(c, voxels.len() - 1);
+                }
+            }
+            for i in 0..3 {
+                lo[i] = lo[i].min(c[i]);
+                hi[i] = hi[i].max(c[i]);
+            }
+        }
+        // Rebuild the dense index of the model being edited, if it's this one.
+        if let Some(e) = self.editing.as_mut().filter(|e| e.model == m) {
+            e.index.fill(0);
+            for (k, v) in baker.file.models[m].voxels.iter().enumerate() {
+                if let Some(cell) = e.cell([v[0] as i32, v[1] as i32, v[2] as i32]) {
+                    e.index[cell] = k as u32 + 1;
+                }
+            }
+        }
+        self.after(baker, m, (lo[0] != i32::MAX).then_some((lo, hi)))
+    }
+
+    pub fn undo(&mut self, baker: &mut SceneBaker) -> Vec<GridBox> {
+        let Some(s) = self.undo.pop() else { return vec![] };
+        let boxes = self.replay(baker, &s, false);
+        self.redo.push(s);
+        boxes
+    }
+
+    pub fn redo(&mut self, baker: &mut SceneBaker) -> Vec<GridBox> {
+        let Some(s) = self.redo.pop() else { return vec![] };
+        let boxes = self.replay(baker, &s, true);
+        self.undo.push(s);
+        boxes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use magic_prism::scene::SceneBaker;
+
+    /// Rays straight down onto every voxel of every rotated model land on that voxel.
+    #[test]
+    fn targets_match_voxels_in_rotated_models() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        for (path, p) in placements(&baker.file, 0) {
+            let node = *path.last().unwrap();
+            let mut ed = Editor::new();
+            ed.start_editing(&baker, node);
+            let m = &baker.file.models[p.model];
+            for v in &m.voxels {
+                let l = [v[0] as i32, v[1] as i32, v[2] as i32];
+                // Only the top voxel of each column can be hit from above.
+                if m.voxels.iter().any(|u| u[0] == v[0] && u[1] == v[1] && u[2] > v[2]) {
+                    continue;
+                }
+                let w = transform_voxel(&baker.file, &p, l[0], l[1], l[2]);
+                let t = ed.target(&baker, [w[0] as f64 + 0.5, w[1] as f64 + 0.5, 500.0], [0.0, 0.0, -1.0]);
+                let hit = t.map(|t| transform_voxel(&baker.file, &p, t.hit[0], t.hit[1], t.hit[2]));
+                assert_eq!(hit, Some(w), "node {node} voxel {l:?}");
+            }
+        }
+    }
+
+    /// Slanted rays find the same first voxel as small fixed steps along the ray.
+    #[test]
+    fn march_matches_brute_force() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let (path, p) = placements(&baker.file, 0).into_iter().find(|(path, _)| name_of(&baker.file, *path.last().unwrap()) == "L-r52").unwrap();
+        let mut ed = Editor::new();
+        ed.start_editing(&baker, *path.last().unwrap());
+        let e = ed.editing.as_ref().unwrap();
+        let mut seed = 1u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let mut hits = 0;
+        for _ in 0..2000 {
+            let o = [rnd() * 60.0 - 30.0, rnd() * 60.0 - 30.0, 20.0 + rnd() * 30.0];
+            let target = [rnd() * 20.0 - 18.0, rnd() * 20.0 - 18.0, rnd() * 5.0];
+            let d0 = [0, 1, 2].map(|i| target[i] - o[i]);
+            let l = (d0[0] * d0[0] + d0[1] * d0[1] + d0[2] * d0[2]).sqrt();
+            let d = d0.map(|v| v / l);
+            let (lo, ld) = ray_to_local(&baker.file, &p, o, d);
+            // Brute force in local space.
+            let mut brute = None;
+            let mut t = 0.0;
+            while t < 200.0 {
+                let q = [0, 1, 2].map(|i| (lo[i] + ld[i] * t).floor() as i32);
+                if e.color_at(&baker.file, q) != 0 {
+                    brute = Some(q);
+                    break;
+                }
+                t += 0.002;
+            }
+            let hi = [e.size[0] - 1, e.size[1] - 1, e.size[2] - 1];
+            let marched = march(lo, ld, [0; 3], hi, |c| e.color_at(&baker.file, c) != 0).map(|x| x.0);
+            if brute.is_some() {
+                hits += 1;
+            }
+            assert_eq!(marched, brute, "ray {o:?} -> {target:?}");
+        }
+        assert!(hits > 50, "only {hits} rays hit");
+    }
+}

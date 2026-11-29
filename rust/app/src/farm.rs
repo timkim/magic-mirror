@@ -23,6 +23,8 @@ pub struct JobScene<'a> {
     pub vox: &'a [u8],
     pub settings: &'a Snapshot,
     pub last_frame: i32,
+    /// The HDR sky, when the scene uses one.
+    pub hdr: Option<&'a [u8]>,
 }
 
 pub struct Farm {
@@ -94,9 +96,10 @@ impl Farm {
             "samples": self.samples,
             "scale": self.scale,
             "settings": Value::Object(scene.settings.0.clone()),
-            "hasHdr": false,
+            "hasHdr": scene.hdr.is_some(),
         });
         let vox = scene.vox.to_vec();
+        let hdr = scene.hdr.map(|h| h.to_vec());
         let (tx, rx) = channel();
         self.sending = Some(rx);
         self.message = Some("Sending…".into());
@@ -106,6 +109,9 @@ impl Farm {
                 let made: Value = a.post(&format!("{base}/api/jobs")).send_json(spec).map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
                 let id = made["id"].as_str().ok_or("coordinator didn't return a job id")?.to_string();
                 a.put(&format!("{base}/api/jobs/{id}/scene")).set("Content-Type", "application/octet-stream").send_bytes(&vox).map_err(|e| e.to_string())?;
+                if let Some(h) = &hdr {
+                    a.put(&format!("{base}/api/jobs/{id}/hdr")).set("Content-Type", "application/octet-stream").send_bytes(h).map_err(|e| e.to_string())?;
+                }
                 a.post(&format!("{base}/api/jobs/{id}/start")).call().map_err(|e| e.to_string())?;
                 Ok(id)
             })();

@@ -205,16 +205,20 @@ cd rust
 cargo run --release -p magic-mirror -- city.vox      # or open / drop a file in the window
 ```
 
-What the prototype does so far:
+What it does so far:
 - **Loading off the UI thread.** Parsing and baking run in the background, so the window never stalls; simcity_v2 (1.3 million voxels) loads in about 0.05 s.
-- **Model and Render views** (keys 1 and 2). The Model view is redrawn only when something changes; the Render view path-traces progressively through the camera's frame, adding as many samples per screen refresh as keeps the window smooth, and stops at the sample limit.
-- **MagicaVoxel's mouse:** right-drag rotates, middle-drag (or Shift + right-drag) pans, the wheel zooms. F frames the selection (or everything).
-- **Outliner:** click selects (the Model view dims everything else), double-click frames it. Esc deselects.
-- **Settings:** camera, sun and sky, the sampling settings (Bounce and Sample), output size, exposure, denoiser, sample limit.
-- **Animation:** the frame slider in the status bar, or `,` and `.`; only what moved is re-uploaded.
-- **Render farm,** built in (Render farm section): send the open scene as a job to a coordinator, watch its progress, and turn on **Work for the farm** to render frames on this PC. It speaks the same protocol as the web app and `prism`, so all three share one farm.
+- **The web app's layout:** palette, sun, sky and sampling on the left; the tool column; the viewport with the camera rail under it; outliner, selection, camera, output, image and the render farm on the right; the timeline on top. Every column folds away (toolbar buttons, right).
+- **Model and Render views** (keys 1 and 2). The Model view is redrawn only when something changes; the Render view path-traces progressively through the camera's frame, adding as many samples per screen refresh as keeps the window smooth, and stops at the sample limit. Only the camera moves in the Render view.
+- **MagicaVoxel's world view:** click selects a group or model, double-click goes in (opens a group, or starts editing a model's voxels), Esc or Tab goes back out; the breadcrumb at the top left shows where you are. The outliner does the same.
+- **Voxel editing:** Attach, Erase, Paint (A, E, P) with the Voxel, Face and Box brushes (V, G, B), mirror on X, Y and Z, and undo and redo (Ctrl+Z, Ctrl+Y). Rotated and shared models edit in their own coordinates; every copy updates.
+- **Palette:** pick the brush colour, or change a palette colour.
+- **Saving** (Ctrl+S, Ctrl+Shift+S to save as): only the models, palette and camera slots you changed are rewritten; everything else is copied byte for byte, so MagicaVoxel reads it exactly as it wrote it. Unsaved changes are marked in the title and asked about before closing or opening another file.
+- **The file's render settings and cameras:** sun, sky, atmosphere, fog, lens, film, bloom, bounce and ground come from the .vox, and the view from camera slot 0. The camera rail has Perspective, Orthographic and Isometric, framing, and slots 0-9: click to load, Shift+click (or the bookmark, then a slot) to store the view; stored slots are saved in the .vox for MagicaVoxel too.
+- **Timeline:** play and pause (Space), step (`,` and `.`), FPS, loop, and samples per frame while playing in the Render view. Only what moved is re-uploaded.
+- **HDR skies:** Sky → HDR image → Open HDR.
+- **Render farm,** built in: send the open scene (and its HDR) as a job to a coordinator, watch its progress, and turn on **Work for the farm** to render frames on this PC. Same protocol as the web app and `prism`, so all three share one farm.
 
-Not there yet: voxel editing and the tool column, palette, camera slots and keyframes, the timeline, the assistant, HDR skies, reading MagicaVoxel's render settings from the `.vox`, and running the coordinator inside the app. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
+Not there yet: layers, the pattern brush and the rest of MagicaVoxel's edit commands, creating and moving models, camera keyframes, the assistant, and running the coordinator inside the app. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
 
 ## How it's built
 
