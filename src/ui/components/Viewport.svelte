@@ -4,6 +4,9 @@
   import { onMount } from 'svelte';
   import type { App } from '../../app';
   import { orbitDirection } from '../../render/params';
+  import Ruler from './Ruler.svelte';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
+  import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
 
   let { app }: { app: App } = $props();
   const outputSize = app.outputSize;
@@ -11,6 +14,8 @@
   const overlays = app.ui('stage');
   const cursor = app.viewportCursor;
   const view = app.view;
+  const options = app.viewOptions;
+  let cursorAt = $state<[number, number] | null>(null);
 
   // ` switches between the model view and the render view (outside text fields).
   function viewKey(e: KeyboardEvent) {
@@ -84,6 +89,10 @@
   }
 
   function pointermove(e: PointerEvent) {
+    if ($view === 'render' && $options.ruler) {
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      cursorAt = [e.clientX - r.left, e.clientY - r.top];
+    }
     if (toolDrag) return toolDrag.pointerMove(...uv(e), e);
     if (!drag) {
       activeTool()?.pointerMove(...uv(e), e);
@@ -124,7 +133,7 @@
     dragging = false;
     const r = stageEl.getBoundingClientRect();
     const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
-    for (const h of app.stageDrops) if (h(e, u, v, r.width / r.height)) return;
+    if ($view === 'model') for (const h of app.stageDrops) if (h(e, u, v, r.width / r.height)) return;
     for (const f of Array.from(e.dataTransfer?.files ?? [])) app.openFile(f);
   }
 </script>
@@ -147,11 +156,11 @@
     style:width="{stage.w}px"
     style:height="{stage.h}px"
     role="application"
-    aria-label="Render view: drag to orbit, right-drag to pan, scroll to zoom"
+    aria-label={$view === 'model' ? 'Model view: click to select, double-click to open or edit, drag empty space to orbit, right-drag to pan, scroll to zoom' : 'Render view: drag to orbit, right-drag to pan, scroll to zoom'}
     onpointerdown={pointerdown}
     onpointermove={pointermove}
     onpointerup={pointerup}
-    onpointerleave={() => activeTool()?.leave?.()}
+    onpointerleave={() => { cursorAt = null; activeTool()?.leave?.(); }}
     ondblclick={(e) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
       if (e.button === 0) activeTool()?.doubleClick?.((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, r.width / r.height, e);
@@ -160,15 +169,20 @@
     onwheel={wheel}
   >
     <canvas bind:this={canvas} class="absolute inset-0 block size-full"></canvas>
-    {#if $view === 'model' && gate && $scene}
+    {#if $view === 'model' && $options.renderFrame && gate && $scene}
       <!-- Shade what the render won't include, like a camera's frame guides. -->
       <div class="pointer-events-none absolute inset-y-0 left-0 bg-black/35" style:width="{((1 - gate) / 2) * 100}%"></div>
       <div class="pointer-events-none absolute inset-y-0 right-0 bg-black/35" style:width="{((1 - gate) / 2) * 100}%"></div>
       <div class="pointer-events-none absolute inset-y-0 border-x border-white/25" style:left="{((1 - gate) / 2) * 100}%" style:right="{((1 - gate) / 2) * 100}%" title="Render frame"></div>
     {/if}
-    {#each overlays as o, i (i)}
-      <o.component {app} />
-    {/each}
+    {#if $view === 'model'}
+      <!-- Selection outlines and the breadcrumb: the Render view only moves the camera. -->
+      {#each overlays as o, i (i)}
+        <o.component {app} />
+      {/each}
+    {:else if $options.ruler && $scene}
+      <Ruler width={stage.w} height={stage.h} outW={$outputSize[0]} outH={$outputSize[1]} cursor={cursorAt} />
+    {/if}
   </div>
   <div
     class="absolute top-2 left-1/2 z-10 flex -translate-x-1/2 rounded-md border border-border bg-background/80 p-0.5 text-xs shadow backdrop-blur"
@@ -187,6 +201,22 @@
         {label}
       </button>
     {/each}
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger class="ml-0.5 grid w-7 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="View options" title="View options">
+        <EllipsisIcon class="size-4" />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content align="end" class="w-56">
+        <DropdownMenu.Label>Model view</DropdownMenu.Label>
+        <DropdownMenu.CheckboxItem checked={$options.renderFrame} onCheckedChange={(v) => options.update((o) => ({ ...o, renderFrame: v }))}>
+          Shade outside the render frame
+        </DropdownMenu.CheckboxItem>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Label>Render view</DropdownMenu.Label>
+        <DropdownMenu.CheckboxItem checked={$options.ruler} onCheckedChange={(v) => options.update((o) => ({ ...o, ruler: v }))}>
+          Ruler (output pixels)
+        </DropdownMenu.CheckboxItem>
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
   </div>
   {#if !$scene}
     <div class="pointer-events-none absolute text-center text-sm text-muted-foreground">
