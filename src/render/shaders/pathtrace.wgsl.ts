@@ -27,6 +27,8 @@ struct Params {
   extra: vec4f,       // x scene radius, y horizon fade, z show sun disk, w fog anisotropy g
   envSample: vec4u,   // x,y size of the sky sampling table; z 1 = importance sampling on
   fog: vec4f,         // rgb fog colour (scattering albedo); w extinction per voxel (0 = off)
+  samp: vec4f,        // MagicaVoxel's Bounce settings: x diffuse, y specular, z scatter, w energy (0 = no limit)
+  flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below)
 };
 
 struct Material {
@@ -50,6 +52,21 @@ struct Material {
 @group(0) @binding(7) var<storage, read_write> feat: array<vec4f>;
 
 const PI = 3.14159265359;
+// MagicaVoxel's Sample switches (Render tab, sampling settings).
+const FLAG_STOCHASTIC = 1u;   // random sample positions (off: an even, low-discrepancy pattern)
+const FLAG_MIS_REFLECT = 2u;  // reflections can see the sun (highlights on metal and glossy coats)
+const FLAG_MIS_SCATTER = 4u;  // fog and media also find the sun by scattering, weighed against sun sampling
+const FLAG_PIXELATED = 8u;    // lighting is worked out once per voxel face, for a pixel-art look
+const FLAG_AA = 16u;          // anti-aliasing: jitter inside the pixel
+const FLAG_SHADOW = 32u;      // the sun casts shadows
+const FLAG_TR_SHADOW = 64u;   // see-through shadows: sunlight passes through glass, tinted
+fn flag(f: u32) -> bool { return (P.flags.x & f) != 0u; }
+// Energy: indirect light (after the first bounce) is capped per sample, which keeps rare bright
+// paths from speckling the image.
+fn limitEnergy(v: vec3f, bounce: u32, energy: f32) -> vec3f {
+  if (energy <= 0.0 || bounce <= 1u) { return v; }
+  return min(v, vec3f(energy));
+}
 const BRICK = 8;
 const GROUND_ID = 256u;
 const BIG = 1e30;
@@ -381,9 +398,8 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32) -> vec3f {
     } else {
       let m = mats[h.id];
       if (!isClear(m)) { return vec3f(0.0); }
-      // MagicaVoxel's glass casts a full shadow from the sun (fitted against its renders):
-      // no light focused through it, and no fireflies from it.
-      if (!isMedium(m)) { return vec3f(0.0); }
+      // Without TR-Shadow (MagicaVoxel's default) glass casts a full shadow from the sun.
+      if (!isMedium(m) && !flag(FLAG_TR_SHADOW)) { return vec3f(0.0); }
       T *= m.b.w;
       inside = h.id;
     }
@@ -425,7 +441,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   rngState = pcg(pixel ^ pcg(P.dims.w * 9781u + P.misc.w));
 
   var ro: vec3f; var rd: vec3f;
-  cameraRay(vec2f(gid.xy) + vec2f(rand(), rand()), &ro, &rd);
+  // Anti-aliasing jitters inside the pixel: randomly, or in an even R2 pattern without Stochastic.
+  var jitter = vec2f(0.5);
+  if (flag(FLAG_AA)) {
+    jitter = select(fract(vec2f(0.5) + f32(P.dims.w) * vec2f(0.7548776662, 0.5698402910) + vec2f(rand(), rand()) * 0.001), vec2f(rand(), rand()), flag(FLAG_STOCHASTIC));
+  }
+  cameraRay(vec2f(gid.xy) + jitter, &ro, &rd);
 
   var radiance = vec3f(0.0);
   var throughput = vec3f(1.0);
@@ -433,6 +454,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var cameraPath = true;    // still seeing directly through glass from the camera
   var lastDiffusePdf = 0.0; // pdf of the last bounce if it was diffuse (for MIS), else 0
   let maxBounces = P.misc.z;
+  // Bounces left by kind (MagicaVoxel's Bounce settings), and the energy limit on indirect light.
+  var diffLeft = u32(P.samp.x);
+  var specLeft = u32(P.samp.y);
+  var scatLeft = u32(P.samp.z);
+  let energy = P.samp.w;
+  var lastReflect = false;     // the last bounce was a reflection (it may see the sun: MIS-Reflect)
+  var lastPhasePdf = 0.0;      // pdf of the last scattering direction (MIS-Scatter), else 0
+  let sunPdf = 1.0 / max(2.0 * PI * (1.0 - P.sunDir.w), 1e-6);
+  let sunL = P.sunColor.rgb * sunPdf; // the sun's radiance
 
   // Direct light is queued as one shadow ray and traced at the top of the next iteration,
   // so the whole shader has a single shadow-ray call site (keeps compile times short).
@@ -451,7 +481,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
   loop {
     if (neePending) {
-      radiance += neeValue * shadowTransmittance(neeOrigin, neeDir, neeInside);
+      let vis = select(vec3f(1.0), shadowTransmittance(neeOrigin, neeDir, neeInside), flag(FLAG_SHADOW));
+      radiance += limitEnergy(neeValue * vis, bounce, energy);
       neePending = false;
     }
     if (done || bounce > maxBounces + 8u) { break; }
@@ -479,15 +510,22 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (scatterT < BIG) {
       let p = ro + rd * scatterT;
       if (!fSet) { fSet = true; fDepth = distance(p, P.camPos.xyz); }
-      if (bounce > maxBounces) { done = true; continue; }
+      if (scatLeft == 0u || bounce > maxBounces) { done = true; continue; }
+      scatLeft--;
       throughput *= scatterColor;
       if (P.sunColor.w > 0.5) {
         let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
-        neeValue = throughput * P.sunColor.rgb * phaseHG(dot(rd, l), scatterG);
+        let ph = phaseHG(dot(rd, l), scatterG);
+        // With MIS-Scatter the sun is also found by the scattered ray; weigh the two.
+        let w = select(1.0, sunPdf * sunPdf / (sunPdf * sunPdf + ph * ph), flag(FLAG_MIS_SCATTER));
+        neeValue = throughput * P.sunColor.rgb * ph * w;
         neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
       }
+      let prevDir = rd;
       ro = p;
       rd = sampleHG(rd, scatterG);
+      lastPhasePdf = phaseHG(dot(prevDir, rd), scatterG);
+      lastReflect = false;
       cameraPath = false;
       lastDiffusePdf = 0.0;
       continue;
@@ -501,7 +539,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         let e = envPdf(rd);
         sky *= lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + e * e);
       }
-      radiance += throughput * sky;
+      // The sun itself, seen by a reflection (MIS-Reflect) or a scattered ray (MIS-Scatter).
+      if (P.sunColor.w > 0.5 && dot(rd, P.sunDir.xyz) > P.sunDir.w) {
+        if (lastReflect && flag(FLAG_MIS_REFLECT)) { sky += sunL; }
+        if (lastPhasePdf > 0.0 && flag(FLAG_MIS_SCATTER)) { sky += sunL * lastPhasePdf * lastPhasePdf / (lastPhasePdf * lastPhasePdf + sunPdf * sunPdf); }
+      }
+      radiance += limitEnergy(throughput * sky, bounce, energy);
       done = true;
       continue;
     }
@@ -516,6 +559,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Leaving a clear material into air.
     if (inside != 0u && h.id == 0u) {
+      if (specLeft == 0u) { done = true; continue; }
+      specLeft--;
       let m = mats[inside];
       let r = dielectric(rd, h.n, m.b.x, m.a.y);
       if (r.w > 0.5) { inside = 0u; ro = hp - h.n * EPS; } else { ro = hp + h.n * EPS; lastDiffusePdf = 0.0; }
@@ -546,6 +591,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Entering a clear material (glass, or the see-through part of a blend).
     if (h.id != GROUND_ID && h.id != inside && isClear(m) && rand() < m.b.w) {
+      if (specLeft == 0u) { done = true; continue; }
+      specLeft--;
       let r = dielectric(rd, h.n, 1.0 / m.b.x, m.a.y);
       if (r.w > 0.5) { inside = h.id; ro = hp - h.n * EPS; } else { ro = hp + h.n * EPS; cameraPath = false; lastDiffusePdf = 0.0; }
       rd = r.xyz;
@@ -558,28 +605,48 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (mtype == 3.0 && m.a.w > 0.0) {
       // Strength fitted against MagicaVoxel renders (the light emitters cast on nearby surfaces).
       // TODO(match): _ldr is not used yet.
-      radiance += throughput * albedo * m.a.w * exp2(m.b.y) * 12.0;
+      radiance += limitEnergy(throughput * albedo * m.a.w * exp2(m.b.y) * 12.0, bounce, energy);
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
-    let p = hp + h.n * EPS;
+    lastPhasePdf = 0.0;
+    lastReflect = false;
+    var p = hp + h.n * EPS;
+    // Pixelated: light each voxel face once, at its centre (on the ground, per ground cell).
+    if (flag(FLAG_PIXELATED)) {
+      if (h.id == GROUND_ID) { p = vec3f(floor(hp.xy) + 0.5, hp.z) + h.n * EPS; }
+      else {
+        let cell = floor(hp - P.gridOrigin.xyz - h.n * 0.5);
+        p = P.gridOrigin.xyz + cell + vec3f(0.5) + h.n * (0.5 + EPS);
+      }
+    }
 
     // Blend materials have a glossy coat whose strength follows Fresnel and _sp.
     let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0);
     if ((mtype == 1.0 || mtype == 4.0) && rand() < m.a.z) {
+      if (specLeft == 0u) { done = true; continue; }
+      specLeft--;
       let refl = reflect(rd, h.n);
       var dir = normalize(refl + randomUnit() * m.a.y * m.a.y);
       if (dot(dir, h.n) <= 0.0) { dir = refl; }
       throughput *= albedo;
       ro = p; rd = dir;
       lastDiffusePdf = 0.0;
+      lastReflect = true;
     } else if (rand() < coat) {
+      if (specLeft == 0u) { done = true; continue; }
+      specLeft--;
       let refl = reflect(rd, h.n);
       var dir = normalize(refl + randomUnit() * m.a.y * m.a.y);
       if (dot(dir, h.n) <= 0.0) { dir = refl; }
       ro = p; rd = dir;
       lastDiffusePdf = 0.0;
+      lastReflect = true;
     } else {
+      if (diffLeft == 0u) {
+        // Out of diffuse bounces: still take the sun here, then stop.
+        done = true;
+      } else { diffLeft--; }
       // Direct light: the sun or the HDR sky (picked at random when both are on).
       let useSun = P.sunColor.w > 0.5;
       let useEnv = envSampling();

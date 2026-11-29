@@ -3,10 +3,10 @@
 
 import type { Feature } from '../core/feature';
 import { Settings } from '../core/settings';
-import { cameraFeature, lightingFeature, outputFeature } from './core';
+import { cameraFeature, lightingFeature, outputFeature, samplingFeature } from './core';
 
 /** Features that also run headless (settings and scene handling only). */
-export const coreFeatures: Feature[] = [cameraFeature, lightingFeature, outputFeature];
+export const coreFeatures: Feature[] = [cameraFeature, lightingFeature, samplingFeature, outputFeature];
 
 export function createSettings(features: Feature[]): Settings {
   const s = new Settings();

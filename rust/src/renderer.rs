@@ -11,7 +11,7 @@ const PRESENT: &str = include_str!(concat!(env!("OUT_DIR"), "/present.wgsl"));
 const BLOOM: &str = include_str!(concat!(env!("OUT_DIR"), "/bloom.wgsl"));
 const DENOISE: &str = include_str!(concat!(env!("OUT_DIR"), "/denoise.wgsl"));
 const DENOISE_PASSES: usize = 5;
-const PARAMS_BYTES: u64 = 18 * 16;
+const PARAMS_BYTES: u64 = 20 * 16;
 
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -382,8 +382,8 @@ impl Renderer {
     fn params_bytes(&self, f: &Frame) -> Vec<u8> {
         let c = &f.camera;
         let l = &f.lighting;
-        let mut fv = [0f32; 72];
-        let put = |fv: &mut [f32; 72], slot: usize, v: [f64; 3], w: f64| {
+        let mut fv = [0f32; 80];
+        let put = |fv: &mut [f32; 80], slot: usize, v: [f64; 3], w: f64| {
             fv[slot * 4..slot * 4 + 4].copy_from_slice(&[v[0] as f32, v[1] as f32, v[2] as f32, w as f32]);
         };
         put(&mut fv, 0, c.position, if c.orthographic { 0.0 } else { c.aperture });
@@ -404,12 +404,15 @@ impl Renderer {
         let radius = (self.grid_dims[0] as f64).hypot(self.grid_dims[1] as f64) / 2.0;
         fv[60..64].copy_from_slice(&[radius as f32, l.horizon_fade as f32, if l.sun_disk { 1.0 } else { 0.0 }, l.fog_g as f32]);
         put(&mut fv, 17, l.fog_color, l.fog_density);
+        let sm = &f.sampling;
+        fv[72..76].copy_from_slice(&[sm.diffuse as f32, sm.specular as f32, sm.scatter as f32, sm.energy as f32]);
         let mut bytes: Vec<u8> = bytemuck::cast_slice(&fv).to_vec();
         let u = |bytes: &mut Vec<u8>, at: usize, vals: [u32; 4]| bytes[at * 4..at * 4 + 16].copy_from_slice(bytemuck::cast_slice(&vals));
         let d = self.grid_dims;
         u(&mut bytes, 40, [d[0] as u32, d[1] as u32, d[2] as u32, self.samples]);
         u(&mut bytes, 44, [self.width, self.height, f.max_bounces, 1]);
         u(&mut bytes, 64, [self.env_sample[0], self.env_sample[1], if self.env_sample[0] > 0 { 1 } else { 0 }, 0]);
+        u(&mut bytes, 76, [sm.flags, 0, 0, 0]);
         bytes
     }
 

@@ -94,8 +94,10 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   }
   const bounce = renderObject(file, '_bounce');
   if (bounce) {
-    const n = Math.max(...nums(`${bounce._diffuse ?? ''} ${bounce._specular ?? ''}`));
-    if (Number.isFinite(n)) out['rt.bounces'] = Math.min(32, n);
+    setNum('rt.diffuse', bounce._diffuse);
+    setNum('rt.specular', bounce._specular);
+    setNum('rt.scatter', bounce._scatter);
+    setNum('rt.energy', bounce._energy);
   }
   const setting = renderObject(file, '_setting');
   if (setting) {
@@ -111,7 +113,8 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   if (ground) {
     const c = colour(ground._color);
     if (c) out['ground.color'] = c;
-    setNum('ground.horizon', ground._hor);
+    // MagicaVoxel's _hor 0.1 (its default) is our fade 1.
+    setNum('ground.horizon', ground._hor, (v) => v * 10);
   }
 
   Object.assign(out, cameraFromSlot(file, 0));
