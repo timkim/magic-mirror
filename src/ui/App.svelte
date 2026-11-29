@@ -102,12 +102,15 @@
           {#if railOpen}
             <div class="flex max-h-60 overflow-x-auto border-t border-border">
               {#each rail as item (item.i)}
-                <div class="flex w-72 shrink-0 flex-col gap-2.5 overflow-y-auto border-r border-border px-3 py-2.5">
+                <div class="flex min-w-72 flex-1 flex-col gap-2.5 overflow-y-auto border-r border-border px-3 py-2.5 last:border-r-0">
                   <h3 class="m-0 text-xs font-semibold text-muted-foreground">{item.group?.label ?? item.ui?.title}</h3>
                   {#if item.group}
-                    {#each item.group.defs as def (def.key)}
-                      <SettingControl settings={app.settings} {def} />
-                    {/each}
+                    <!-- Controls flow into as many columns as the rail has room for. -->
+                    <div class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-6 gap-y-2.5">
+                      {#each item.group.defs as def (def.key)}
+                        <SettingControl settings={app.settings} {def} />
+                      {/each}
+                    </div>
                   {:else if item.ui}
                     <item.ui.component {app} />
                   {/if}
