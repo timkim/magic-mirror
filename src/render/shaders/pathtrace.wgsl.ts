@@ -459,7 +459,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var specLeft = u32(P.samp.y);
   var scatLeft = u32(P.samp.z);
   let energy = P.samp.w;
-  var lastReflect = false;     // the last bounce was a reflection (it may see the sun: MIS-Reflect)
+  var lastReflect = false;     // the last bounce was a reflection (it may see the sun)
+  var lastLobePdf = 0.0;       // pdf of that reflection's direction (0 for a mirror), for MIS-Reflect
   var lastPhasePdf = 0.0;      // pdf of the last scattering direction (MIS-Scatter), else 0
   let sunPdf = 1.0 / max(2.0 * PI * (1.0 - P.sunDir.w), 1e-6);
   let sunL = P.sunColor.rgb * sunPdf; // the sun's radiance
@@ -471,6 +472,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var neeOrigin = vec3f(0.0);
   var neeDir = vec3f(0.0);
   var neeInside = 0u;
+  var neeDirect = false;    // the sun in a reflection: direct light, so not energy-limited
   var done = false;
   var bounce = 0u;
   // First thing the camera ray meets, for the denoiser (sky and volumes: no normal).
@@ -482,8 +484,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   loop {
     if (neePending) {
       let vis = select(vec3f(1.0), shadowTransmittance(neeOrigin, neeDir, neeInside), flag(FLAG_SHADOW));
-      radiance += limitEnergy(neeValue * vis, bounce, energy);
+      radiance += select(limitEnergy(neeValue * vis, bounce, energy), neeValue * vis, neeDirect);
       neePending = false;
+      neeDirect = false;
     }
     if (done || bounce > maxBounces + 8u) { break; }
     bounce++;
@@ -539,12 +542,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         let e = envPdf(rd);
         sky *= lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + e * e);
       }
-      // The sun itself, seen by a reflection (MIS-Reflect) or a scattered ray (MIS-Scatter).
+      // The sun itself, seen by a reflection or (MIS-Scatter) a scattered ray. Reflections always
+      // see it; with MIS-Reflect, glossy reflections also aimed at the sun (below), so the two
+      // are weighed. It's direct light, so the energy limit doesn't apply.
+      var sunSeen = vec3f(0.0);
       if (P.sunColor.w > 0.5 && dot(rd, P.sunDir.xyz) > P.sunDir.w) {
-        if (lastReflect && flag(FLAG_MIS_REFLECT)) { sky += sunL; }
+        if (lastReflect) {
+          let w = select(1.0, lastLobePdf / (lastLobePdf + sunPdf), flag(FLAG_MIS_REFLECT) && lastLobePdf > 0.0);
+          sunSeen += sunL * w;
+        }
         if (lastPhasePdf > 0.0 && flag(FLAG_MIS_SCATTER)) { sky += sunL * lastPhasePdf * lastPhasePdf / (lastPhasePdf * lastPhasePdf + sunPdf * sunPdf); }
       }
-      radiance += limitEnergy(throughput * sky, bounce, energy);
+      radiance += limitEnergy(throughput * sky, bounce, energy) + throughput * sunSeen;
       done = true;
       continue;
     }
@@ -623,25 +632,33 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Blend materials have a glossy coat whose strength follows Fresnel and _sp.
     let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0);
-    if ((mtype == 1.0 || mtype == 4.0) && rand() < m.a.z) {
+    let isMetal = (mtype == 1.0 || mtype == 4.0) && rand() < m.a.z;
+    if (isMetal || rand() < coat) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
+      // Glossy reflection: directions spread evenly in a cone around the mirror direction,
+      // wider with roughness (a mirror below a small roughness).
       let refl = reflect(rd, h.n);
-      var dir = normalize(refl + randomUnit() * m.a.y * m.a.y);
+      let r2 = m.a.y * m.a.y;
+      let cosLobe = 1.0 / sqrt(1.0 + r2 * r2);
+      let glossy = r2 > 0.02;
+      let lobePdf = select(0.0, 1.0 / max(2.0 * PI * (1.0 - cosLobe), 1e-6), glossy);
+      var dir = select(refl, sampleCone(refl, cosLobe), glossy);
       if (dot(dir, h.n) <= 0.0) { dir = refl; }
-      throughput *= albedo;
+      let tint = select(vec3f(1.0), albedo, isMetal);
+      // MIS-Reflect: also aim at the sun, weighed against finding it by reflecting.
+      if (flag(FLAG_MIS_REFLECT) && glossy && P.sunColor.w > 0.5) {
+        let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
+        if (dot(l, refl) >= cosLobe && dot(l, h.n) > 0.0) {
+          neeValue = throughput * tint * sunL * lobePdf / (lobePdf + sunPdf);
+          neeOrigin = p; neeDir = l; neeInside = inside; neePending = true; neeDirect = true;
+        }
+      }
+      throughput *= tint;
       ro = p; rd = dir;
       lastDiffusePdf = 0.0;
       lastReflect = true;
-    } else if (rand() < coat) {
-      if (specLeft == 0u) { done = true; continue; }
-      specLeft--;
-      let refl = reflect(rd, h.n);
-      var dir = normalize(refl + randomUnit() * m.a.y * m.a.y);
-      if (dot(dir, h.n) <= 0.0) { dir = refl; }
-      ro = p; rd = dir;
-      lastDiffusePdf = 0.0;
-      lastReflect = true;
+      lastLobePdf = lobePdf;
     } else {
       if (diffLeft == 0u) {
         // Out of diffuse bounces: still take the sun here, then stop.
