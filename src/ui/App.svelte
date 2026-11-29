@@ -17,6 +17,7 @@
   import Panel from './components/Panel.svelte';
   import SettingControl from './components/SettingControl.svelte';
   import Viewport from './components/Viewport.svelte';
+  import Column from './components/Column.svelte';
 
   let { app }: { app: App } = $props();
   const status = app.status;
@@ -40,6 +41,10 @@
 
   let railOpen = $state(localStorage.getItem('mm.rail') !== '0');
   $effect(() => localStorage.setItem('mm.rail', railOpen ? '1' : '0'));
+
+  // Which columns (and the timeline) are folded away, remembered between visits.
+  const folded = $state<Record<'left' | 'tools' | 'top' | 'assistant' | 'right', boolean>>({ left: false, tools: false, top: false, assistant: false, right: false, ...JSON.parse(localStorage.getItem('mm.folded') ?? '{}') });
+  $effect(() => localStorage.setItem('mm.folded', JSON.stringify(folded)));
 </script>
 
 <ModeWatcher defaultMode="dark" />
@@ -62,7 +67,7 @@
 
 <Tooltip.Provider delayDuration={400}>
   <div
-    class="grid h-full grid-cols-[264px_auto_minmax(0,1fr)_auto_300px] grid-rows-[44px_minmax(0,1fr)_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar_bar''left_tools_view_assistant_right''status_status_status_status_status']"
+    class="grid h-full grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] grid-rows-[44px_minmax(0,1fr)_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar_bar''left_tools_view_assistant_right''status_status_status_status_status']"
   >
     <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 [grid-area:bar]">
       <div class="mr-2 text-[15px] font-semibold">Magic Mirror</div>
@@ -76,17 +81,33 @@
       </Button>
     </header>
 
-    <aside class="min-h-0 border-r border-border bg-card [grid-area:left]">
+    <Column side="left" label="Palette and lighting" width="w-[264px]" area="[grid-area:left]" bind:collapsed={folded.left}>
       <ScrollArea class="h-full">{@render columnPanels(left)}</ScrollArea>
-    </aside>
+    </Column>
 
-    <nav class="min-h-0 w-[136px] overflow-x-hidden overflow-y-auto border-r border-border bg-card [grid-area:tools]" aria-label="Tools">
-      {#each toolButtons as t, i (i)}<t.component {app} />{/each}
-      {#if toolPanels.length}<div class="border-t border-border">{@render columnPanels(toolPanels)}</div>{/if}
-    </nav>
+    <Column side="left" label="Tools" width="w-[136px]" area="[grid-area:tools]" bind:collapsed={folded.tools}>
+      <nav class="h-full overflow-x-hidden overflow-y-auto" aria-label="Tools">
+        {#each toolButtons as t, i (i)}<t.component {app} />{/each}
+        {#if toolPanels.length}<div class="border-t border-border">{@render columnPanels(toolPanels)}</div>{/if}
+      </nav>
+    </Column>
 
     <div class="flex min-h-0 min-w-0 flex-col [grid-area:view]">
-      {#each top as t, i (i)}<t.component {app} />{/each}
+      {#if top.length}
+        <!-- The timeline folds up to a slim bar. -->
+        <section class="border-b border-border bg-card" aria-label="Timeline">
+          <button
+            type="button"
+            class="group flex h-7 w-full items-center justify-between px-3 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:bg-muted {folded.top ? '' : 'border-b border-border'}"
+            aria-expanded={!folded.top}
+            onclick={() => (folded.top = !folded.top)}
+          >
+            Timeline
+            <ChevronUpIcon class="size-3.5 transition-transform {folded.top ? 'rotate-180' : ''}" />
+          </button>
+          {#if !folded.top}{#each top as t, i (i)}<t.component {app} />{/each}{/if}
+        </section>
+      {/if}
       <Viewport {app} />
       {#if rail.length}
         <section class="border-t border-border bg-card" aria-label="View settings">
@@ -123,17 +144,16 @@
     </div>
 
     {#if assistant.length}
-      <section class="flex min-h-0 w-[340px] flex-col border-l border-border bg-card [grid-area:assistant]" aria-label="Assistant">
-        {#each assistant as a, i (i)}
-          <h2 class="m-0 flex h-9 items-center border-b border-border px-3 text-[13px] font-semibold">{a.title ?? ''}</h2>
-          <div class="min-h-0 flex-1 p-3"><a.component {app} /></div>
-        {/each}
-      </section>
+      <Column side="right" label="Assistant" width="w-[340px]" area="[grid-area:assistant]" bind:collapsed={folded.assistant}>
+        <div class="flex h-full flex-col">
+          {#each assistant as a, i (i)}<div class="min-h-0 flex-1 p-3"><a.component {app} /></div>{/each}
+        </div>
+      </Column>
     {/if}
 
-    <aside class="min-h-0 border-l border-border bg-card [grid-area:right]">
+    <Column side="right" label="Scene and settings" width="w-[300px]" area="[grid-area:right]" bind:collapsed={folded.right}>
       <ScrollArea class="h-full">{@render columnPanels(right)}</ScrollArea>
-    </aside>
+    </Column>
 
     <footer class="flex items-center gap-5 overflow-hidden border-t border-border bg-card px-3 text-xs whitespace-nowrap text-muted-foreground [grid-area:status]">
       {#each Object.entries($status) as [id, text] (id)}

@@ -16,9 +16,9 @@
   const round = (n: number) => Math.round(n / step) * step;
   const clamp = (n: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n));
 
-  function put(n: number) {
+  function put(n: number, snap = true) {
     if (!Number.isFinite(n)) return;
-    n = clamp(round(n));
+    n = clamp(snap ? round(n) : n);
     if (index === undefined) $value = n;
     else {
       const v = [...($value as number[])] as [number, number, number];
@@ -59,6 +59,7 @@
     aria-label={label}
     {step}
     value={+current.toFixed(2)}
+    oninput={(e) => e.currentTarget.value !== '' && put(Number(e.currentTarget.value), false)}
     onchange={(e) => put(Number(e.currentTarget.value))}
   />
 </div>
