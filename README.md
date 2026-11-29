@@ -47,6 +47,15 @@ npm run build                # static build in dist/
 
 `npm run render` renders with no browser through Dawn (the `webgpu` npm package). The Node tools are bundled with esbuild and run with plain `node`, because Dawn's GPU threads don't get along with `tsx`.
 
+## Model and Render views
+
+The switch at the top of the viewport (or the backquote key, `` ` ``) picks what it shows, like MagicaVoxel's Model and Render tabs. Both use the same camera, so switching keeps the framing.
+
+- **Model** (the default): a fast, non-path-traced view for editing. Palette colours with fixed face shading, soft corner shading, thin voxel edges and a ground grid (a stronger line every 16 voxels). It's drawn in one pass and only when something changes, so editing and orbiting stay instant even in big scenes.
+- **Render**: the path tracer, accumulating samples as before.
+
+The path tracer only runs in the Render view, so the model view leaves the GPU idle. Things that need a real render still get one from the model view: the assistant's previews, animation export and farm frames hold the path tracer on while they work (`app.holdTrace()`). Switching back to Render keeps the samples already accumulated if nothing changed. **Save PNG** saves whichever view is showing, and `npm run render -- in.vox out.png --model` draws the model view without a browser.
+
 ## Editing voxels
 
 Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. The tool column at the far left holds the modes, brushes, mirroring and the current colour (picking one turns on editing; **Edit** in the toolbar or Tab toggles it); the palette is at the top of the left column. Click a model to edit it, then:
@@ -170,7 +179,7 @@ src/
               and the tab's connection to the bridge)
   edit/       editor.ts (voxel tools and the scripting API), history.ts (undo/redo),
               volume.ts (dense model editing), pick.ts (camera rays, projection, picking)
-  render/     renderer.ts (GPU, no DOM), shaders/ (path tracer, bloom, present pass),
+  render/     renderer.ts (GPU, no DOM), shaders/ (path tracer, model view, bloom, present pass),
               params.ts (settings → renderer inputs), materials.ts, hdr.ts, readback.ts
   core/       settings.ts (schema-driven settings), feature.ts (the extension interface)
   features/   core.ts (camera, sun, sky, ground & fog, render, image), viewport.ts, compare.ts,

@@ -96,10 +96,17 @@ async function renderPreview(app: App, samples: number, maxSize: number): Promis
   const r = app.renderer;
   const target = Math.min(samples, app.settings.num('rt.maxSamples'));
   const start = performance.now();
-  // Wait for the progressive render to get there (it restarts after every change).
-  await new Promise((ok) => setTimeout(ok, 50));
-  while (r.samples < target && performance.now() - start < 90_000) await new Promise((ok) => setTimeout(ok, 100));
-  const png = await app.renderPng();
+  // Path trace even if the viewport is in the model view.
+  const release = app.holdTrace();
+  let png: Blob;
+  try {
+    // Wait for the progressive render to get there (it restarts after every change).
+    await new Promise((ok) => setTimeout(ok, 50));
+    while (r.samples < target && performance.now() - start < 90_000) await new Promise((ok) => setTimeout(ok, 100));
+    png = await app.renderPng();
+  } finally {
+    release();
+  }
   const bmp = await createImageBitmap(png);
   const k = Math.min(1, maxSize / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');

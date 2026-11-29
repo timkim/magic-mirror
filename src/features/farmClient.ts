@@ -112,6 +112,8 @@ async function workLoop(app: App) {
   const name = `browser-${navigator.platform || 'pc'}-${id.slice(0, 4)}`;
   let jobId = '';
   app.setStatus('farm', 'Farm worker: waiting for work');
+  // Farm frames are path traced whichever view the viewport shows.
+  const release = app.holdTrace();
   while (get(joined)) {
     let work: Work | null = null;
     try {
@@ -158,5 +160,6 @@ async function workLoop(app: App) {
       await sleep(2000);
     }
   }
+  release();
   app.setStatus('farm', '');
 }

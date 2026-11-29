@@ -79,7 +79,8 @@
     const offFrame = app.on('frame', () => {
       if (!playing || exporting) return;
       const now = performance.now();
-      const ready = app.renderer.samples >= Math.min(s.num('anim.playSamples'), s.num('rt.maxSamples'));
+      // The model view draws each frame at once; the render view waits for some samples.
+      const ready = !app.tracing || app.renderer.samples >= Math.min(s.num('anim.playSamples'), s.num('rt.maxSamples'));
       if (ready && now - lastAdvance >= 1000 / s.num('anim.fps')) {
         lastAdvance = now;
         if (!s.bool('anim.loop') && s.num('anim.frame') >= length) {
@@ -132,6 +133,7 @@
     cancelExport = false;
     playing = false;
     const savedMax = s.num('rt.maxSamples');
+    const release = app.holdTrace();
     s.set('rt.maxSamples', Math.max(savedMax, target));
     const base = app.fileName.replace(/\.vox$/i, '') || 'render';
     try {
@@ -153,6 +155,7 @@
       app.setStatus('msg', `Export failed: ${(e as Error).message}`);
     } finally {
       s.set('rt.maxSamples', savedMax);
+      release();
       exporting = false;
     }
   }
