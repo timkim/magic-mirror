@@ -315,7 +315,7 @@ fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
     let (dir, name, fps, first, label) = {
         let q = queue.lock().unwrap();
         let Some(j) = q.jobs.iter().find(|j| j.id == id) else { return };
-        let fps = j.settings.get("anim.fps").and_then(|v| v.as_f64()).filter(|&f| f > 0.0).unwrap_or(12.0);
+        let fps = j.settings.get("anim.fps").and_then(|v| v.as_f64()).filter(|&f| f > 0.0).unwrap_or(30.0);
         (j.dir.clone(), safe_name(&j.name), fps, j.first, j.name.clone())
     };
     if !has_ffmpeg() {

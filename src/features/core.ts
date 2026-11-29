@@ -195,7 +195,7 @@ export const outputFeature: Feature = {
       hidden: true, // edited through the timeline strip
       defs: [
         { key: 'anim.frame', label: 'Frame', type: 'number', default: 0, min: 0, max: 1000, step: 1 },
-        { key: 'anim.fps', label: 'FPS', type: 'number', default: 12, min: 1, max: 60, step: 1, resetsRender: false },
+        { key: 'anim.fps', label: 'FPS', type: 'number', default: 30, min: 1, max: 60, step: 1, resetsRender: false },
         { key: 'anim.playSamples', label: 'Samples while playing', type: 'number', default: 4, min: 1, max: 4096, step: 1, resetsRender: false },
         { key: 'anim.loop', label: 'Loop', type: 'bool', default: true, resetsRender: false },
         { key: 'anim.exportSamples', label: 'Samples per exported frame', type: 'number', default: 256, min: 1, max: 65536, step: 1, resetsRender: false },

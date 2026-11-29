@@ -187,7 +187,7 @@ pub static POST: Group = Group {
 pub static ANIMATION: Group = Group {
     title: "Animation",
     fields: &[
-        Field { key: "anim.fps", label: "FPS", kind: Kind::Num { min: 1.0, max: 60.0, step: 1.0 }, default: || json!(12), help: "", resets: false, when: None },
+        Field { key: "anim.fps", label: "FPS", kind: Kind::Num { min: 1.0, max: 60.0, step: 1.0 }, default: || json!(30), help: "", resets: false, when: None },
         Field { key: "anim.loop", label: "Loop", kind: Kind::Bool, default: || json!(true), help: "", resets: false, when: None },
         Field { key: "anim.playSamples", label: "Samples while playing", kind: Kind::Num { min: 1.0, max: 4096.0, step: 1.0 }, default: || json!(4), help: "Render view: samples per frame before moving on", resets: false, when: None },
     ],

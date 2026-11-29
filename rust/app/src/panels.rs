@@ -99,7 +99,20 @@ impl MirrorApp {
             let keys = self.camera_keys();
             let frames: Vec<i32> = keys.iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
             let keyed = frames.contains(&self.time);
-            ui.label(egui::RichText::new(format!("{} / {end}", self.time)).monospace());
+            // Current frame and end frame, both editable (drag or click to type).
+            let mut t = self.time;
+            if ui.add(egui::DragValue::new(&mut t).range(0..=end).speed(0.25)).on_hover_text("Current frame").changed() {
+                self.set_time(t);
+            }
+            ui.label(theme::dim("/"));
+            let mut e = end;
+            if ui.add(egui::DragValue::new(&mut e).range(1..=100_000).speed(0.25)).on_hover_text("End frame: the last frame of the animation, for playback and rendering").changed() {
+                self.settings.set("anim.end", json!(e));
+                self.keys_dirty = true;
+                if self.time > e {
+                    self.set_time(e);
+                }
+            }
             let has = self.scene.is_some();
             let tip = if keyed { "Update the camera key at this frame" } else { "Key the camera at this frame: playback moves the camera between keys" };
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::DIAMOND).size(16.0).color(if keyed { theme::WELL } else { theme::INK })).fill(if keyed { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
@@ -112,14 +125,6 @@ impl MirrorApp {
                 ui.set_min_width(260.0);
                 let c = schema::show(ui, &mut self.settings, &schema::ANIMATION);
                 self.apply(c);
-                ui.horizontal(|ui| {
-                    ui.label(theme::dim("Timeline end"));
-                    let mut e = self.settings.num("anim.end", 0.0) as i32;
-                    if ui.add(egui::DragValue::new(&mut e).range(0..=10000)).on_hover_text("Last frame, when it should go past the scene's own keyframes").changed() {
-                        self.settings.set("anim.end", json!(e));
-                        self.keys_dirty = true;
-                    }
-                });
             })
             .response
             .on_hover_text("Playback settings");
