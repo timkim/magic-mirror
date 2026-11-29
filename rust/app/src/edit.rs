@@ -14,6 +14,8 @@ pub enum Tool {
     Attach,
     Erase,
     Paint,
+    /// Pick voxels for commands, copy and cut (Shift adds, Ctrl removes).
+    Select,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,8 +24,51 @@ pub enum Brush {
     Voxel,
     /// The connected same-colour region of the face under the cursor.
     Face,
-    /// A box between where the drag started and where it is.
+    /// A box between where the drag started and where it is. In Select mode the box goes all
+    /// the way through the model, like MagicaVoxel's.
     Box,
+    /// Stamp the copied voxels (Ctrl+C, then Ctrl+V or "Use as pattern").
+    Pattern,
+}
+
+/// Copied voxels, from a corner at 0.
+#[derive(Clone, Default)]
+pub struct Clip {
+    pub cells: Vec<([i32; 3], u8)>,
+}
+
+impl Clip {
+    pub fn size(&self) -> [i32; 3] {
+        [0, 1, 2].map(|i| self.cells.iter().map(|c| c.0[i]).max().map(|m| m + 1).unwrap_or(0))
+    }
+
+    fn from(cells: impl Iterator<Item = ([i32; 3], u8)>) -> Clip {
+        let cells: Vec<_> = cells.collect();
+        let lo = [0, 1, 2].map(|i| cells.iter().map(|c| c.0[i]).min().unwrap_or(0));
+        Clip { cells: cells.into_iter().map(|(p, c)| ([p[0] - lo[0], p[1] - lo[1], p[2] - lo[2]], c)).collect() }
+    }
+
+    /// Turned in quarter turns about x, y and z, back to a corner at 0.
+    pub fn rotated(&self, rot: [i32; 3]) -> Clip {
+        let mut out = self.cells.clone();
+        let turn = |out: &mut Vec<([i32; 3], u8)>, a: usize, b: usize| {
+            for (p, _) in out.iter_mut() {
+                let (pa, pb) = (p[a], p[b]);
+                p[a] = -pb;
+                p[b] = pa;
+            }
+        };
+        for _ in 0..rot[0].rem_euclid(4) {
+            turn(&mut out, 1, 2);
+        }
+        for _ in 0..rot[1].rem_euclid(4) {
+            turn(&mut out, 2, 0);
+        }
+        for _ in 0..rot[2].rem_euclid(4) {
+            turn(&mut out, 0, 1);
+        }
+        Clip::from(out.into_iter())
+    }
 }
 
 /// The model being voxel-edited: its node and a dense index of its voxels.
@@ -125,6 +170,8 @@ struct GraphStep {
     after: HashMap<i32, Node>,
     models_before: usize,
     added: Vec<Model>,
+    /// A model changed in place (resized): its index, before and after.
+    model: Option<(usize, Model, Model)>,
 }
 
 enum Step {
@@ -153,6 +200,13 @@ struct Active {
 }
 
 pub struct Editor {
+    /// Voxels selected in the model being edited (model coordinates).
+    pub selection: HashSet<[i32; 3]>,
+    /// The clipboard (Ctrl+C / Ctrl+X), also the pattern brush's stamp.
+    pub clip: Option<Clip>,
+    /// Pattern brush: quarter turns about x, y, z, and whether to use the brush colour.
+    pub pattern_rot: [i32; 3],
+    pub pattern_brush_colour: bool,
     /// Groups opened, outermost first (transform node ids).
     pub focus: Vec<i32>,
     pub selected: Option<i32>,
@@ -284,6 +338,10 @@ fn local_box_world(file: &VoxFile, p: &Placed, lo: [i32; 3], hi: [i32; 3]) -> ([
 impl Editor {
     pub fn new() -> Self {
         Editor {
+            selection: HashSet::new(),
+            clip: None,
+            pattern_rot: [0; 3],
+            pattern_brush_colour: false,
             focus: vec![],
             selected: None,
             editing: None,
@@ -301,9 +359,9 @@ impl Editor {
     }
 
     pub fn reset(&mut self) {
-        let (tool, brush, mirror, color) = (self.tool, self.brush, self.mirror, self.color);
+        let (tool, brush, mirror, color, clip) = (self.tool, self.brush, self.mirror, self.color, self.clip.take());
         *self = Editor::new();
-        (self.tool, self.brush, self.mirror, self.color) = (tool, brush, mirror, color);
+        (self.tool, self.brush, self.mirror, self.color, self.clip) = (tool, brush, mirror, color, clip);
     }
 
     pub fn can_undo(&self) -> bool {
@@ -361,11 +419,18 @@ impl Editor {
             }
         }
         self.selected = Some(node);
+        self.selection.clear();
         self.editing = Some(Editing { node, model: p.model, size: s, index });
     }
 
     /// Go back out one level: stop editing, or close the innermost group.
     pub fn exit(&mut self) {
+        // Esc first drops a voxel selection, like MagicaVoxel.
+        if self.editing.is_some() && !self.selection.is_empty() {
+            self.selection.clear();
+            self.version += 1;
+            return;
+        }
         if let Some(e) = self.editing.take() {
             self.selected = Some(e.node);
         } else if let Some(g) = self.focus.pop() {
@@ -411,9 +476,32 @@ impl Editor {
             Tool::Erase => 0,
             _ => self.color,
         };
+        if self.brush == Brush::Pattern {
+            let Some(clip) = &self.clip else { return vec![] };
+            let pat = clip.rotated(self.pattern_rot);
+            let size = pat.size();
+            // Centred across the face, sitting on it (hanging off faces that point down).
+            let ax = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
+            let base = if self.tool == Tool::Attach { t.above() } else { t.hit };
+            let mut off = [0; 3];
+            for a in (0..3).filter(|&a| a != ax) {
+                off[a] = base[a] - size[a] / 2;
+            }
+            // Attach stacks outwards from the face; paint and erase reach into the surface.
+            let outwards = (t.normal[ax] > 0) == (self.tool == Tool::Attach);
+            off[ax] = if outwards { base[ax] } else { base[ax] - size[ax] + 1 };
+            let mut out: Vec<([i32; 3], u8)> = pat
+                .cells
+                .iter()
+                .map(|(p, c)| ([p[0] + off[0], p[1] + off[1], p[2] + off[2]], if self.tool == Tool::Erase { 0 } else if self.pattern_brush_colour { self.color } else { *c }))
+                .collect();
+            self.mirror_cells(e, &mut out);
+            return out;
+        }
         let pos = |t: &Target| if self.tool == Tool::Attach { t.above() } else { t.hit };
         let mut out = vec![];
         match self.brush {
+            Brush::Pattern => {}
             Brush::Voxel => out.push((pos(&t), set)),
             Brush::Box => {
                 let (a, b) = (pos(&start), pos(&t));
@@ -466,7 +554,12 @@ impl Editor {
                 }
             }
         }
-        // Mirror across the model's centre.
+        self.mirror_cells(e, &mut out);
+        out
+    }
+
+    /// Mirror across the model's centre on the chosen axes.
+    fn mirror_cells(&self, e: &Editing, out: &mut Vec<([i32; 3], u8)>) {
         for axis in 0..3 {
             if self.mirror[axis] {
                 let n = out.len();
@@ -477,7 +570,109 @@ impl Editor {
                 }
             }
         }
-        out
+    }
+
+    /// Select-mode cells for a click or drag from `start` to `t`.
+    fn select_cells(&self, file: &VoxFile, start: Target, t: Target) -> Vec<[i32; 3]> {
+        let Some(e) = &self.editing else { return vec![] };
+        if t.hit[2] < 0 && start.hit[2] < 0 && self.brush != Brush::Box {
+            return vec![];
+        }
+        match self.brush {
+            Brush::Voxel | Brush::Pattern => vec![t.hit].into_iter().filter(|&p| e.color_at(file, p) != 0).collect(),
+            Brush::Face => {
+                // The face: same plane, any colour, open on the normal side.
+                let n = t.normal;
+                let axes: Vec<usize> = (0..3).filter(|&i| n[i] == 0).collect();
+                let mut seen = HashSet::from([t.hit]);
+                let mut stack = vec![t.hit];
+                while let Some(c) = stack.pop() {
+                    for &a in &axes {
+                        for d in [-1, 1] {
+                            let mut q = c;
+                            q[a] += d;
+                            let open = [q[0] + n[0], q[1] + n[1], q[2] + n[2]];
+                            if !seen.contains(&q) && e.color_at(file, q) != 0 && e.color_at(file, open) == 0 {
+                                seen.insert(q);
+                                stack.push(q);
+                            }
+                        }
+                    }
+                }
+                seen.into_iter().filter(|&p| e.color_at(file, p) != 0).collect()
+            }
+            Brush::Box => {
+                // Everything inside the rectangle, all the way through along the face's axis.
+                let ax = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
+                let (a, b) = (start.hit, t.hit);
+                let lo = [0, 1, 2].map(|i| if i == ax { 0 } else { a[i].min(b[i]).max(0) });
+                let hi = [0, 1, 2].map(|i| if i == ax { e.size[i] - 1 } else { a[i].max(b[i]).min(e.size[i] - 1) });
+                let mut out = vec![];
+                for z in lo[2]..=hi[2] {
+                    for y in lo[1]..=hi[1] {
+                        for x in lo[0]..=hi[0] {
+                            if e.color_at(file, [x, y, z]) != 0 {
+                                out.push([x, y, z]);
+                            }
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// Select-mode pointer: replace, or with `add`/`remove` change the selection.
+    pub fn select(&mut self, file: &VoxFile, start: Target, t: Target, base: &HashSet<[i32; 3]>, add: bool, remove: bool) {
+        let cells = self.select_cells(file, start, t);
+        let mut sel = if add || remove { base.clone() } else { HashSet::new() };
+        for c in cells {
+            if remove {
+                sel.remove(&c);
+            } else {
+                sel.insert(c);
+            }
+        }
+        self.selection = sel;
+        self.version += 1;
+    }
+
+    pub fn select_all(&mut self, file: &VoxFile) {
+        if let Some(e) = &self.editing {
+            self.selection = file.models[e.model].voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).collect();
+            self.version += 1;
+        }
+    }
+
+    pub fn invert_selection(&mut self, file: &VoxFile) {
+        if let Some(e) = &self.editing {
+            let all: HashSet<[i32; 3]> = file.models[e.model].voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).collect();
+            self.selection = all.difference(&self.selection).copied().collect();
+            self.version += 1;
+        }
+    }
+
+    /// Copy the selection (or the whole model) to the clipboard.
+    pub fn copy(&mut self, file: &VoxFile) -> usize {
+        let Some(e) = &self.editing else { return 0 };
+        let m = &file.models[e.model];
+        let cells = m.voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])).filter(|(p, _)| self.selection.is_empty() || self.selection.contains(p));
+        let clip = Clip::from(cells);
+        let n = clip.cells.len();
+        if n > 0 {
+            self.clip = Some(clip);
+        }
+        n
+    }
+
+    /// Copy a whole model (world view).
+    pub fn copy_model(&mut self, file: &VoxFile, model: usize) -> usize {
+        let clip = Clip::from(file.models[model].voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])));
+        let n = clip.cells.len();
+        if n > 0 {
+            self.clip = Some(clip);
+        }
+        n
     }
 
     /// Apply cells to the edited model, recording them in `stroke`. Returns the changed local box.
@@ -491,6 +686,7 @@ impl Editor {
             let ok = match tool {
                 Tool::Attach => cur == 0,
                 Tool::Erase | Tool::Paint => cur != 0,
+                Tool::Select => false,
             };
             if !ok {
                 continue;
@@ -569,6 +765,11 @@ impl Editor {
         self.after(baker, model, changed)
     }
 
+    /// The cells the brush would touch at `t` (for drawing a preview of patterns).
+    pub fn brush_cells(&self, file: &VoxFile, t: Target) -> Vec<[i32; 3]> {
+        self.cells(file, t, t).into_iter().map(|c| c.0).collect()
+    }
+
     /// Run a whole-model command as one undoable step.
     pub fn command(&mut self, baker: &mut SceneBaker, cmd: Command) -> Vec<GridBox> {
         let Some(e) = &self.editing else { return vec![] };
@@ -576,10 +777,19 @@ impl Editor {
         let get = |p: [i32; 3]| e.color_at(file, p);
         let mut cells: Vec<([i32; 3], u8)> = vec![];
         let all = || (0..size[2]).flat_map(move |z| (0..size[1]).flat_map(move |y| (0..size[0]).map(move |x| [x, y, z])));
+        // With a selection, Fill fills its box, and Clear, Paint all and Hollow work on it alone.
+        let sel = &self.selection;
+        let picked = |p: &[i32; 3]| sel.is_empty() || sel.contains(p);
+        let (slo, shi) = if sel.is_empty() {
+            ([0; 3], [size[0] - 1, size[1] - 1, size[2] - 1])
+        } else {
+            ([0, 1, 2].map(|i| sel.iter().map(|p| p[i]).min().unwrap()), [0, 1, 2].map(|i| sel.iter().map(|p| p[i]).max().unwrap()))
+        };
+        let in_box = |p: &[i32; 3]| (0..3).all(|i| p[i] >= slo[i] && p[i] <= shi[i]);
         match cmd {
-            Command::Fill => cells.extend(all().filter(|&p| get(p) == 0).map(|p| (p, self.color))),
-            Command::Clear => cells.extend(all().filter(|&p| get(p) != 0).map(|p| (p, 0))),
-            Command::PaintAll => cells.extend(all().filter(|&p| get(p) != 0).map(|p| (p, self.color))),
+            Command::Fill => cells.extend(all().filter(|p| in_box(p) && get(*p) == 0).map(|p| (p, self.color))),
+            Command::Clear => cells.extend(all().filter(|p| picked(p) && get(*p) != 0).map(|p| (p, 0))),
+            Command::PaintAll => cells.extend(all().filter(|p| picked(p) && get(*p) != 0).map(|p| (p, self.color))),
             Command::Flip(a) => cells.extend(all().map(|p| {
                 let mut q = p;
                 q[a] = size[a] - 1 - p[a];
@@ -600,7 +810,7 @@ impl Editor {
             Command::Hollow => {
                 let solid = |p: [i32; 3]| (0..3).all(|i| p[i] >= 0 && p[i] < size[i]) && get(p) != 0;
                 cells.extend(all().filter(|&p| {
-                    get(p) != 0 && [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().all(|d| solid([p[0] + d[0], p[1] + d[1], p[2] + d[2]]))
+                    picked(&p) && get(p) != 0 && [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().all(|d| solid([p[0] + d[0], p[1] + d[1], p[2] + d[2]]))
                 }).map(|p| (p, 0)));
             }
         }
@@ -618,6 +828,9 @@ impl Editor {
         }
         self.undo.push(Step::Voxels(stroke));
         self.redo.clear();
+        if cmd == Command::Clear {
+            self.selection.clear();
+        }
         self.after(baker, model, Some(([0; 3], [size[0] - 1, size[1] - 1, size[2] - 1])))
     }
 
@@ -688,6 +901,42 @@ impl Editor {
         Snapshot { nodes: file.nodes.clone(), models: file.models.len() }
     }
 
+    /// Resize the model being edited (1-256 per side), keeping its voxels where they are in the
+    /// world: the model grows or shrinks on its far side. Undoable.
+    pub fn resize(&mut self, baker: &mut SceneBaker, size: [i32; 3]) -> bool {
+        let Some(e) = &self.editing else { return false };
+        let size = size.map(|v| v.clamp(1, 256));
+        let (node, m, old) = (e.node, e.model, e.size);
+        if size == old {
+            return false;
+        }
+        let snap = self.snapshot(&baker.file);
+        let before = baker.file.models[m].clone();
+        let file = &mut baker.file;
+        file.models[m].size = size;
+        file.models[m].voxels.retain(|v| (v[0] as i32) < size[0] && (v[1] as i32) < size[1] && (v[2] as i32) < size[2]);
+        // The model is centred on its translation: move it so the voxels stay put.
+        let shift = [0, 1, 2].map(|i| size[i] / 2 - old[i] / 2);
+        if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) {
+            for f in frames.iter_mut() {
+                let d = magic_prism::scene::apply(&f.rotation, shift);
+                for (t, x) in f.translation.iter_mut().zip(d) {
+                    *t += x;
+                }
+            }
+        }
+        let after = file.models[m].clone();
+        self.undo.push(Step::Graph(GraphStep { before: snap.nodes, after: file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after)) }));
+        self.redo.clear();
+        self.changed_graph = true;
+        self.changed_models.insert(m);
+        self.version += 1;
+        // Index the voxels at the new size.
+        self.editing = None;
+        self.start_editing(baker, node);
+        true
+    }
+
     /// After changing the scene graph: record it for undo.
     pub fn commit_graph(&mut self, before: Snapshot, file: &VoxFile) {
         self.undo.push(Step::Graph(GraphStep {
@@ -695,6 +944,7 @@ impl Editor {
             after: file.nodes.clone(),
             models_before: before.models,
             added: file.models[before.models.min(file.models.len())..].to_vec(),
+            model: None,
         }));
         self.redo.clear();
         self.changed_graph = true;
@@ -713,6 +963,12 @@ impl Editor {
                 } else {
                     f.nodes = g.before.clone();
                     f.models.truncate(g.models_before);
+                }
+                if let Some((m, before, after)) = &g.model {
+                    if *m < f.models.len() {
+                        f.models[*m] = if forward { after.clone() } else { before.clone() };
+                    }
+                    self.changed_models.insert(*m);
                 }
                 // The edited model or selection may not exist any more.
                 self.editing = None;
@@ -844,5 +1100,74 @@ mod tests {
         // The grid matches a fresh build after all that.
         let fresh = SceneBaker::new(baker.file.clone(), 0).unwrap();
         assert!(fresh.grid.to_dense() == baker.grid.to_dense());
+    }
+
+    #[test]
+    fn clip_rotation() {
+        let c = Clip::from(vec![([0, 0, 0], 1), ([2, 0, 0], 2), ([0, 1, 3], 3)].into_iter());
+        assert_eq!(c.size(), [3, 2, 4]);
+        assert_eq!(c.rotated([0, 0, 1]).size(), [2, 3, 4]);
+        let mut back = c.rotated([0, 0, 4]).cells;
+        let mut orig = c.cells.clone();
+        back.sort();
+        orig.sort();
+        assert_eq!(back, orig);
+    }
+
+    /// Box select goes through the model; copying it and stamping it as a pattern into an empty
+    /// model gives the same voxels.
+    #[test]
+    fn select_copy_and_stamp() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let target = crate::objects::add_model(&mut file, &[], [32, 32, 32], [100, 100, 0], 0).unwrap();
+        let mut baker = SceneBaker::new(file, 0).unwrap();
+        let (path, p) = placements(&baker.file, 0).into_iter().find(|(path, _)| name_of(&baker.file, *path.last().unwrap()) == "L-r52").unwrap();
+        let mut ed = Editor::new();
+        ed.start_editing(&baker, *path.last().unwrap());
+        let all = baker.file.models[p.model].voxels.len();
+        // A box from corner to corner on the top face selects everything.
+        ed.tool = Tool::Select;
+        ed.brush = Brush::Box;
+        let top = |x, y| Target { hit: [x, y, 3], normal: [0, 0, 1] };
+        ed.select(&baker.file, top(0, 0), top(9, 8), &HashSet::new(), false, false);
+        assert_eq!(ed.selection.len(), all);
+        assert_eq!(ed.copy(&baker.file), all);
+        let clip = ed.clip.clone().unwrap();
+        // Stamp it on the floor of the empty model.
+        ed.start_editing(&baker, target);
+        ed.brush = Brush::Pattern;
+        ed.tool = Tool::Attach;
+        ed.press(&mut baker, Target { hit: [16, 16, -1], normal: [0, 0, 1] });
+        ed.release();
+        let m = ed.editing.as_ref().unwrap().model;
+        assert_eq!(baker.file.models[m].voxels.len(), clip.cells.len());
+        let fresh = SceneBaker::new(baker.file.clone(), 0).unwrap();
+        assert!(fresh.grid.to_dense() == baker.grid.to_dense());
+    }
+
+    /// Resizing keeps the voxels where they are in the world (growing), and undo restores it.
+    #[test]
+    fn resize_keeps_voxels_in_place() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let world = |b: &SceneBaker| {
+            let mut v: Vec<([i32; 3], u8)> = placements(&b.file, 0)
+                .iter()
+                .flat_map(|(_, p)| b.file.models[p.model].voxels.iter().map(move |v| (transform_voxel(&b.file, p, v[0] as i32, v[1] as i32, v[2] as i32), v[3])))
+                .collect();
+            v.sort();
+            v
+        };
+        let before = world(&baker);
+        for name in ["L-r52", "L-r17", "L-r4"] {
+            let (path, _) = placements(&baker.file, 0).into_iter().find(|(path, _)| name_of(&baker.file, *path.last().unwrap()) == name).unwrap();
+            let mut ed = Editor::new();
+            ed.start_editing(&baker, *path.last().unwrap());
+            assert!(ed.resize(&mut baker, [17, 12, 9]));
+            assert_eq!(world(&baker), before, "{name}");
+            ed.undo(&mut baker);
+            assert_eq!(world(&baker), before, "{name} undo");
+        }
     }
 }

@@ -244,7 +244,7 @@ impl MirrorApp {
         ui.add_enabled_ui(editing, |ui| {
             ui.label(theme::dim("Mode"));
             ui.horizontal_wrapped(|ui| {
-                for (t, g, tip) in [(Tool::Attach, icons::CUBE, "Attach (A): add voxels"), (Tool::Erase, icons::ERASER, "Erase (E): remove voxels"), (Tool::Paint, icons::PAINT_BRUSH, "Paint (P): recolour voxels")] {
+                for (t, g, tip) in [(Tool::Attach, icons::CUBE, "Attach (A): add voxels"), (Tool::Erase, icons::ERASER, "Erase (E): remove voxels"), (Tool::Paint, icons::PAINT_BRUSH, "Paint (P): recolour voxels"), (Tool::Select, icons::SELECTION_PLUS, "Select (S): pick voxels for commands and copying. Shift adds, Ctrl removes.")] {
                     if icon(ui, g, tip, self.editor.tool == t).clicked() {
                         self.editor.tool = t;
                     }
@@ -252,12 +252,59 @@ impl MirrorApp {
             });
             ui.label(theme::dim("Brush"));
             ui.horizontal_wrapped(|ui| {
-                for (b, g, tip) in [(Brush::Voxel, icons::SQUARE, "Voxel (V): one at a time, drag to keep going"), (Brush::Face, icons::PAINT_BUCKET, "Face (G): the connected face of one colour"), (Brush::Box, icons::BOUNDING_BOX, "Box (B): drag out a box")] {
+                for (b, g, tip) in [(Brush::Voxel, icons::SQUARE, "Voxel (V): one at a time, drag to keep going"), (Brush::Face, icons::PAINT_BUCKET, "Face (G): the connected face of one colour"), (Brush::Box, icons::BOUNDING_BOX, "Box (B): drag out a box (in Select, all the way through)"), (Brush::Pattern, icons::STAMP, "Pattern (T): stamp the copied voxels (Ctrl+C, then Ctrl+V)")] {
                     if icon(ui, g, tip, self.editor.brush == b).clicked() {
                         self.editor.brush = b;
                     }
                 }
             });
+            if self.editor.brush == Brush::Pattern {
+                match &self.editor.clip {
+                    Some(c) => {
+                        let s = c.rotated(self.editor.pattern_rot).size();
+                        ui.label(theme::dim(format!("Pattern {} × {} × {}", s[0], s[1], s[2])));
+                    }
+                    None => {
+                        ui.label(theme::dim("Copy voxels first (Select, then Ctrl+C)"));
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                        if ui.add(egui::Button::new(format!("{} {name}", icons::ARROW_CLOCKWISE)).min_size(egui::vec2(0.0, 28.0))).on_hover_text(format!("Turn the pattern a quarter turn about {name}")).clicked() {
+                            self.editor.pattern_rot[axis] = (self.editor.pattern_rot[axis] + 1) % 4;
+                        }
+                    }
+                });
+                ui.checkbox(&mut self.editor.pattern_brush_colour, "Brush colour").on_hover_text("Stamp in the brush colour instead of the copied colours");
+            }
+            if self.editor.tool == Tool::Select {
+                ui.label(theme::dim(format!("Selection: {}", self.editor.selection.len())));
+                let mut act = None;
+                ui.horizontal_wrapped(|ui| {
+                    for (name, tip, k) in [("All", "Select every voxel (Ctrl+A)", 0), ("None", "Deselect (Ctrl+Shift+A, Esc)", 1), ("Invert", "Swap selected and unselected (Ctrl+I)", 2), ("Copy", "Copy (Ctrl+C)", 3), ("Cut", "Cut (Ctrl+X)", 4), ("Delete", "Delete the selected voxels (Del)", 5)] {
+                        if ui.add(egui::Button::new(name).min_size(egui::vec2(0.0, 26.0))).on_hover_text(tip).clicked() {
+                            act = Some(k);
+                        }
+                    }
+                });
+                match act {
+                    Some(0) => {
+                        if let Some(s) = &self.scene {
+                            self.editor.select_all(&s.baker.file);
+                        }
+                    }
+                    Some(1) => self.editor.selection.clear(),
+                    Some(2) => {
+                        if let Some(s) = &self.scene {
+                            self.editor.invert_selection(&s.baker.file);
+                        }
+                    }
+                    Some(3) => self.copy(),
+                    Some(4) => self.cut(),
+                    Some(5) => self.run_command(crate::edit::Command::Clear),
+                    _ => {}
+                }
+            }
             ui.label(theme::dim("Mirror"));
             ui.horizontal_wrapped(|ui| {
                 for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
@@ -303,9 +350,8 @@ impl MirrorApp {
                     }
                 }
             });
-            if let (Some(cmd), Some(s)) = (run, &mut self.scene) {
-                let boxes = self.editor.command(&mut s.baker, cmd);
-                self.upload(&boxes);
+            if let Some(cmd) = run {
+                self.run_command(cmd);
             }
         }
         ui.separator();
@@ -449,6 +495,27 @@ impl MirrorApp {
                 ui.end_row();
             }
         });
+        // Resizing the model being edited.
+        if let Some(e) = &self.editor.editing {
+            let id = ui.make_persistent_id(("resize", e.model));
+            let mut size: [i32; 3] = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || e.size));
+            if ui.data(|d| d.get_temp::<usize>(id.with("m"))) != Some(e.model) {
+                size = e.size;
+                ui.data_mut(|d| d.insert_temp(id.with("m"), e.model));
+            }
+            let mut apply = false;
+            ui.horizontal(|ui| {
+                ui.label(theme::dim("Resize"));
+                for v in size.iter_mut() {
+                    ui.add(egui::DragValue::new(v).range(1..=256));
+                }
+                apply = ui.add_enabled(size != e.size, egui::Button::new("Apply")).on_hover_text("Change the model's size (up to 256). It grows or shrinks on the far side; voxels stay where they are.").clicked();
+            });
+            ui.data_mut(|d| d.insert_temp(id, size));
+            if apply {
+                self.resize_editing(size);
+            }
+        }
     }
 
     pub fn camera_rail(&mut self, ui: &mut egui::Ui) {
