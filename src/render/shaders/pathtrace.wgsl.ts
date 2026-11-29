@@ -446,7 +446,8 @@ fn lampCount() -> u32 { return u32(lamps[0].x); }
 fn lampPower(m: Material) -> f32 { return dot(m.color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * m.a.w * exp2(m.b.y); }
 // Light leaving a glowing voxel (fitted against MagicaVoxel: how much nearby surfaces receive).
 // TODO(match): _ldr is not used yet.
-fn lampRadiance(m: Material) -> vec3f { return m.color.rgb * m.a.w * exp2(m.b.y) * 12.0; }
+const EMIT_SCALE = 3.0;
+fn lampRadiance(m: Material) -> vec3f { return m.color.rgb * m.a.w * exp2(m.b.y) * EMIT_SCALE; }
 // Faces of the voxel at cell centre c that face p, as a bit mask (x-, x+, y-, y+, z-, z+), and their count.
 fn facingFaces(c: vec3f, p: vec3f) -> vec2u {
   let d = p - c;
@@ -565,7 +566,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var neeDir = vec3f(0.0);
   var neeInside = 0u;
   var neeDirect = false;    // the sun in a reflection: direct light, so not energy-limited
-  var neeLamp = false;      // light from a lamp voxel (blocked by any voxel, limited one bounce later)
+  var neeLamp = false;      // light from a lamp voxel (blocked by any voxel)
   var neeMax = BIG;         // how far the shadow ray goes
   var diffuseOrigin = vec3f(BIG); // where the last diffuse bounce left from (lamp MIS)
   var lampChance = 0.0;     // chance that bounce sampled a lamp directly (0 = it didn't)
@@ -581,8 +582,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (neePending) {
       // Lamps always cast shadows (Shadow only switches off the sun's).
       let vis = select(vec3f(1.0), shadowTransmittance(neeOrigin, neeDir, neeInside, neeMax, neeLamp), flag(FLAG_SHADOW) || neeLamp);
-      // Lamp light is limited as if a bounce ray had found it (one bounce later).
-      radiance += select(limitEnergy(neeValue * vis, bounce + select(0u, 1u, neeLamp), energy), neeValue * vis, neeDirect);
+      radiance += select(limitEnergy(neeValue * vis, bounce, energy), neeValue * vis, neeDirect);
       neePending = false;
       neeDirect = false;
       neeLamp = false;
@@ -723,7 +723,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         let lp = lampChance * lampPdf(h.id, P.gridOrigin.xyz + floor(hp - h.n * 0.5 - P.gridOrigin.xyz) + vec3f(0.5), ro, h.n, rd, h.t);
         w = lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + lp * lp);
       }
-      radiance += limitEnergy(throughput * lampRadiance(m) * w, bounce, energy);
+      // Light from a lamp reaching a surface is direct light there, like the sun's: the energy
+      // limit starts one bounce later.
+      radiance += limitEnergy(throughput * lampRadiance(m) * w, bounce - 1u, energy);
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
