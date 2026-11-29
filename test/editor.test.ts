@@ -138,4 +138,48 @@ describe('VoxelEditor', () => {
     expect(other.baker().placements.length).toBe(1);
     expect(Array.from(other.file.palette.subarray(idx * 4, idx * 4 + 4))).not.toEqual(Array.from(file.palette.subarray(12, 16)));
   });
+
+  it('opens groups one level at a time, down to editing a model, and steps back out', () => {
+    const file = parseVox(writeVox({ objects: [
+      { name: 'house', size: [2, 2, 2], voxels: [[0, 0, 0, 1]], translation: [0, 0, 1] },
+      { name: 'door', size: [2, 2, 2], voxels: [[0, 0, 0, 2]], translation: [10, 0, 1] },
+      { name: 'roof', size: [2, 2, 2], voxels: [[0, 0, 0, 3]], translation: [20, 0, 1] },
+    ] }));
+    // Put door (4) and roof (6) in a group "street" (10 -> 11).
+    const top = file.nodes.get(1) as { childIds: number[] };
+    top.childIds = [2, 10];
+    file.nodes.set(10, { kind: 'transform', id: 10, attrs: { _name: 'street' }, childId: 11, layerId: 0, frames: [{ rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [0, 0, 0] }] });
+    file.nodes.set(11, { kind: 'group', id: 11, attrs: {}, childIds: [4, 6] });
+    const baker = new SceneBaker(file);
+    const ed = new VoxelEditor({ file, get grid() { return baker.grid; }, placements: () => baker.placements, cameraFrame: () => null, modelsChanged: () => {}, materialsChanged: () => {}, structureChanged: () => {}, setStatus: () => {} }, new History());
+    const door = baker.placements.find((p) => p.nodeId === 4)!;
+    const get = <T>(s: { subscribe(f: (v: T) => void): () => void }) => { let v!: T; s.subscribe((x) => (v = x))(); return v; };
+
+    // World view, top level: the door belongs to the group.
+    expect(ed.levelOf(door)).toBe(10);
+    expect(ed.useTool()).toBe(false); // nothing selected yet
+    ed.select(10);
+    expect(ed.useTool()).toBe(false); // a group can't be edited
+    ed.enter();
+    expect(get(ed.focus)).toEqual([10]);
+    expect(ed.levelOf(door)).toBe(4);
+    ed.select(4);
+    ed.enter();
+    expect(get(ed.enabled)).toBe(true);
+    expect(ed.focusBox()).toEqual({ lo: [9, -1, 0], hi: [10, 0, 1] });
+
+    // Esc: stop editing, then close the group (selecting it), then deselect.
+    ed.exit();
+    expect([get(ed.enabled), get(ed.selected), get(ed.focus)]).toEqual([false, 4, [10]]);
+    ed.exit();
+    expect([get(ed.selected), get(ed.focus)]).toEqual([10, []]);
+    ed.exit();
+    expect(get(ed.selected)).toBe(null);
+
+    // Selecting something deep (from the outliner) opens the groups around it.
+    ed.select(6, { edit: true });
+    expect([get(ed.focus), get(ed.enabled)]).toEqual([[10], true]);
+    ed.select(2);
+    expect([get(ed.focus), get(ed.enabled)]).toEqual([[], false]);
+  });
 });

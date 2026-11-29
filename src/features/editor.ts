@@ -26,17 +26,18 @@ export const editorFeature: Feature = {
   init(app) {
     const ed = app.editor;
     app.viewportTools.push({
-      active: () => get(ed.enabled) && !!app.file,
+      // Always on with a scene: in the world view clicks select and drags move, while editing
+      // clicks edit voxels. Empty space orbits either way.
+      active: () => !!app.file,
       pointerDown: (u, v, a, e) => ed.pointerDown(u, v, a, e),
       pointerMove: (u, v, a) => ed.pointerMove(u, v, a),
       pointerUp: () => ed.pointerUp(),
+      click: () => ed.click(),
+      doubleClick: (u, v, a) => ed.doubleClick(u, v, a),
       leave: () => ed.leave(),
     });
     const cursor = () => app.viewportCursor.set(get(ed.enabled) ? (get(ed.mode) === 'move' ? 'move' : 'crosshair') : null);
-    ed.enabled.subscribe((on) => {
-      cursor();
-      if (!on) ed.preview.set({ boxes: [] });
-    });
+    ed.enabled.subscribe(cursor);
     ed.mode.subscribe(cursor);
   },
 };

@@ -65,7 +65,7 @@
     const t = app.settings.vec('cam.target');
     try {
       ed.addModel(size as [number, number, number], [t[0], t[1], Math.max(t[2], Math.floor(size[2] / 2) + (app.grid?.origin[2] ?? 0))], `model ${(app.file?.models.length ?? 0) + 1}`);
-      enabled.set(true);
+      ed.select($selected, { edit: true });
     } catch (e) {
       app.setStatus('msg', (e as Error).message);
     }
@@ -87,7 +87,13 @@
             onchange={(e) => ed.setObject(current!.nodeId, { name: e.currentTarget.value.trim() }, 'Rename object')}
           />
           <Button size="icon-xs" variant="ghost" title="Hide this object" aria-label="Hide object" onclick={() => { ed.setObject(current!.nodeId, { hidden: true }, `Hide ${current!.label}`); selected.set(null); }}><EyeOffIcon /></Button>
-          <Button size="xs" variant="ghost" onclick={() => selected.set(null)} title="Stop editing this model (Esc)">Done</Button>
+          {#if current.group}
+            <Button size="xs" variant="outline" onclick={() => ed.enter()} title="Open the group to pick what's inside (double-click, Enter)">Open</Button>
+          {:else if $enabled}
+            <Button size="xs" variant="outline" onclick={() => ed.exit()} title="Back to the world view (Esc)">Done</Button>
+          {:else}
+            <Button size="xs" variant="outline" onclick={() => ed.enter()} title="Edit this model's voxels (double-click, Tab)">Edit voxels</Button>
+          {/if}
         </div>
         <span class="text-muted-foreground">{current.group ? 'group: edits apply to everything in it' : `model ${current.id}`}{current.animated ? ' · animated: moving shifts every keyframe' : ''}</span>
         <div class="grid min-w-0 grid-cols-[52px_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5">
@@ -125,9 +131,8 @@
           </NativeSelect.Root>
         </div>
       {:else}
-        <span class="text-muted-foreground">{$enabled ? 'Click a model to edit it.' : 'Turn on Edit (Tab), then click a model.'}</span>
+        <span class="text-muted-foreground">Nothing selected. Click an object in the view or the outliner.</span>
       {/if}
-      <span class="text-muted-foreground">Ctrl+click: another model · Alt+click: pick colour · right-drag: orbit · Ctrl+C/V/D, Delete</span>
     </div>
 
     <div class="grid gap-1.5">

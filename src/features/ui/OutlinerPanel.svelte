@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The scene's tree of groups and objects. Click to select (and edit), double-click to frame the
-  // camera on it; hide, duplicate or delete from each row. Ctrl+C / Ctrl+V / Ctrl+D / Delete work
+  // The scene's tree of groups and objects. Click to select, double-click to open a group or edit
+  // a model's voxels; hide, duplicate or delete from each row. Ctrl+C / Ctrl+V / Ctrl+D / Delete work
   // on the selection too (see EditToolbar).
   import type { App } from '../../app';
   import { Button } from '$lib/components/ui/button';
@@ -11,7 +11,8 @@
   import EyeOffIcon from '@lucide/svelte/icons/eye-off';
   import CopyIcon from '@lucide/svelte/icons/copy';
   import TrashIcon from '@lucide/svelte/icons/trash-2';
-  import { placementBounds } from '../../vox/scene';
+  import ScanIcon from '@lucide/svelte/icons/scan';
+  import { frameSelection } from '../frame';
 
   let { app }: { app: App } = $props();
   const ed = app.editor;
@@ -60,22 +61,18 @@
   }
 
   function pick(id: number) {
-    ed.enabled.set(true);
     ed.select(id);
   }
 
-  /** Point the camera at the selection. */
+  /** Double-click: open a group (and show its contents), or edit a model's voxels. */
+  function open(r: Row) {
+    if (r.group && !r.open) toggle(r.id);
+    ed.enter(r.id);
+  }
+
   function frame(id: number) {
     pick(id);
-    const ps = ed.selectionPlacements();
-    if (!ps.length || !app.file) return;
-    const bs = ps.map((p) => placementBounds(app.file!, p));
-    const lo = [0, 1, 2].map((i) => Math.min(...bs.map((b) => b.lo[i]))), hi = [0, 1, 2].map((i) => Math.max(...bs.map((b) => b.hi[i])));
-    const s = app.settings;
-    const r = Math.hypot(hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1) / 2;
-    s.set('cam.target', [0, 1, 2].map((i) => (lo[i] + hi[i] + 1) / 2) as [number, number, number]);
-    s.set('cam.distance', Math.max(4, (r / Math.sin((s.num('cam.fov') * Math.PI) / 360)) * 0.9));
-    s.set('cam.orthoSize', Math.max(4, r * 2.4));
+    frameSelection(app);
   }
 </script>
 
@@ -94,9 +91,9 @@
           class="group/row flex h-6 min-w-0 cursor-default items-center gap-1 rounded pr-0.5 {$selected === r.id ? 'bg-accent text-accent-foreground' : 'hover:bg-muted'} {r.dim ? 'opacity-50' : ''}"
           style:padding-left="{r.depth * 12}px"
           onclick={() => pick(r.id)}
-          ondblclick={() => frame(r.id)}
-          onkeydown={(e) => e.key === 'Enter' && pick(r.id)}
-          title={`${r.name} (id ${r.id})${r.animated ? ' · animated' : ''} · double-click to frame it`}
+          ondblclick={() => open(r)}
+          onkeydown={(e) => e.key === 'Enter' && open(r)}
+          title={`${r.name} (id ${r.id})${r.animated ? ' · animated' : ''} · double-click to ${r.group ? 'open the group' : 'edit its voxels'}`}
         >
           {#if r.group}
             <button type="button" class="grid size-4 shrink-0 place-items-center text-muted-foreground" aria-label={r.open ? 'Collapse' : 'Expand'} onclick={(e) => { e.stopPropagation(); toggle(r.id); }}>
@@ -111,6 +108,7 @@
           {#if r.group}<span class="text-muted-foreground tabular-nums">{r.kids}</span>{/if}
           {#if r.animated}<span class="text-amber-500" title="Animated">◆</span>{/if}
           <span class="hidden shrink-0 group-hover/row:flex">
+            <Button size="icon-xs" variant="ghost" title="Frame in view (F)" aria-label="Frame {r.name}" onclick={(e: MouseEvent) => { e.stopPropagation(); frame(r.id); }}><ScanIcon /></Button>
             <Button size="icon-xs" variant="ghost" title="Duplicate (Ctrl+D)" aria-label="Duplicate {r.name}" onclick={(e: MouseEvent) => { e.stopPropagation(); ed.duplicate(r.id); }}><CopyIcon /></Button>
             <Button size="icon-xs" variant="ghost" title="Delete (Delete)" aria-label="Delete {r.name}" onclick={(e: MouseEvent) => { e.stopPropagation(); ed.deleteObject(r.id); }}><TrashIcon /></Button>
           </span>

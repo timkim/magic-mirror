@@ -10,6 +10,11 @@ import { PATHTRACE_WGSL } from './pathtrace.wgsl';
 const MARK = '// ---------- materials ----------';
 
 const PREVIEW_MAIN = /* wgsl */ `
+// What's being worked on (the open group, or the model being edited), in world voxels;
+// everything outside it is dimmed. hi.w = 1 when set.
+struct Focus { lo: vec4f, hi: vec4f };
+@group(0) @binding(8) var<uniform> F: Focus;
+
 // Palette index at a grid cell (0 = empty or outside the grid).
 fn voxelAt(c: vec3i) -> u32 {
   if (any(c < vec3i(0)) || any(c >= vec3i(P.dims.xyz))) { return 0u; }
@@ -103,6 +108,10 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     let pw = pixelWorld(h.t);
     let edge = gridLine(uv, pw) * (1.0 - smoothstep(0.12, 0.35, pw));
     col *= 1.0 - 0.35 * edge;
+    if (F.hi.w > 0.5) {
+      let wc = vec3f(cell) + P.gridOrigin.xyz;
+      if (any(wc < F.lo.xyz) || any(wc > F.hi.xyz)) { col = mix(col, vec3f(0.03), 0.72); }
+    }
   } else if (tg < BIG) {
     let p = local + rd * tg;
     var base = vec3f(0.06);
