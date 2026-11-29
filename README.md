@@ -153,6 +153,9 @@ Workers take one frame at a time, so faster PCs simply do more. A frame that isn
 
 ## Matching MagicaVoxel's look
 
+Reference renders from MagicaVoxel 0.99.7 of the five test scenes (960 × 800, default render settings, its own camera) are in `test-scenes/reference/`, with a before/after sheet. Fitted so far: the sun's direction (MagicaVoxel's Sun yaw, minus 90°; the Sun panel's numbers are used as they are), exposure (ACES at 0.756), the default sky (uniform), background (0.5), ground colour (0.078) and its fade into the horizon (1 - e^(-distance / 16000)), and emission strength (×12). The diffuse, materials and rotation scenes now differ from MagicaVoxel by about 3-4 levels out of 255 on average. Still off: glass (MagicaVoxel shows no light focused through it, and darker shadows), fog and volumes, the atmosphere's warm tint on the ground, and bloom (its glow is wider and gentler).
+
+
 1. Open a scene in MagicaVoxel and in Magic Mirror.
 2. Render it in MagicaVoxel at the same resolution and save the image.
 3. Compare the two images side by side (the in-app reference overlay was removed; it's in git history before this change if it's wanted back).

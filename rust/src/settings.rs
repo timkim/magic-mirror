@@ -117,7 +117,7 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
     let ortho = s.string("cam.projection", "pers") == "orth";
     let focus = s.num("cam.focus", 0.0);
     let bg = s.string("bg.mode", "color");
-    let sky = match s.string("sky.mode", "atmosphere").as_str() {
+    let sky = match s.string("sky.mode", "uniform").as_str() {
         "uniform" => 0,
         "hdr" => 2,
         _ => 1,
@@ -134,7 +134,8 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             focus_distance: if focus > 0.0 { focus } else { dist },
         },
         lighting: Lighting {
-            sun_direction: orbit_direction(s.num("sun.yaw", 50.0), s.num("sun.pitch", 50.0)),
+            // Sun yaw is in MagicaVoxel units; its 0 is our -90° (src/render/params.ts SUN_YAW_OFFSET).
+            sun_direction: orbit_direction(s.num("sun.yaw", 50.0) - 90.0, s.num("sun.pitch", 50.0)),
             sun_cos_radius: (rad(s.num("sun.size", 3.0).max(0.01)) / 2.0).cos(),
             sun_color: scale(s.vec("sun.color", [1.0; 3]), s.num("sun.intensity", 0.7) * std::f64::consts::PI),
             sun_enabled: s.boolean("sun.enabled", true),
@@ -148,9 +149,9 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             atmosphere_intensity: s.num("atm.intensity", 1.0),
             hdr_intensity: s.num("hdr.intensity", 1.0),
             hdr_rotation: rad(s.num("hdr.rotation", 0.0)),
-            background: if bg == "color" { Some(s.vec("bg.color", [0.55; 3])) } else { None },
-            ground: if s.boolean("ground.enabled", true) { Some(s.vec("ground.color", [0.8; 3])) } else { None },
-            horizon_fade: s.num("ground.horizon", 0.0),
+            background: if bg == "color" { Some(s.vec("bg.color", [0.5; 3])) } else { None },
+            ground: if s.boolean("ground.enabled", true) { Some(s.vec("ground.color", [0.078; 3])) } else { None },
+            horizon_fade: s.num("ground.horizon", 1.0),
             fog_color: s.vec("fog.color", [1.0; 3]),
             fog_density: s.num("fog.density", 0.0) * 0.05,
             fog_g: s.num("fog.g", 0.0),
@@ -162,7 +163,8 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
 
 pub fn post(s: &Snapshot) -> Post {
     Post {
-        exposure: 2f64.powf(s.num("post.exposure", 0.0)),
+        // 0.756: EV 0 matches MagicaVoxel (src/render/params.ts MV_EXPOSURE).
+        exposure: 2f64.powf(s.num("post.exposure", 0.0)) * 0.756,
         tonemap: match s.string("post.tonemap", "aces").as_str() {
             "none" => 0,
             "reinhard" => 2,

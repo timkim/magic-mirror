@@ -35,8 +35,8 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let uv = pos.xy / vec2f(post.size);
   let bloom = textureSampleLevel(bloomTex, bloomSampler, uv, 0.0).rgb;
   if (post.bloomMix > 0.0) {
-    // TODO(match): MagicaVoxel may add bloom rather than blend it.
-    c = mix(c, bloom, post.bloomMix);
+    // Added on top, like MagicaVoxel's (fitted against its renders): the glow doesn't dim the rest.
+    c = c + bloom * post.bloomMix;
   }
   if (post.vignette > 0.0) {
     c *= mix(1.0, smoothstep(0.85, 0.2, length(uv - 0.5)), post.vignette);

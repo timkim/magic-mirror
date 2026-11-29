@@ -514,10 +514,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       continue;
     }
 
-    // Ground seen from the camera fades into the background towards the horizon.
+    // Ground seen from the camera fades into the background with distance. At 1 this matches
+    // MagicaVoxel (fitted: a fade of 1 - e^(-distance / 16000 voxels)); higher fades sooner.
     if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0) {
-      let r = P.extra.x;
-      let fade = smoothstep(r, r * (1.0 + P.extra.y * 40.0), length(hp.xy - (P.gridOrigin.xy + vec2f(P.dims.xy) * 0.5)));
+      let fade = 1.0 - exp(-h.t * P.extra.y / 16000.0);
       if (rand() < fade) { fSet = true; radiance += throughput * backgroundRadiance(rd); done = true; continue; }
     }
 
@@ -547,8 +547,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let mtype = m.a.x;
     if (!fSet) { fSet = true; fAlbedo = albedo; fNormal = h.n; fDepth = distance(hp, P.camPos.xyz); }
     if (mtype == 3.0 && m.a.w > 0.0) {
-      // TODO(match): calibrate emission strength against MagicaVoxel (_emit, _flux, _ldr).
-      radiance += throughput * albedo * m.a.w * exp2(m.b.y) * 0.5;
+      // Strength fitted against MagicaVoxel renders (the light emitters cast on nearby surfaces).
+      // TODO(match): _ldr is not used yet.
+      radiance += throughput * albedo * m.a.w * exp2(m.b.y) * 12.0;
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
