@@ -10,6 +10,15 @@
   const scene = app.scene;
   const overlays = app.ui('stage');
   const cursor = app.viewportCursor;
+  const view = app.view;
+
+  // ` switches between the model view and the render view (outside text fields).
+  function viewKey(e: KeyboardEvent) {
+    if (e.key !== '`' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]')) return;
+    e.preventDefault();
+    view.update((v) => (v === 'model' ? 'render' : 'model'));
+  }
 
   let viewport: HTMLElement;
   let canvas: HTMLCanvasElement;
@@ -116,6 +125,7 @@
   }}
   ondragleave={() => (dragging = false)}
   ondrop={drop}
+  onkeydown={viewKey}
 />
 
 <main class="relative grid place-items-center overflow-hidden bg-background [grid-area:view] {dragging ? 'outline-2 -outline-offset-8 outline-ring outline-dashed' : ''}" bind:this={viewport}>
@@ -137,6 +147,24 @@
     <canvas bind:this={canvas} class="absolute inset-0 block size-full"></canvas>
     {#each overlays as o, i (i)}
       <o.component {app} />
+    {/each}
+  </div>
+  <div
+    class="absolute top-2 left-1/2 z-10 flex -translate-x-1/2 rounded-md border border-border bg-background/80 p-0.5 text-xs shadow backdrop-blur"
+    role="radiogroup"
+    aria-label="Viewport view (&#96; to switch)"
+  >
+    {#each [['model', 'Model', 'Fast flat-shaded view for editing'], ['render', 'Render', 'Path-traced render']] as [id, label, tip] (id)}
+      <button
+        type="button"
+        role="radio"
+        aria-checked={$view === id}
+        title="{tip} (&#96;)"
+        class="rounded px-3 py-1 font-medium transition-colors {$view === id ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}"
+        onclick={() => view.set(id as 'model' | 'render')}
+      >
+        {label}
+      </button>
     {/each}
   </div>
   {#if !$scene}

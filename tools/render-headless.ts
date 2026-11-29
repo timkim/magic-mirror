@@ -27,9 +27,11 @@ function parseArgs(argv: string[]) {
   let frames: [number, number] | undefined;
   let settingsFile: string | undefined;
   let dumpSettings: string | undefined;
+  let model = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--samples') samples = Number(argv[++i]);
+    if (a === '--model') model = true;
+    else if (a === '--samples') samples = Number(argv[++i]);
     else if (a === '--frame') frame = Number(argv[++i]);
     else if (a === '--hdr') hdr = argv[++i];
     else if (a === '--settings') settingsFile = argv[++i];
@@ -39,10 +41,10 @@ function parseArgs(argv: string[]) {
     else pos.push(a);
   }
   if (pos.length < 2) {
-    console.error('usage: render-headless <in.vox> <out.png> [--samples N] [--frame N | --frames A-B] [--hdr sky.hdr] [--settings snapshot.json] [--set key=value]');
+    console.error('usage: render-headless <in.vox> <out.png> [--samples N] [--frame N | --frames A-B] [--hdr sky.hdr] [--settings snapshot.json] [--set key=value] [--model]');
     process.exit(1);
   }
-  return { input: pos[0], output: pos[1], samples, frame, sets, hdr, frames, settingsFile, dumpSettings };
+  return { input: pos[0], output: pos[1], samples, frame, sets, hdr, frames, settingsFile, dumpSettings, model };
 }
 
 /** frames/city_####.png → frames/city_0007.png; without #### the number goes before .png */
@@ -101,13 +103,13 @@ export async function main() {
     applyCameraKeys(settings); // camera keyframes, if the scene or settings have any
     renderer.setFrame(frameFromSettings(settings, g));
     const batch = 8;
-    for (let done = 0; done < args.samples; done += batch) {
+    for (let done = 0; !args.model && done < args.samples; done += batch) {
       const enc = device.createCommandEncoder();
       renderer.trace(enc, Math.min(batch, args.samples - done));
       device.queue.submit([enc.finish()]);
       await device.queue.onSubmittedWorkDone();
     }
-    const px = await readPixels(renderer, postFromSettings(settings));
+    const px = await readPixels(renderer, postFromSettings(settings), args.model);
     const png = new PNG({ width: w, height: h });
     png.data.set(px.data);
     const out = args.frames ? frameName(args.output, f) : args.output;

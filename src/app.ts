@@ -72,6 +72,12 @@ export class App {
   readonly status = writable<Record<string, string>>({});
   /** The open scene (null until one is loaded). */
   readonly scene = writable<SceneInfo | null>(null);
+  /**
+   * Which picture the viewport shows: 'model' is the fast flat-shaded editing view, 'render'
+   * the path tracer. The path tracer only runs in the render view, or while something holds
+   * it (traceHold) — exports, farm frames and assistant previews.
+   */
+  readonly view = writable<ViewMode>(loadView());
   /** Render output size in pixels. */
   readonly outputSize = writable<[number, number]>([1, 1]);
 
@@ -84,6 +90,8 @@ export class App {
   private fileHandlers: FileHandler[] = [];
   private lastTime = performance.now();
   private inFlight = 0;
+  private holds = 0;
+  private viewMode: ViewMode = 'render';
   private sampleTimer = { samples: 0, since: performance.now(), rate: 0 };
 
   private constructor(private device: GPUDevice, readonly features: Feature[]) {
@@ -104,6 +112,10 @@ export class App {
       },
       this.history,
     );
+    this.view.subscribe((v) => {
+      this.viewMode = v;
+      try { localStorage.setItem('mm.view', v); } catch { /* storage unavailable */ }
+    });
     this.settings.onChange((key) => {
       const def = this.settings.def(key);
       if (key === 'anim.frame') {
@@ -279,9 +291,27 @@ export class App {
     return outputSize(this.settings, this.viewportPx);
   }
 
-  /** The current render as a PNG at full output size. */
-  async renderPng(): Promise<Blob> {
-    const px = await readPixels(this.renderer, postFromSettings(this.settings));
+  /** True while the path tracer is accumulating samples. */
+  get tracing() {
+    return this.viewMode === 'render' || this.holds > 0;
+  }
+
+  /**
+   * Keep the path tracer running even in the model view (for exports, farm frames, previews).
+   * Returns a function that releases the hold.
+   */
+  holdTrace(): () => void {
+    this.holds++;
+    let done = false;
+    return () => {
+      if (!done) this.holds--;
+      done = true;
+    };
+  }
+
+  /** The current render (or the model view) as a PNG at full output size. */
+  async renderPng(model = false): Promise<Blob> {
+    const px = await readPixels(this.renderer, postFromSettings(this.settings), model);
     const c = document.createElement('canvas');
     c.width = px.width;
     c.height = px.height;
@@ -291,9 +321,11 @@ export class App {
 
   async savePng() {
     if (!this.renderer.ready) return;
-    const blob = await this.renderPng();
+    // Saves what the viewport shows: the model view, or the render so far.
+    const model = this.viewMode === 'model';
+    const blob = await this.renderPng(model);
     const base = this.fileName.replace(/\.vox$/i, '') || 'render';
-    download(blob, `${base}_f${this.settings.num('anim.frame')}_${this.renderer.samples}spp.png`);
+    download(blob, `${base}_f${this.settings.num('anim.frame')}_${model ? 'model' : `${this.renderer.samples}spp`}.png`);
   }
 
   private loop() {
@@ -322,10 +354,16 @@ export class App {
     // backlog and readbacks (Save PNG, farm frames) wait behind it.
     if (this.renderer.ready && this.inFlight < 2) {
       const enc = this.renderer.device.createCommandEncoder();
-      const remaining = this.settings.num('rt.maxSamples') - this.renderer.samples;
-      n = Math.max(0, Math.min(this.settings.num('rt.samplesPerFrame'), remaining));
-      this.renderer.trace(enc, n);
-      if (this.context) this.renderer.present(enc, this.context.getCurrentTexture().createView(), postFromSettings(this.settings));
+      if (this.tracing) {
+        const remaining = this.settings.num('rt.maxSamples') - this.renderer.samples;
+        n = Math.max(0, Math.min(this.settings.num('rt.samplesPerFrame'), remaining));
+        this.renderer.trace(enc, n);
+      }
+      if (this.context) {
+        const target = this.context.getCurrentTexture().createView();
+        if (this.viewMode === 'model') this.renderer.presentModel(enc, target);
+        else this.renderer.present(enc, target, postFromSettings(this.settings));
+      }
       this.renderer.device.queue.submit([enc.finish()]);
       this.inFlight++;
       this.renderer.device.queue.onSubmittedWorkDone().then(() => this.inFlight--);
@@ -337,12 +375,22 @@ export class App {
       this.sampleTimer = { samples: 0, since: now, rate: this.sampleTimer.rate };
       this.status.update((s) => ({
         ...s,
-        samples: `${this.renderer.samples} / ${this.settings.num('rt.maxSamples')} samples`,
-        rate: `${this.sampleTimer.rate.toFixed(1)} samples/s`,
+        samples: this.tracing ? `${this.renderer.samples} / ${this.settings.num('rt.maxSamples')} samples` : 'Model view',
+        rate: this.tracing ? `${this.sampleTimer.rate.toFixed(1)} samples/s` : '',
         size: `${w} × ${h}`,
       }));
     }
     requestAnimationFrame(() => this.loop());
+  }
+}
+
+export type ViewMode = 'model' | 'render';
+
+function loadView(): ViewMode {
+  try {
+    return localStorage.getItem('mm.view') === 'render' ? 'render' : 'model';
+  } catch {
+    return 'model';
   }
 }
 

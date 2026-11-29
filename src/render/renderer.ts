@@ -2,6 +2,7 @@
 // any texture view, so the same code runs in the browser and in headless render workers.
 
 import { PATHTRACE_WGSL } from './shaders/pathtrace.wgsl';
+import { PREVIEW_WGSL } from './shaders/preview.wgsl';
 import { PRESENT_WGSL } from './shaders/present.wgsl';
 import { BLOOM_WGSL } from './shaders/bloom.wgsl';
 import { DENOISE_WGSL } from './shaders/denoise.wgsl';
@@ -108,6 +109,16 @@ export class Renderer {
   private lastDenoise = '';
   /** Bumped on every reset, so a restarted render is denoised again even at the same sample count. */
   private renderId = 0;
+  // Model view (preview.wgsl.ts): one flat-shaded pass into its own buffer, redrawn only
+  // when something changed, so the path tracer's progress survives switching views.
+  private previewPipeline: GPUComputePipeline;
+  private previewParams: GPUBuffer;
+  private previewBuf: GPUBuffer | null = null;
+  private previewGroup: GPUBindGroup | null = null;
+  private presentPreview: GPUBindGroup | null = null;
+  /** Bumped whenever the picture would change (camera, scene, size). */
+  private version = 0;
+  private previewVersion = -1;
   static readonly DENOISE_PASSES = 5;
   private grid: VoxelGrid | null = null;
   private frame: FrameParams | null = null;
@@ -124,6 +135,8 @@ export class Renderer {
     this.format = format;
     const traceShader = device.createShaderModule({ label: 'pathtrace', code: PATHTRACE_WGSL });
     this.tracePipeline = device.createComputePipeline({ label: 'pathtrace', layout: 'auto', compute: { module: traceShader, entryPoint: 'main' } });
+    const previewShader = device.createShaderModule({ label: 'preview', code: PREVIEW_WGSL });
+    this.previewPipeline = device.createComputePipeline({ label: 'preview', layout: 'auto', compute: { module: previewShader, entryPoint: 'preview' } });
     const presentShader = device.createShaderModule({ label: 'present', code: PRESENT_WGSL });
     this.presentPipeline = device.createRenderPipeline({
       label: 'present',
@@ -154,6 +167,7 @@ export class Renderer {
 
     const U = GPUBufferUsage;
     this.params = device.createBuffer({ size: PARAMS_BYTES, usage: U.UNIFORM | U.COPY_DST });
+    this.previewParams = device.createBuffer({ size: PARAMS_BYTES, usage: U.UNIFORM | U.COPY_DST });
     this.post = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
     this.bloomUniforms = [0, 1, 2].map(() => device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST }));
     this.materials = device.createBuffer({ size: 256 * 64, usage: U.STORAGE | U.COPY_DST });
@@ -165,7 +179,7 @@ export class Renderer {
   /** Check shaders compiled; returns error messages (empty when fine). */
   static async shaderErrors(device: GPUDevice): Promise<string[]> {
     const errs: string[] = [];
-    for (const [label, code] of [['pathtrace', PATHTRACE_WGSL], ['present', PRESENT_WGSL], ['bloom', BLOOM_WGSL], ['denoise', DENOISE_WGSL]]) {
+    for (const [label, code] of [['pathtrace', PATHTRACE_WGSL], ['present', PRESENT_WGSL], ['bloom', BLOOM_WGSL], ['denoise', DENOISE_WGSL], ['preview', PREVIEW_WGSL]]) {
       const info = await device.createShaderModule({ label, code }).getCompilationInfo();
       for (const m of info.messages) if (m.type === 'error') errs.push(`${label}:${m.lineNum}:${m.linePos} ${m.message}`);
     }
@@ -276,6 +290,8 @@ export class Renderer {
     this.height = height;
     this.accum?.destroy();
     this.accum = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
+    this.previewBuf?.destroy();
+    this.previewBuf = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
     for (const b of [this.feat, this.pingA, this.pingB]) b?.destroy();
     this.feat = this.device.createBuffer({ size: width * height * 32, usage: GPUBufferUsage.STORAGE });
     this.pingA = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
@@ -298,6 +314,7 @@ export class Renderer {
   reset() {
     this.samples = 0;
     this.renderId++;
+    this.version++;
   }
 
   get ready() {
@@ -347,6 +364,25 @@ export class Renderer {
       entries: [
         { binding: 0, resource: { buffer: this.post } },
         { binding: 1, resource: { buffer: this.accum } },
+        { binding: 2, resource: this.bloomA.createView() },
+        { binding: 3, resource: this.sampler },
+      ],
+    });
+    this.previewGroup = d.createBindGroup({
+      layout: this.previewPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.previewParams } },
+        { binding: 1, resource: { buffer: this.pool } },
+        { binding: 2, resource: this.brickTex.createView() },
+        { binding: 3, resource: { buffer: this.materials } },
+        { binding: 4, resource: { buffer: this.previewBuf! } },
+      ],
+    });
+    this.presentPreview = d.createBindGroup({
+      layout: this.presentPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.post } },
+        { binding: 1, resource: { buffer: this.previewBuf! } },
         { binding: 2, resource: this.bloomA.createView() },
         { binding: 3, resource: this.sampler },
       ],
@@ -518,6 +554,35 @@ export class Renderer {
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
     pass.setPipeline(this.presentPipeline);
     pass.setBindGroup(0, denoise ? this.presentDenoised! : this.presentGroup!);
+    pass.draw(3);
+    pass.end();
+  }
+
+  /**
+   * Draw the model view (flat shading, edges, ground grid) to a texture view. The shading
+   * pass only runs again when the camera, scene or size changed since the last call.
+   */
+  presentModel(encoder: GPUCommandEncoder, target: GPUTextureView) {
+    if (!this.ready || !this.previewGroup || !this.presentPreview) return;
+    if (this.previewVersion !== this.version) {
+      this.previewVersion = this.version;
+      this.writeParams(this.previewParams);
+      const pass = encoder.beginComputePass({ label: 'preview' });
+      pass.setPipeline(this.previewPipeline);
+      pass.setBindGroup(0, this.previewGroup);
+      pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
+      pass.end();
+    }
+    const buf = new ArrayBuffer(32);
+    const fv = new Float32Array(buf), uv = new Uint32Array(buf);
+    uv.set([this.width, this.height], 0);
+    fv.set([1, 1], 2);
+    uv[4] = 0;
+    fv.set([2.2, 0, 0], 5);
+    this.device.queue.writeBuffer(this.post, 0, buf);
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
+    pass.setPipeline(this.presentPipeline);
+    pass.setBindGroup(0, this.presentPreview);
     pass.draw(3);
     pass.end();
   }

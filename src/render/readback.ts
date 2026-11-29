@@ -3,14 +3,16 @@
 
 import type { PostParams, Renderer } from './renderer';
 
-export async function readPixels(renderer: Renderer, post: PostParams): Promise<{ width: number; height: number; data: Uint8Array }> {
+/** model = the flat-shaded model view instead of the path-traced render. */
+export async function readPixels(renderer: Renderer, post: PostParams, model = false): Promise<{ width: number; height: number; data: Uint8Array }> {
   const device = renderer.device;
   const w = renderer.width, h = renderer.height;
   const target = device.createTexture({ size: [w, h], format: renderer.outputFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
   const rowBytes = Math.ceil((w * 4) / 256) * 256;
   const buf = device.createBuffer({ size: rowBytes * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const enc = device.createCommandEncoder();
-  renderer.present(enc, target.createView(), post);
+  if (model) renderer.presentModel(enc, target.createView());
+  else renderer.present(enc, target.createView(), post);
   enc.copyTextureToBuffer({ texture: target }, { buffer: buf, bytesPerRow: rowBytes }, [w, h]);
   device.queue.submit([enc.finish()]);
   await buf.mapAsync(GPUMapMode.READ);
