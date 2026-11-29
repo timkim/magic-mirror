@@ -3,7 +3,7 @@
 //! plus the selected node).
 
 use magic_prism::scene::{apply, mul_rot, pose_at};
-use magic_prism::vox::{Dict, Model, Node, Rot3, TransformFrame, VoxFile, IDENTITY};
+use magic_prism::vox::{decode_rotation, encode_rotation, Dict, Model, Node, Rot3, TransformFrame, VoxFile, IDENTITY};
 
 /// The group node holding the object at the end of `path`.
 pub fn parent_group(file: &VoxFile, path: &[i32]) -> Option<i32> {
@@ -76,7 +76,7 @@ pub fn pose(file: &VoxFile, node: i32, time: i32) -> Option<(Rot3, [i32; 3])> {
 }
 
 /// Set the key at `time` (adding it, or replacing one already there).
-fn put_key(file: &mut VoxFile, node: i32, time: i32, translation: [i32; 3], rotation: Rot3) {
+pub fn put_key(file: &mut VoxFile, node: i32, time: i32, translation: [i32; 3], rotation: Rot3) {
     let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) else { return };
     // A still object becomes animated: its one pose is dropped for the new key.
     if !frames.iter().any(|f| f.frame.is_some()) {
@@ -118,10 +118,64 @@ pub fn delete_key(file: &mut VoxFile, node: i32, time: i32) {
     frames.retain(|f| f.frame != Some(time));
 }
 
-/// Stop animating: the object stays still in its pose at `time`.
+/// Stop animating and delete the keys: the object stays still in its pose at `time`.
 pub fn clear_keys(file: &mut VoxFile, node: i32, time: i32) {
     let Some((r, t)) = pose(file, node, time) else { return };
     set_position(file, node, t, Some(r));
+    if let Some(n) = file.nodes.get_mut(&node) {
+        n.attrs_mut().remove(PARKED);
+    }
+}
+
+/// Node attribute holding keys while animation is switched off (the stopwatch), as
+/// "frame,x,y,z,rotation;…". MagicaVoxel ignores it.
+const PARKED: &str = "_mm_keys";
+
+/// Keys put aside by switching the stopwatch off.
+pub fn parked_keys(file: &VoxFile, node: i32) -> Vec<(i32, [i32; 3], Rot3)> {
+    let Some(s) = file.nodes.get(&node).and_then(|n| n.attrs().get(PARKED)) else { return vec![] };
+    s.split(';')
+        .filter_map(|k| {
+            let v: Vec<i64> = k.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 5).then(|| (v[0] as i32, [v[1] as i32, v[2] as i32, v[3] as i32], decode_rotation(v[4] as u8)))
+        })
+        .collect()
+}
+
+/// Stopwatch off: keep the keys aside and hold the pose at `time`.
+pub fn park_keys(file: &mut VoxFile, node: i32, time: i32) {
+    let Some(Node::Transform { frames, .. }) = file.nodes.get(&node) else { return };
+    let text: Vec<String> = frames
+        .iter()
+        .filter_map(|f| f.frame.map(|fr| format!("{},{},{},{},{}", fr, f.translation[0], f.translation[1], f.translation[2], encode_rotation(&f.rotation))))
+        .collect();
+    let Some((r, t)) = pose(file, node, time) else { return };
+    set_position(file, node, t, Some(r));
+    if let Some(n) = file.nodes.get_mut(&node) {
+        n.attrs_mut().insert(PARKED.into(), text.join(";"));
+    }
+}
+
+/// Stopwatch back on: the kept keys return. False if there were none.
+pub fn unpark_keys(file: &mut VoxFile, node: i32) -> bool {
+    let keys = parked_keys(file, node);
+    if let Some(n) = file.nodes.get_mut(&node) {
+        n.attrs_mut().remove(PARKED);
+    }
+    if keys.is_empty() {
+        return false;
+    }
+    let keys: Vec<(i32, [i32; 3], Option<Rot3>)> = keys.into_iter().map(|(f, t, r)| (f, t, Some(r))).collect();
+    set_animation(file, node, &keys);
+    true
+}
+
+/// A key's position and rotation (for copying).
+pub fn key_value(file: &VoxFile, node: i32, frame: i32) -> Option<([i32; 3], Rot3)> {
+    match file.nodes.get(&node) {
+        Some(Node::Transform { frames, .. }) => frames.iter().find(|f| f.frame == Some(frame)).map(|f| (f.translation, f.rotation)),
+        _ => None,
+    }
 }
 
 /// Move keys in time: `moves` maps old frame -> new frame. Keys landing on a frame that keeps
@@ -456,5 +510,24 @@ mod key_tests {
         add_key(&mut f, n, 3);
         clear_keys(&mut f, n, 3);
         assert!(!is_animated(&f, n));
+    }
+
+    #[test]
+    fn stopwatch_keeps_keys() {
+        let mut f = scene();
+        let n = first_object(&f);
+        add_key(&mut f, n, 0);
+        translate(&mut f, &[n], [0, 0, 6], 10);
+        let before = pose(&f, n, 10).unwrap();
+        park_keys(&mut f, n, 5);
+        assert!(!is_animated(&f, n));
+        assert_eq!(parked_keys(&f, n).len(), 2);
+        // Survives a save and load.
+        let bytes = magic_prism::vox_write::save(&std::fs::read("../../test-scenes/01-diffuse.vox").unwrap(), &f, &magic_prism::vox_write::Changes { graph: true, ..Default::default() });
+        let mut g = magic_prism::vox::parse(&bytes).unwrap();
+        assert!(unpark_keys(&mut g, n));
+        assert_eq!(key_frames(&g, n), vec![0, 10]);
+        assert_eq!(pose(&g, n, 10).unwrap(), before);
+        assert!(parked_keys(&g, n).is_empty());
     }
 }
