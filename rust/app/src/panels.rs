@@ -687,8 +687,15 @@ impl MirrorApp {
             if let Some(s) = &self.scene {
                 ui.label(theme::dim(format!("{} voxels · loaded in {:.2}s", group_digits(s.baker.grid.voxel_count), s.load_seconds)));
             }
+            let newer = self.newer.lock().unwrap().clone();
+            if let Some(n) = newer {
+                if ui.link(RichText::new(format!("Magic Mirror {} is out: download", n.version)).small()).on_hover_text(&n.url).clicked() {
+                    crate::update::open_url(&n.url);
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(theme::dim(self.renderer.adapter_name.clone()));
+                ui.label(theme::dim(concat!("v", env!("CARGO_PKG_VERSION"))));
                 if self.frame_ms < 100.0 {
                     ui.label(theme::dim(format!("{:.0} fps", 1000.0 / self.frame_ms.max(0.1))));
                 }

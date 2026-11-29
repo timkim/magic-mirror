@@ -1,0 +1,52 @@
+# Publishes a Windows release when a version tag is pushed (e.g. v0.2.0, matching
+# rust/app/Cargo.toml): the installer, plus magic-mirror.exe and prism.exe on their own.
+# The app checks the latest release at startup and offers the download.
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: The tag matches the app's version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path app/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { Write-Error "Tag ${{ github.ref_name }} doesn't match app/Cargo.toml version $v"; exit 1 }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - run: cargo build --release --locked --workspace
+      - run: cargo test --release --locked --workspace
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" app\installer\magic-mirror.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          **Install:** download MagicMirror-Setup-$env:VERSION.exe below and run it (installs for you only, no admin rights needed). It adds Magic Mirror to the Start menu and can open .vox files by double-click.
+
+          magic-mirror.exe runs on its own without installing; prism.exe is the render farm worker and command-line renderer.
+          "@
+          gh release create "${{ github.ref_name }}" --title "Magic Mirror $env:VERSION" --notes $notes `
+            "target/installer/MagicMirror-Setup-$env:VERSION.exe" target/release/magic-mirror.exe target/release/prism.exe

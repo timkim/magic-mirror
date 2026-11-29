@@ -132,6 +132,7 @@ pub struct MirrorApp {
     /// the grab point, and how far it has moved so far.
     pub moving: Option<Moving>,
     pub export: Option<crate::export::Export>,
+    pub newer: std::sync::Arc<std::sync::Mutex<Option<crate::update::Newer>>>,
     /// The last export's file or folder, for "Show".
     pub exported: Option<PathBuf>,
     pub export_scale: f64,
@@ -199,6 +200,7 @@ impl MirrorApp {
             folded: Folded { assistant: cc.egui_ctx.input(|i| i.viewport().monitor_size).is_none_or(|m| m.x < 1800.0), ..Default::default() },
             moving: None,
             export: None,
+            newer: crate::update::check(),
             exported: None,
             export_scale: 1.0,
             export_range: (0, -1),
