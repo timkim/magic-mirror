@@ -131,6 +131,11 @@ pub struct MirrorApp {
     /// An object being dragged in the world view: the snapshot for undo, the plane height and
     /// the grab point, and how far it has moved so far.
     pub moving: Option<Moving>,
+    pub export: Option<crate::export::Export>,
+    /// The last export's file or folder, for "Show".
+    pub exported: Option<PathBuf>,
+    pub export_scale: f64,
+    pub export_range: (i32, i32),
     /// A Select-mode drag: where it started and the selection before it.
     pub select_start: Option<(crate::edit::Target, std::collections::HashSet<[i32; 3]>)>,
     title: String,
@@ -193,6 +198,10 @@ impl MirrorApp {
             // The assistant column starts folded on smaller screens.
             folded: Folded { assistant: cc.egui_ctx.input(|i| i.viewport().monitor_size).is_none_or(|m| m.x < 1800.0), ..Default::default() },
             moving: None,
+            export: None,
+            exported: None,
+            export_scale: 1.0,
+            export_range: (0, -1),
             select_start: None,
             title: String::new(),
             confirm_close: false,
@@ -745,6 +754,65 @@ impl MirrorApp {
         self.say("Pasted as a new model");
     }
 
+    /// The scene as a .vox in memory, edits included (nothing is written to disk).
+    fn current_vox(&self) -> Option<Vec<u8>> {
+        let s = self.scene.as_ref()?;
+        let changes = Changes {
+            models: self.editor.changed_models.clone(),
+            palette: self.palette_dirty,
+            cameras: false,
+            layers: self.layers_dirty,
+            graph: self.editor.changed_graph,
+            render_objects: false,
+        };
+        Some(vox_write::save(&s.bytes, &s.baker.file, &changes))
+    }
+
+    fn start_export(&mut self, target: crate::export::Target) {
+        let Some(vox) = self.current_vox() else { return };
+        let mut settings = Snapshot(self.settings.0.clone());
+        settings.set("anim.frame", serde_json::json!(self.time));
+        let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
+        let samples = self.settings.num("anim.exportSamples", 256.0).max(1.0) as u32;
+        self.export = Some(crate::export::Export::start(vox, settings, hdr, target, samples, self.export_scale));
+    }
+
+    /// Render the current frame at full size and save it as a PNG.
+    pub fn save_image(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let stem = s.name.trim_end_matches(".vox").to_string();
+        let name = if self.timeline_end() > 0 { format!("{stem}_{:04}.png", self.time) } else { format!("{stem}.png") };
+        if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name(&name).save_file() {
+            self.start_export(crate::export::Target::Image(p));
+        }
+    }
+
+    /// Render frames to numbered PNGs in a folder, then a video.
+    pub fn render_animation(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let name = magic_prism::coordinator::safe_name(&s.name);
+        let end = self.timeline_end();
+        let (first, last) = (self.export_range.0.clamp(0, end), if self.export_range.1 < 0 { end } else { self.export_range.1.clamp(0, end) });
+        if let Some(dir) = rfd::FileDialog::new().set_title("Folder for the frames").pick_folder() {
+            self.start_export(crate::export::Target::Animation { dir, name, first, last: last.max(first) });
+        }
+    }
+
+    fn finish_export(&mut self, ctx: &egui::Context) {
+        let Some(e) = &mut self.export else { return };
+        ctx.request_repaint_after(Duration::from_millis(200));
+        if let Some(r) = e.poll() {
+            self.export = None;
+            match r {
+                Ok((msg, path)) => {
+                    self.exported = Some(path);
+                    self.say(msg);
+                }
+                Err(e) => self.say(e),
+            }
+        }
+    }
+
     pub fn set_layer_hidden(&mut self, layer: i32, hidden: bool) {
         if let Some(s) = &mut self.scene {
             crate::objects::set_layer_hidden(&mut s.baker.file, layer, hidden);
@@ -950,6 +1018,7 @@ impl eframe::App for MirrorApp {
         self.finish_loading();
         self.finish_hdr();
         let ctx = ui.ctx().clone();
+        self.finish_export(&ctx);
         self.handle_close(&ctx);
         self.keys(&ctx);
         // Tool calls from the assistant run here, between frames.
