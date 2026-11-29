@@ -66,7 +66,7 @@ export const lightingFeature: Feature = {
   settings: [
     {
       id: 'sun',
-      slot: 'rail',
+      slot: 'left',
       label: 'Sun',
       defs: [
         { key: 'sun.enabled', label: 'Sun', type: 'bool', default: true },
@@ -80,7 +80,7 @@ export const lightingFeature: Feature = {
     },
     {
       id: 'sky',
-      slot: 'rail',
+      slot: 'left',
       label: 'Sky',
       defs: [
         {

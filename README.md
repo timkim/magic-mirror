@@ -65,7 +65,7 @@ Editing works like MagicaVoxel: a **world view** where you pick and arrange obje
 - **Double-click a model** (or Tab, or pick a tool) to edit its voxels. Its outline turns dashed, everything else dims, and the breadcrumb at the bottom-left of the view says **Editing voxels**.
 - **Esc** steps back out one level: stop editing, then close the group, then deselect. The breadcrumb (Scene › group › model) shows where you are; click any part of it to jump back there.
 
-The palette is the column at the far left, and the tool column next to it (three buttons wide) holds the modes, brushes, mirroring and the current colour, with Layers underneath. A tool picked while nothing is being edited is remembered (outlined) for when you start. The timeline sits above the viewport and the Camera, Sun and Sky settings in a rail below it (click its title to fold it away). Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Scene, File render settings, the library, the remaining render settings and the farm.
+The palette is the column at the far left, and the tool column next to it (three buttons wide) holds the modes, brushes, mirroring and the current colour, with Layers underneath. A tool picked while nothing is being edited is remembered (outlined) for when you start. The Sun and Sky settings sit under the palette. The timeline is above the viewport and the Camera settings in a rail below it (click its title to fold it away). Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Scene, File render settings, the library, the remaining render settings and the farm.
 
 | Do this | How |
 |---|---|
