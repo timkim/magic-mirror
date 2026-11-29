@@ -122,6 +122,54 @@ export class SparseGrid {
     return slot;
   }
 
+  /**
+   * The lamp list for the path tracer (\`lamps\` in pathtrace.wgsl.ts): glowing voxels with at least
+   * one face open to air or a see-through voxel, picked in proportion to their power. Entry 0 is
+   * (count, total power, 0, 0), then (cell x, y, z, cumulative power fraction). Same as Grid::lamps in Rust.
+   */
+  lamps(materials: Float32Array): Float32Array {
+    const power = new Float32Array(256);
+    const clear = new Uint8Array(256);
+    for (let i = 1; i < 256; i++) {
+      const o = i * 16;
+      if (materials[o + 4] === 3 && materials[o + 7] > 0) {
+        power[i] = (0.2126 * materials[o] + 0.7152 * materials[o + 1] + 0.0722 * materials[o + 2]) * materials[o + 7] * 2 ** materials[o + 9];
+      }
+      clear[i] = materials[o + 11] > 0 ? 1 : 0;
+    }
+    const out: number[] = [0, 0, 0, 0];
+    let total = 0;
+    const MAX = 2_000_000;
+    const [bx, by, bz] = this.bdims;
+    const open = (x: number, y: number, z: number) => {
+      if (x < 0 || y < 0 || z < 0) return true;
+      const n = this.get(x, y, z);
+      return n === 0 || clear[n] === 1;
+    };
+    outer: for (let k = 0; k < bz; k++)
+      for (let j = 0; j < by; j++)
+        for (let i = 0; i < bx; i++) {
+          const m = this.map[i + bx * (j + by * k)];
+          if (m === 0) continue;
+          const base = (m - 1) * BRICK_VOXELS;
+          for (let v = 0; v < 512; v++) {
+            const id = this.pool[base + v];
+            if (id === 0 || power[id] <= 0) continue;
+            const x = i * 8 + (v & 7), y = j * 8 + ((v >> 3) & 7), z = k * 8 + (v >> 6);
+            if (!(open(x - 1, y, z) || open(x + 1, y, z) || open(x, y - 1, z) || open(x, y + 1, z) || open(x, y, z - 1) || open(x, y, z + 1))) continue;
+            total += power[id];
+            out.push(x, y, z, total);
+            if (out.length / 4 > MAX) break outer;
+          }
+        }
+    const n = out.length / 4 - 1;
+    for (let e = 1; e <= n; e++) out[e * 4 + 3] /= total;
+    if (n > 0) out[out.length - 1] = 1;
+    out[0] = n;
+    out[1] = total;
+    return new Float32Array(out);
+  }
+
   /** Bricks with voxels in them. */
   get bricksUsed() {
     return this.slots - this.free.length;

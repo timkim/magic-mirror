@@ -33,6 +33,71 @@ impl Grid {
         Ok(Grid { origin, dims, bdims, map: vec![0; n], pool: vec![], voxel_count: 0, counts: vec![], free: vec![] })
     }
 
+    /// The lamp list for the path tracer (`lamps` in pathtrace.wgsl.ts): glowing voxels with at
+    /// least one face open to air or a see-through voxel, picked in proportion to their power.
+    /// Entry 0 is (count, total power, 0, 0), then (cell x, y, z, cumulative power fraction).
+    pub fn lamps(&self, materials: &[f32]) -> Vec<f32> {
+        let mat = |i: u8| &materials[i as usize * 16..i as usize * 16 + 16];
+        let mut power = [0f32; 256];
+        let mut clear = [false; 256];
+        for i in 1..256 {
+            let m = mat(i as u8);
+            if m[4] == 3.0 && m[7] > 0.0 {
+                power[i] = (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) * m[7] * m[9].exp2();
+            }
+            clear[i] = m[11] > 0.0;
+        }
+        let mut out = vec![0f32; 4];
+        let mut total = 0f64;
+        const MAX: usize = 2_000_000;
+        let [bx, by, bz] = self.bdims;
+        'all: for k in 0..bz {
+            for j in 0..by {
+                for i in 0..bx {
+                    let m = self.map[i + bx * (j + by * k)];
+                    if m == 0 {
+                        continue;
+                    }
+                    let base = (m as usize - 1) * 512;
+                    for v in 0..512 {
+                        let id = self.pool[base + v];
+                        if id == 0 || power[id as usize] <= 0.0 {
+                            continue;
+                        }
+                        let (x, y, z) = (i * 8 + (v & 7), j * 8 + ((v >> 3) & 7), k * 8 + (v >> 6));
+                        let open = |dx: i64, dy: i64, dz: i64| {
+                            let (nx, ny, nz) = (x as i64 + dx, y as i64 + dy, z as i64 + dz);
+                            if nx < 0 || ny < 0 || nz < 0 {
+                                return true;
+                            }
+                            let n = self.get(nx as usize, ny as usize, nz as usize);
+                            n == 0 || clear[n as usize]
+                        };
+                        if !(open(-1, 0, 0) || open(1, 0, 0) || open(0, -1, 0) || open(0, 1, 0) || open(0, 0, -1) || open(0, 0, 1)) {
+                            continue;
+                        }
+                        total += power[id as usize] as f64;
+                        out.extend_from_slice(&[x as f32, y as f32, z as f32, total as f32]);
+                        if out.len() / 4 > MAX {
+                            break 'all;
+                        }
+                    }
+                }
+            }
+        }
+        let n = out.len() / 4 - 1;
+        for e in out.chunks_mut(4).skip(1) {
+            e[3] = (e[3] as f64 / total) as f32;
+        }
+        if n > 0 {
+            let last = out.len() - 1;
+            out[last] = 1.0;
+        }
+        out[0] = n as f32;
+        out[1] = total as f32;
+        out
+    }
+
     /// Slots handed out so far (the pool is slots × 512 bytes).
     pub fn slots(&self) -> usize {
         self.counts.len()
