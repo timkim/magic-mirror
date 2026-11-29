@@ -8,8 +8,8 @@ import FileRenderSettings from './ui/FileRenderSettings.svelte';
 export const sceneInfoFeature: Feature = {
   id: 'sceneInfo',
   ui: [
-    { slot: 'left', title: 'Scene', component: SceneInfo, order: -1 },
-    { slot: 'left', title: 'File render settings', component: FileRenderSettings, order: 10, collapsed: true },
+    { slot: 'right', title: 'Scene', component: SceneInfo, order: -37 },
+    { slot: 'right', title: 'File render settings', component: FileRenderSettings, order: -36, collapsed: true },
   ],
   init(app) {
     // Keep the frame setting's range in step with the open animation.

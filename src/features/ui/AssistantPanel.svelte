@@ -40,7 +40,7 @@
   const canUndo = (m: Message) => m.undoFrom !== undefined && m.undoTo !== undefined && m.undoTo > m.undoFrom && $history.count === m.undoTo;
 </script>
 
-<div class="grid gap-2 text-xs">
+<div class="flex h-full min-h-0 flex-col gap-2 text-xs">
   <div class="flex items-center gap-1.5 text-muted-foreground">
     <span class="size-2 rounded-full {$bridge.state === 'ready' ? 'bg-emerald-500' : $bridge.state === 'connecting' ? 'bg-amber-500' : 'bg-red-500'}"></span>
     <span class="flex-1 truncate">
@@ -81,7 +81,7 @@
     </div>
   {/if}
 
-  <div bind:this={list} class="grid max-h-[min(55vh,480px)] min-h-24 content-start gap-2 overflow-y-auto rounded-md border border-border p-2">
+  <div bind:this={list} class="grid min-h-24 flex-1 content-start gap-2 overflow-y-auto rounded-md border border-border p-2">
     {#if view.length === 0}
       <p class="m-0 text-muted-foreground">Ask Claude to change the scene, e.g. “add a lighthouse on the hill”, “make the windows glow”, or “slow orbit, golden hour, 60 frames”.</p>
     {/if}
