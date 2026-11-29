@@ -71,6 +71,15 @@ impl Lens {
     }
 }
 
+/// Where a ray meets the horizontal plane at height z.
+fn plane_hit(o: [f64; 3], d: [f64; 3], z: f64) -> Option<[f64; 2]> {
+    if d[2].abs() < 1e-6 {
+        return None;
+    }
+    let t = (z - o[2]) / d[2];
+    (t > 0.0).then(|| [o[0] + d[0] * t, o[1] + d[1] * t])
+}
+
 impl MirrorApp {
     /// Point egui at a renderer texture, re-registering it when it was recreated.
     fn show_texture(frame: &eframe::Frame, shown: &mut crate::app::Shown, view: Option<eframe::wgpu::TextureView>, size: (u32, u32), filter: eframe::wgpu::FilterMode) -> Option<egui::TextureId> {
@@ -212,7 +221,58 @@ impl MirrorApp {
             self.upload(&boxes);
             return;
         }
-        // World and group levels: click selects, double-click goes in.
+        // World and group levels: drag an object to move it (Alt: up and down).
+        if response.drag_started_by(PointerButton::Primary) {
+            if let Some(start) = response.interact_pointer_pos() {
+                let (o, d) = lens.ray(start);
+                if let Some(n) = self.editor.pick_object(&scene.baker, o, d) {
+                    self.editor.selected = Some(n);
+                    let mut path = self.editor.focus.clone();
+                    path.push(n);
+                    let z = scene.bounds.get(&n).map(|b| b.0[2] as f64).unwrap_or(0.0);
+                    let grab = plane_hit(o, d, z).unwrap_or([0.0; 2]);
+                    self.moving = Some(crate::app::Moving { snapshot: self.editor.snapshot(&scene.baker.file), path, z, grab, moved: [0; 3], start });
+                }
+            }
+        }
+        if let (Some(m), Some(p)) = (&self.moving, response.interact_pointer_pos()) {
+            if response.dragged_by(PointerButton::Primary) {
+                let alt = ui.input(|i| i.modifiers.alt);
+                let mut want = m.moved;
+                if alt {
+                    // World units per screen point at the grab height, roughly.
+                    let per_point = if lens.cam.orthographic { 2.0 * lens.cam.scale / lens.rect.height() as f64 } else { 2.0 * lens.cam.scale * self.settings.num("cam.distance", 100.0) / lens.rect.height() as f64 };
+                    want[2] = (-(p.y - m.start.y) as f64 * per_point).round() as i32;
+                } else {
+                    let (o, d) = lens.ray(p);
+                    if let Some(h) = plane_hit(o, d, m.z) {
+                        want[0] = (h[0] - m.grab[0]).round() as i32;
+                        want[1] = (h[1] - m.grab[1]).round() as i32;
+                    }
+                }
+                let step = [want[0] - m.moved[0], want[1] - m.moved[1], want[2] - m.moved[2]];
+                if step != [0; 3] {
+                    let path = m.path.clone();
+                    let time = self.time;
+                    crate::objects::translate(&mut self.scene.as_mut().unwrap().baker.file, &path, step, time);
+                    self.moving.as_mut().unwrap().moved = want;
+                    self.graph_changed(false);
+                }
+            }
+        }
+        if self.moving.is_some() && ui.input(|i| i.pointer.primary_released()) {
+            let m = self.moving.take().unwrap();
+            if m.moved != [0; 3] {
+                let s = self.scene.as_mut().unwrap();
+                self.editor.commit_graph(m.snapshot, &s.baker.file);
+                if self.regrid_pending {
+                    self.regrid();
+                }
+            }
+            return;
+        }
+        let Some(scene) = &mut self.scene else { return };
+        // Click selects, double-click goes in.
         if response.clicked_by(PointerButton::Primary) || response.double_clicked() {
             let picked = pointer.and_then(|p| {
                 let (o, d) = lens.ray(p);

@@ -214,14 +214,17 @@ What it does so far:
 - **Model and Render views** (keys 1 and 2). The Model view is redrawn only when something changes; the Render view path-traces progressively through the camera's frame, adding as many samples per screen refresh as keeps the window smooth, and stops at the sample limit. Only the camera moves in the Render view.
 - **MagicaVoxel's world view:** click selects a group or model, double-click goes in (opens a group, or starts editing a model's voxels), Esc or Tab goes back out; the breadcrumb at the top left shows where you are. The outliner does the same.
 - **Voxel editing:** Attach, Erase, Paint (A, E, P) with the Voxel, Face and Box brushes (V, G, B), mirror on X, Y and Z, and undo and redo (Ctrl+Z, Ctrl+Y). Rotated and shared models edit in their own coordinates; every copy updates.
+- **Model commands** while editing: Fill, Paint all, Clear, Hollow, turn 90° around Z, Flip and Loop on X, Y and Z, all undoable.
+- **Objects** in the world view: drag to move (Alt+drag: up and down), arrow keys and Page Up/Down to nudge (Shift: 10), Ctrl+D duplicate, Del delete, H hide, and New model (32 × 32 × 32 at the camera's target, opened for editing). All undoable. When something moves outside the scene's bounds the grid is rebuilt when you let go.
+- **Layers** (tool column): show, hide and rename.
 - **Palette:** pick the brush colour, or change a palette colour.
-- **Saving** (Ctrl+S, Ctrl+Shift+S to save as): only the models, palette and camera slots you changed are rewritten; everything else is copied byte for byte, so MagicaVoxel reads it exactly as it wrote it. Unsaved changes are marked in the title and asked about before closing or opening another file.
+- **Saving** (Ctrl+S, Ctrl+Shift+S to save as): only the models, palette, layers and camera slots you changed are rewritten; everything else is copied byte for byte. When objects were added, moved or removed, the scene graph is written again depth-first with ids renumbered in chunk order (MagicaVoxel silently drops parts of a graph that isn't), keeping every node's original keys. Unsaved changes are marked in the title and asked about before closing or opening another file.
 - **The file's render settings and cameras:** sun, sky, atmosphere, fog, lens, film, bloom, bounce and ground come from the .vox, and the view from camera slot 0. The camera rail has Perspective, Orthographic and Isometric, framing, and slots 0-9: click to load, Shift+click (or the bookmark, then a slot) to store the view; stored slots are saved in the .vox for MagicaVoxel too.
 - **Timeline:** play and pause (Space), step (`,` and `.`), FPS, loop, and samples per frame while playing in the Render view. Only what moved is re-uploaded.
 - **HDR skies:** Sky → HDR image → Open HDR.
 - **Render farm,** built in: **Start the farm** runs the coordinator inside the app (frames and the finished video go to Documents/Magic Mirror farm, or a folder you pick); **Send to farm** sends the open scene (and its HDR) as a job and shows its progress; **Work for the farm** renders frames on this PC. Other PCs join with `prism http://<this-pc>:8080`. Same protocol as the Node coordinator, the web app and `prism`, so they all mix.
 
-Not there yet: layers, the pattern brush and the rest of MagicaVoxel's edit commands, creating and moving models, camera keyframes, and the assistant. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
+Not there yet: the pattern brush, voxel selections and copy/paste, resizing models, camera keyframes, and the assistant. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
 
 ## How it's built
 
