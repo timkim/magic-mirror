@@ -414,7 +414,7 @@ impl MirrorApp {
                     Some(id)
                 });
                 if name == "delete_object" {
-                    self.editor.selected = None;
+                    self.editor.select_only(None);
                 }
                 if let Some(n) = new_id {
                     result = json!({ "object_id": n });

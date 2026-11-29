@@ -71,6 +71,27 @@ impl Lens {
     }
 }
 
+/// The move arrows' length on screen, in points.
+const ARROW: f32 = 72.0;
+const AXIS_COLOURS: [Color32; 3] = [Color32::from_rgb(0xe8, 0x4a, 0x4a), Color32::from_rgb(0x5c, 0xc8, 0x5c), Color32::from_rgb(0x4a, 0x84, 0xf0)];
+
+/// One move arrow: its world axis, where it starts and ends on screen, and screen points per voxel along it.
+struct Arrow {
+    axis: usize,
+    from: Pos2,
+    to: Pos2,
+    per_voxel: egui::Vec2,
+}
+
+impl Arrow {
+    fn near(&self, p: Pos2) -> bool {
+        let (a, b) = (self.from, self.to + (self.to - self.from).normalized() * 6.0);
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
+        (a + ab * t).distance(p) < 8.0
+    }
+}
+
 /// Where a ray meets the horizontal plane at height z.
 fn plane_hit(o: [f64; 3], d: [f64; 3], z: f64) -> Option<[f64; 2]> {
     if d[2].abs() < 1e-6 {
@@ -194,6 +215,7 @@ impl MirrorApp {
     }
 
     fn edit_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
+        let arrows = if response.drag_started_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
         let Some(scene) = &mut self.scene else { return };
         let pointer = response.hover_pos().or(response.interact_pointer_pos());
         if self.editor.editing.is_some() {
@@ -240,17 +262,32 @@ impl MirrorApp {
             self.upload(&boxes);
             return;
         }
-        // World and group levels: drag an object to move it (Alt: up and down).
+        // World and group levels: drag a move arrow to move the selection along that axis, or an
+        // object to slide it (and the rest of the selection) on the ground (Alt: up and down).
+        let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
         if response.drag_started_by(PointerButton::Primary) {
             if let Some(start) = response.interact_pointer_pos() {
                 let (o, d) = lens.ray(start);
-                if let Some(n) = self.editor.pick_object(&scene.baker, o, d) {
-                    self.editor.selected = Some(n);
-                    let mut path = self.editor.focus.clone();
-                    path.push(n);
-                    let z = scene.bounds.get(&n).map(|b| b.0[2] as f64).unwrap_or(0.0);
+                let arrow = arrows.into_iter().find(|a| a.near(start));
+                let picked = if arrow.is_some() { None } else { self.editor.pick_object(&scene.baker, o, d) };
+                if let Some(n) = picked {
+                    if !self.editor.objects().contains(&n) {
+                        if shift || ctrl {
+                            self.editor.select_add(n);
+                        } else {
+                            self.editor.select_only(Some(n));
+                        }
+                    }
+                }
+                let grabbed = arrow.as_ref().map(|a| a.axis).is_some() || picked.is_some();
+                if grabbed {
+                    let scene = self.scene.as_ref().unwrap();
+                    let z = picked.or(self.editor.selected).and_then(|n| scene.bounds.get(&n)).map(|b| b.0[2] as f64).unwrap_or(0.0);
                     let grab = plane_hit(o, d, z).unwrap_or([0.0; 2]);
-                    self.moving = Some(crate::app::Moving { snapshot: self.editor.snapshot(&scene.baker.file), path, z, grab, moved: [0; 3], start });
+                    let paths = self.selected_paths();
+                    let axis = arrow.map(|a| (a.axis, a.per_voxel));
+                    self.moving = Some(crate::app::Moving { snapshot: self.editor.snapshot(&scene.baker.file), paths, axis, z, grab, moved: [0; 3], start });
+                    self.model_dirty = true;
                 }
             }
         }
@@ -258,7 +295,10 @@ impl MirrorApp {
             if response.dragged_by(PointerButton::Primary) {
                 let alt = ui.input(|i| i.modifiers.alt);
                 let mut want = m.moved;
-                if alt {
+                if let Some((axis, v)) = m.axis {
+                    want = [0; 3];
+                    want[axis] = ((p - m.start).dot(v) / v.length_sq()).round() as i32;
+                } else if alt {
                     // World units per screen point at the grab height, roughly.
                     let per_point = if lens.cam.orthographic { 2.0 * lens.cam.scale / lens.rect.height() as f64 } else { 2.0 * lens.cam.scale * self.settings.num("cam.distance", 100.0) / lens.rect.height() as f64 };
                     want[2] = (-(p.y - m.start.y) as f64 * per_point).round() as i32;
@@ -271,9 +311,11 @@ impl MirrorApp {
                 }
                 let step = [want[0] - m.moved[0], want[1] - m.moved[1], want[2] - m.moved[2]];
                 if step != [0; 3] {
-                    let path = m.path.clone();
+                    let paths = m.paths.clone();
                     let time = self.time;
-                    crate::objects::translate(&mut self.scene.as_mut().unwrap().baker.file, &path, step, time);
+                    for path in &paths {
+                        crate::objects::translate(&mut self.scene.as_mut().unwrap().baker.file, path, step, time);
+                    }
                     self.moving.as_mut().unwrap().moved = want;
                     self.graph_changed(false);
                 }
@@ -303,7 +345,13 @@ impl MirrorApp {
                     None => self.editor.exit(),
                 }
             } else {
-                self.editor.selected = picked;
+                // Shift + click adds, Ctrl + click adds or takes out, a plain click selects just that.
+                match picked {
+                    Some(n) if ctrl => self.editor.select_toggle(n),
+                    Some(n) if shift => self.editor.select_add(n),
+                    _ if shift || ctrl => {}
+                    p => self.editor.select_only(p),
+                }
             }
             self.model_dirty = true;
         }
@@ -313,10 +361,30 @@ impl MirrorApp {
         let Some(scene) = &self.scene else { return };
         let painter = ui.painter_at(lens.rect);
         let file = &scene.baker.file;
-        // The selected object.
+        // The selected objects (the main one brighter), and the move arrows.
         if self.editor.editing.is_none() {
+            for n in &self.editor.also {
+                if let Some((lo, hi)) = scene.bounds.get(n) {
+                    lens.cells(&painter, *lo, *hi, Stroke::new(1.0, theme::LIVE.gamma_multiply(0.6)));
+                }
+            }
             if let Some((lo, hi)) = self.editor.selected.and_then(|n| scene.bounds.get(&n)) {
                 lens.cells(&painter, *lo, *hi, Stroke::new(1.5, theme::LIVE));
+            }
+            let dragging = self.moving.as_ref().and_then(|m| m.axis).map(|a| a.0);
+            let hover = response.hover_pos();
+            for a in self.arrows(lens) {
+                let hot = dragging == Some(a.axis) || (dragging.is_none() && hover.is_some_and(|p| a.near(p)));
+                let c = if hot { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[a.axis] };
+                let dir = (a.to - a.from).normalized();
+                let side = egui::vec2(-dir.y, dir.x);
+                painter.line_segment([a.from, a.to], Stroke::new(4.5, Color32::from_black_alpha(140)));
+                painter.line_segment([a.from, a.to], Stroke::new(2.5, c));
+                let tip = a.to + dir * 12.0;
+                painter.add(egui::Shape::convex_polygon(vec![tip, a.to + side * 6.0, a.to - side * 6.0], c, Stroke::new(1.0, Color32::from_black_alpha(140))));
+            }
+            if !self.editor.also.is_empty() {
+                painter.text(lens.rect.right_top() + egui::vec2(-14.0, 12.0), egui::Align2::RIGHT_TOP, format!("{} objects selected", self.editor.also.len() + 1), egui::FontId::proportional(12.0), theme::LIVE);
             }
         }
         // The model being edited, the voxel selection, and the brush target.
@@ -396,14 +464,41 @@ impl MirrorApp {
         let hint = if self.editor.editing.is_some() {
             "Left: brush · Right: rotate · Esc: done"
         } else {
-            "Click: select · Double-click: open or edit · Right: rotate"
+            "Click: select · Shift/Ctrl + click: add/remove · Drag an arrow: move · Double-click: open or edit"
         };
         painter.text(lens.rect.left_bottom() + egui::vec2(14.0, -12.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(11.0), theme::DIM);
         if let Some(depth) = go_to {
             self.editor.editing = None;
             self.editor.focus.truncate(depth);
-            self.editor.selected = None;
+            self.editor.select_only(None);
             self.model_dirty = true;
         }
+    }
+
+    /// The move arrows for the selected objects, from the centre of their box. Arrows pointing
+    /// almost straight at the camera are left out.
+    fn arrows(&self, lens: &Lens) -> Vec<Arrow> {
+        let Some(scene) = &self.scene else { return vec![] };
+        if self.editor.editing.is_some() {
+            return vec![];
+        }
+        let boxes: Vec<_> = self.editor.objects().iter().filter_map(|n| scene.bounds.get(n).copied()).collect();
+        if boxes.is_empty() {
+            return vec![];
+        }
+        let lo = [0, 1, 2].map(|i| boxes.iter().map(|b| b.0[i]).min().unwrap() as f64);
+        let hi = [0, 1, 2].map(|i| boxes.iter().map(|b| b.1[i]).max().unwrap() as f64 + 1.0);
+        let c = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+        let Some(from) = lens.project(c) else { return vec![] };
+        let all: Vec<Arrow> = (0..3)
+            .filter_map(|axis| {
+                let mut e = c;
+                e[axis] += 1.0;
+                let v = lens.project(e)? - from;
+                (v.length() > 1e-4).then(|| Arrow { axis, from, to: from + v.normalized() * ARROW, per_voxel: v })
+            })
+            .collect();
+        let longest = all.iter().map(|a| a.per_voxel.length()).fold(0.0, f32::max);
+        all.into_iter().filter(|a| a.per_voxel.length() > 0.2 * longest).collect()
     }
 }

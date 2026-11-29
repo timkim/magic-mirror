@@ -82,7 +82,11 @@ pub struct Folded {
 
 pub struct Moving {
     pub snapshot: crate::edit::Snapshot,
-    pub path: Vec<i32>,
+    /// Every object being moved (open groups, then the object).
+    pub paths: Vec<Vec<i32>>,
+    /// Dragging one of the move arrows: the world axis, and screen points per voxel along it
+    /// (its on-screen direction). None: sliding on the ground plane, or up and down with Alt.
+    pub axis: Option<(usize, egui::Vec2)>,
     /// Height of the horizontal plane the object slides on, and where it was grabbed on it.
     pub z: f64,
     pub grab: [f64; 2],
@@ -623,6 +627,39 @@ impl MirrorApp {
         Some(p)
     }
 
+    /// Paths to every selected object.
+    pub fn selected_paths(&self) -> Vec<Vec<i32>> {
+        self.editor
+            .objects()
+            .into_iter()
+            .map(|n| {
+                let mut p = self.editor.focus.clone();
+                p.push(n);
+                p
+            })
+            .collect()
+    }
+
+    /// Change the scene graph with undo, once for every selected object: `f` gets the file and
+    /// each path, and returns what to select instead (None keeps it).
+    pub fn with_selected(&mut self, structure: bool, mut f: impl FnMut(&mut magic_prism::vox::VoxFile, &[i32]) -> Option<i32>) {
+        let paths = self.selected_paths();
+        let Some(s) = &mut self.scene else { return };
+        if paths.is_empty() {
+            return;
+        }
+        let snap = self.editor.snapshot(&s.baker.file);
+        let mut picked = vec![];
+        for p in &paths {
+            picked.push(f(&mut s.baker.file, p).or(p.last().copied()));
+        }
+        self.editor.commit_graph(snap, &s.baker.file);
+        let mut it = picked.into_iter().flatten();
+        self.editor.select_only(it.next());
+        self.editor.also = it.collect();
+        self.graph_changed(structure);
+    }
+
     /// Change the scene graph with undo: `f` gets the file and the selected path.
     pub fn with_graph(&mut self, structure: bool, f: impl FnOnce(&mut magic_prism::vox::VoxFile, &[i32], &[i32]) -> Option<i32>) {
         let path = self.selected_path().unwrap_or_default();
@@ -632,7 +669,7 @@ impl MirrorApp {
         let select = f(&mut s.baker.file, &path, &focus);
         self.editor.commit_graph(snap, &s.baker.file);
         if let Some(n) = select {
-            self.editor.selected = Some(n);
+            self.editor.select_only(Some(n));
         }
         self.graph_changed(structure);
     }
@@ -641,28 +678,30 @@ impl MirrorApp {
         if self.editor.selected.is_none() || self.editor.editing.is_some() {
             return;
         }
-        self.with_graph(true, |f, path, _| crate::objects::duplicate(f, path));
-        self.say("Duplicated: drag it, or use the arrow keys, to move it");
+        let n = self.editor.objects().len();
+        self.with_selected(true, crate::objects::duplicate);
+        self.say(if n > 1 { "Duplicated: drag the copies, or use the arrow keys, to move them" } else { "Duplicated: drag it, or use the arrow keys, to move it" });
     }
 
     pub fn delete_selected(&mut self) {
         if self.editor.selected.is_none() || self.editor.editing.is_some() {
             return;
         }
-        self.with_graph(true, |f, path, _| {
+        self.with_selected(true, |f, path| {
             crate::objects::delete(f, path);
             None
         });
-        self.editor.selected = None;
+        self.editor.select_only(None);
     }
 
     pub fn toggle_hidden(&mut self) {
         let Some(n) = self.editor.selected else { return };
         let Some(s) = &self.scene else { return };
+        // All take the main object's new state.
         let hidden = crate::objects::is_hidden(&s.baker.file, n);
-        self.with_graph(true, |f, _, _| {
-            crate::objects::set_hidden(f, n, !hidden);
-            Some(n)
+        self.with_selected(true, |f, path| {
+            crate::objects::set_hidden(f, *path.last()?, !hidden);
+            None
         });
     }
 
@@ -688,9 +727,9 @@ impl MirrorApp {
             return;
         }
         let time = self.time;
-        self.with_graph(false, |f, path, _| {
+        self.with_selected(false, |f, path| {
             crate::objects::translate(f, path, d, time);
-            path.last().copied()
+            None
         });
     }
 
