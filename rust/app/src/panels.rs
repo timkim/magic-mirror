@@ -58,6 +58,7 @@ impl MirrorApp {
                 let f = &mut self.folded;
                 for (flag, glyph, tip) in [
                     (&mut f.right, icons::SIDEBAR_SIMPLE, "Show or hide the right column"),
+                    (&mut f.assistant, icons::CHAT_CIRCLE, "Show or hide the assistant"),
                     (&mut f.rail, icons::CAMERA, "Show or hide the camera rail"),
                     (&mut f.timeline, icons::FILM_STRIP, "Show or hide the timeline"),
                     (&mut f.tools, icons::WRENCH, "Show or hide the tools"),

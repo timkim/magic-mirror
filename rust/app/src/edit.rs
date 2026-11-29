@@ -224,6 +224,7 @@ pub struct Editor {
     pub changed_graph: bool,
     /// Bumped on every edit, so views know to redraw.
     pub version: u64,
+    pending_reenter: Option<i32>,
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -355,6 +356,7 @@ impl Editor {
             changed_models: HashSet::new(),
             changed_graph: false,
             version: 0,
+            pending_reenter: None,
         }
     }
 
@@ -899,6 +901,63 @@ impl Editor {
     /// Before changing the scene graph.
     pub fn snapshot(&self, file: &VoxFile) -> Snapshot {
         Snapshot { nodes: file.nodes.clone(), models: file.models.len() }
+    }
+
+    /// Set voxels of any model (model coordinates, colour 0 erases) as one undoable step. Cells
+    /// outside the model are skipped. Returns the regions to upload and how many changed.
+    pub fn set_cells(&mut self, baker: &mut SceneBaker, model: usize, cells: &[([i32; 3], u8)]) -> (Vec<GridBox>, usize) {
+        let Some(m) = baker.file.models.get(model) else { return (vec![], 0) };
+        let size = m.size;
+        let current: HashMap<[i32; 3], u8> = m.voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])).collect();
+        let mut stroke = Stroke { model, cells: HashMap::new() };
+        for &(p, c) in cells {
+            if (0..3).any(|i| p[i] < 0 || p[i] >= size[i]) {
+                continue;
+            }
+            let old = current.get(&p).copied().unwrap_or(0);
+            match stroke.cells.get_mut(&p) {
+                Some(x) => x.1 = c,
+                None if old != c => {
+                    stroke.cells.insert(p, (old, c));
+                }
+                None => {}
+            }
+        }
+        stroke.cells.retain(|_, (o, n)| o != n);
+        let n = stroke.cells.len();
+        if n == 0 {
+            return (vec![], 0);
+        }
+        let boxes = self.replay(baker, &stroke, true);
+        self.undo.push(Step::Voxels(stroke));
+        self.redo.clear();
+        (boxes, n)
+    }
+
+    /// Record a whole-model change (e.g. a resize) with the scene graph around it, for undo.
+    pub fn commit_model(&mut self, before: Snapshot, model: usize, model_before: Model, file: &VoxFile) {
+        let after = file.models[model].clone();
+        self.undo.push(Step::Graph(GraphStep { before: before.nodes, after: file.nodes.clone(), models_before: before.models, added: vec![], model: Some((model, model_before, after)) }));
+        self.redo.clear();
+        self.changed_graph = true;
+        self.changed_models.insert(model);
+        self.version += 1;
+        if let Some(e) = &self.editing {
+            if e.model == model {
+                let node = e.node;
+                self.editing = None;
+                self.selection.clear();
+                // Re-index at the new size (the caller passes the baker again via `reenter`).
+                self.pending_reenter = Some(node);
+            }
+        }
+    }
+
+    /// After commit_model: start editing the same node again if it was being edited.
+    pub fn reenter(&mut self, baker: &SceneBaker) {
+        if let Some(n) = self.pending_reenter.take() {
+            self.start_editing(baker, n);
+        }
     }
 
     /// Resize the model being edited (1-256 per side), keeping its voxels where they are in the

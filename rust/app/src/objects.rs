@@ -136,6 +136,106 @@ pub fn add_model(file: &mut VoxFile, focus: &[i32], size: [i32; 3], at: [i32; 3]
     Some(transform)
 }
 
+/// Resize a model (1-256 per side). `offset` shifts the existing voxels inside the new box;
+/// every object using the model is moved so its voxels stay where they are in the world.
+pub fn resize_model(file: &mut VoxFile, m: usize, size: [i32; 3], offset: [i32; 3]) {
+    let size = size.map(|v| v.clamp(1, 256));
+    let old = file.models[m].size;
+    let model = &mut file.models[m];
+    model.size = size;
+    model.voxels = model
+        .voxels
+        .iter()
+        .filter_map(|v| {
+            let p = [v[0] as i32 + offset[0], v[1] as i32 + offset[1], v[2] as i32 + offset[2]];
+            (0..3).all(|i| p[i] >= 0 && p[i] < size[i]).then(|| [p[0] as u8, p[1] as u8, p[2] as u8, v[3]])
+        })
+        .collect();
+    // w = R(v - s/2) + t must not change for v' = v + offset: t' = t + R(s'/2 - s/2 - offset).
+    let shift = [0, 1, 2].map(|i| size[i] / 2 - old[i] / 2 - offset[i]);
+    let users: Vec<i32> = file
+        .nodes
+        .iter()
+        .filter_map(|(id, n)| match n {
+            Node::Transform { child, .. } => match file.nodes.get(child) {
+                Some(Node::Shape { models, .. }) if models.iter().any(|x| x.0 as usize == m) => Some(*id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for id in users {
+        if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&id) {
+            for f in frames.iter_mut() {
+                let d = apply(&f.rotation, shift);
+                for (t, x) in f.translation.iter_mut().zip(d) {
+                    *t += x;
+                }
+            }
+        }
+    }
+}
+
+pub fn set_name(file: &mut VoxFile, node: i32, name: &str) {
+    if let Some(n) = file.nodes.get_mut(&node) {
+        n.attrs_mut().insert("_name".into(), name.into());
+    }
+}
+
+pub fn set_layer(file: &mut VoxFile, node: i32, layer: i32) {
+    if let Some(Node::Transform { layer: l, .. }) = file.nodes.get_mut(&node) {
+        *l = layer.clamp(0, 15);
+    }
+}
+
+/// Quarter turns about Z (positive = counter-clockwise from above), in place.
+pub fn rotate_z(file: &mut VoxFile, node: i32, quarters: i32) {
+    let q = quarters.rem_euclid(4);
+    let turn: Rot3 = [0, -1, 0, 1, 0, 0, 0, 0, 1];
+    if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) {
+        for f in frames.iter_mut() {
+            for _ in 0..q {
+                f.rotation = mul_rot(&turn, &f.rotation);
+            }
+        }
+    }
+}
+
+/// Place an object at a position (in its parent's frame), dropping its keyframes.
+pub fn set_position(file: &mut VoxFile, node: i32, pos: [i32; 3], rotation: Option<Rot3>) {
+    if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) {
+        let mut f = frames.first().cloned().unwrap_or(TransformFrame { rotation: IDENTITY, translation: [0; 3], frame: None, raw: Dict::new() });
+        f.translation = pos;
+        f.frame = None;
+        f.raw.remove("_f");
+        if let Some(r) = rotation {
+            f.rotation = r;
+        }
+        *frames = vec![f];
+    }
+}
+
+/// Position keyframes: (frame, position, rotation).
+pub fn set_animation(file: &mut VoxFile, node: i32, keys: &[(i32, [i32; 3], Option<Rot3>)]) {
+    if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) {
+        let base = frames.first().cloned();
+        let mut out: Vec<TransformFrame> = keys
+            .iter()
+            .map(|&(frame, pos, rot)| TransformFrame {
+                rotation: rot.or(base.as_ref().map(|b| b.rotation)).unwrap_or(IDENTITY),
+                translation: pos,
+                frame: Some(frame),
+                raw: Dict::new(),
+            })
+            .collect();
+        out.sort_by_key(|f| f.frame);
+        out.dedup_by_key(|f| f.frame);
+        if !out.is_empty() {
+            *frames = out;
+        }
+    }
+}
+
 pub fn is_hidden(file: &VoxFile, node: i32) -> bool {
     file.nodes.get(&node).is_some_and(|n| n.attrs().get("_hidden").is_some_and(|v| v == "1"))
 }

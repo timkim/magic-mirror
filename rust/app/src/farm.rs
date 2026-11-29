@@ -111,6 +111,30 @@ impl Farm {
         });
     }
 
+    /// The coordinator's address.
+    pub fn url(&self) -> String {
+        self.base()
+    }
+
+    /// The coordinator's last status (jobs and workers), or why it couldn't be reached.
+    pub fn status_value(&mut self) -> Value {
+        self.last_poll = None;
+        self.poll();
+        match &*self.status.lock().unwrap() {
+            Ok(v) => v.clone(),
+            Err(e) => json!({ "error": format!("Can't reach the coordinator at {}: {e}", self.base()) }),
+        }
+    }
+
+    /// Send a job (for the assistant).
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_job(&mut self, name: &str, vox: &[u8], settings: &Snapshot, first: i32, last: i32, samples: u32, scale: f64, hdr: Option<Vec<u8>>) {
+        let (f, l, sm, sc) = (self.first, self.last, self.samples, self.scale);
+        (self.first, self.last, self.samples, self.scale) = (first, last.max(first), samples.max(1), scale);
+        self.send(&JobScene { name, vox, settings, last_frame: last, hdr: hdr.as_deref() });
+        (self.first, self.last, self.samples, self.scale) = (f, l, sm, sc);
+    }
+
     fn send(&mut self, scene: &JobScene) {
         let base = self.base();
         let spec = json!({
