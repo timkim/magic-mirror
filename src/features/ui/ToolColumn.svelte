@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The tool column, like MagicaVoxel's: what a click does (Attach, Erase, Paint, Move), the brush,
+  // The tool column, like MagicaVoxel's, three buttons wide: what a click does (Attach, Erase, Paint, Move), the brush,
   // mirroring, and the current colour. Picking a tool turns on editing.
   import type { Component } from 'svelte';
   import type { App } from '../../app';
@@ -74,20 +74,20 @@
   </Tooltip.Root>
 {/snippet}
 
-<div class="flex w-12 flex-col items-center gap-1 py-2">
+<div class="grid grid-cols-3 justify-items-center gap-1 p-2">
   {#each modes as m (m.id)}
     {@render toolButton($enabled && $mode === m.id, m.label, m.key, m.help, m.icon, () => pickMode(m.id))}
   {/each}
-  <div class="my-1 h-px w-7 bg-border"></div>
+  <div class="col-span-3 my-1 h-px w-full bg-border"></div>
   {#each brushes as b (b.id)}
     {@render toolButton($enabled && $mode !== 'move' && $brush === b.id, b.label, b.key, b.help, b.icon, () => pickBrush(b.id), $mode === 'move')}
   {/each}
-  <div class="my-1 h-px w-7 bg-border"></div>
-  <span class="text-[10px] tracking-wide text-muted-foreground uppercase" title="Mirror edits across the model's centre">Mirror</span>
+  <div class="col-span-3 my-1 h-px w-full bg-border"></div>
+  <span class="col-span-3 justify-self-start text-[10px] tracking-wide text-muted-foreground uppercase" title="Mirror edits across the model's centre">Mirror</span>
   {#each ['x', 'y', 'z'] as const as axis (axis)}
     <button
       type="button"
-      class="grid h-6 w-9 place-items-center rounded-md text-xs font-medium {$mirror[axis] ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}"
+      class="grid h-7 w-9 place-items-center rounded-md text-xs font-medium {$mirror[axis] ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}"
       aria-label="Mirror {axis.toUpperCase()} ({axis.toUpperCase()})"
       aria-pressed={$mirror[axis]}
       title="Mirror across the model's {axis.toUpperCase()} centre ({axis.toUpperCase()})"
@@ -95,7 +95,9 @@
       onclick={() => mirror.update((m) => ({ ...m, [axis]: !m[axis] }))}
     >{axis.toUpperCase()}</button>
   {/each}
-  <div class="my-1 h-px w-7 bg-border"></div>
-  <div class="size-8 rounded-md border border-border shadow-inner" style:background={swatch} title="Current colour {$color} (Alt+click the scene to pick one)" aria-label="Current colour {$color}"></div>
-  <span class="text-[10px] text-muted-foreground tabular-nums">{$color}</span>
+  <div class="col-span-3 my-1 h-px w-full bg-border"></div>
+  <div class="col-span-3 flex w-full items-center gap-2 px-0.5">
+    <div class="size-8 shrink-0 rounded-md border border-border shadow-inner" style:background={swatch} title="Current colour {$color} (Alt+click the scene to pick one)" aria-label="Current colour {$color}"></div>
+    <span class="text-xs text-muted-foreground tabular-nums">Colour {$color}</span>
+  </div>
 </div>

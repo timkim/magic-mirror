@@ -26,6 +26,7 @@ export const cameraFeature: Feature = {
   settings: [
     {
       id: 'camera',
+      slot: 'rail',
       label: 'Camera',
       defs: [
         { key: 'cam.slot', label: 'File camera', type: 'select', default: 'auto', options: [{ value: 'auto', label: 'Auto frame' }], help: "MagicaVoxel's stored camera slots (0-9)" },
@@ -65,6 +66,7 @@ export const lightingFeature: Feature = {
   settings: [
     {
       id: 'sun',
+      slot: 'rail',
       label: 'Sun',
       defs: [
         { key: 'sun.enabled', label: 'Sun', type: 'bool', default: true },
@@ -78,6 +80,7 @@ export const lightingFeature: Feature = {
     },
     {
       id: 'sky',
+      slot: 'rail',
       label: 'Sky',
       defs: [
         {

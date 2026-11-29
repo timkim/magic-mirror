@@ -58,7 +58,7 @@ The path tracer only runs in the Render view, so the model view leaves the GPU i
 
 ## Editing voxels
 
-Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. The palette is the column at the far left, and the tool column next to it holds the modes, brushes, mirroring and the current colour (picking one turns on editing; **Edit** in the toolbar or Tab toggles it). Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Layers, Scene, File render settings, the library, the render settings and the farm. Click a model to edit it, then:
+Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. The palette is the column at the far left, and the tool column next to it (three buttons wide) holds the modes, brushes, mirroring and the current colour, with Layers underneath (picking a tool turns on editing; **Edit** in the toolbar or Tab toggles it). The timeline sits above the viewport and the Camera, Sun and Sky settings in a rail below it (click its title to fold it away). Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Scene, File render settings, the library, the remaining render settings and the farm. Click a model to edit it, then:
 
 | Do this | How |
 |---|---|

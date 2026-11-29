@@ -5,5 +5,5 @@ import Timeline from './ui/Timeline.svelte';
 
 export const timelineFeature: Feature = {
   id: 'timeline',
-  ui: [{ slot: 'bottom', component: Timeline }],
+  ui: [{ slot: 'top', component: Timeline }],
 };

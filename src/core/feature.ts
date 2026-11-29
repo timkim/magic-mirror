@@ -15,11 +15,12 @@ import type { VoxelGrid } from '../vox/scene';
 export type UiSlot =
   | 'toolbar' // buttons in the top bar
   | 'left' // a collapsible panel in the left column (the palette)
-  | 'tools' // the narrow column of tool buttons, between the left column and the viewport
+  | 'tools' // the tool column (up to 3 buttons wide) between the left column and the viewport; titled items become panels under the tools
   | 'assistant' // the full-height assistant column, right of the viewport
   | 'right' // a collapsible panel in the right-most column
   | 'stage' // an overlay on top of the render (same size as the image)
-  | 'bottom'; // a strip under the viewport (e.g. the timeline)
+  | 'top' // a strip above the viewport (e.g. the timeline)
+  | 'rail'; // a panel in the rail under the viewport (side by side)
 
 export interface UiContribution {
   slot: UiSlot;
