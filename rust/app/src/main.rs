@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 //! Magic Mirror, native: a MagicaVoxel viewer and path tracer on the same WGSL shaders as the
 //! web app, drawn with egui on the window's own wgpu device.
 //!

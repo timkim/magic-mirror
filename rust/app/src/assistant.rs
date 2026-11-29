@@ -300,6 +300,19 @@ impl Assistant {
                     self.messages.clear();
                     self.session = None;
                 }
+                if ui.add_enabled(!self.messages.is_empty(), egui::Button::new("Copy chat")).on_hover_text("Copy the whole conversation").clicked() {
+                    let all: Vec<String> = self
+                        .messages
+                        .iter()
+                        .map(|m| match m {
+                            Msg::User(t) => format!("You: {t}"),
+                            Msg::Claude(t) => format!("Claude: {t}"),
+                            Msg::Tool(n) => format!("  [{n}]"),
+                            Msg::Error(e) => format!("  ! {e}"),
+                        })
+                        .collect();
+                    ui.ctx().copy_text(all.join("\n\n"));
+                }
             });
         });
         let status = self.version.lock().unwrap().clone();
@@ -330,11 +343,24 @@ impl Assistant {
                 match m {
                     Msg::User(t) => {
                         egui::Frame::new().fill(theme::SLAB).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                            ui.label(t);
+                            ui.add(egui::Label::new(t).selectable(true));
                         });
                     }
                     Msg::Claude(t) => {
-                        ui.label(t);
+                        // Code blocks (```) in monospace; everything selectable.
+                        for (k, part) in t.split("```").enumerate() {
+                            if k % 2 == 1 {
+                                let code = part.split_once('\n').map(|(first, rest)| if first.trim().chars().all(|c| c.is_alphanumeric()) { rest } else { part }).unwrap_or(part);
+                                egui::Frame::new().fill(theme::WELL).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace()).selectable(true));
+                                });
+                            } else if !part.trim().is_empty() {
+                                ui.add(egui::Label::new(part.trim()).selectable(true));
+                            }
+                        }
+                        if ui.small_button(format!("{} Copy", crate::icons::COPY)).on_hover_text("Copy this reply").clicked() {
+                            ui.ctx().copy_text(t.clone());
+                        }
                     }
                     Msg::Tool(n) => {
                         ui.label(RichText::new(format!("{} {}", crate::icons::WRENCH, n.replace('_', " "))).small().color(theme::DIM));
