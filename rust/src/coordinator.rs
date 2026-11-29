@@ -1,0 +1,571 @@
+//! Magic Prism render farm coordinator, native: hands animation frames to workers on the
+//! network, saves the PNGs they send back, and stitches a video with ffmpeg when a job is done.
+//! The same HTTP API as tools/coordinator.ts and the same queue rules as src/farm/queue.ts, so
+//! the web app, the native app and `prism` workers all work with either coordinator.
+//!
+//! There is no login: run it on a trusted home network only.
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn base36(mut n: u64) -> String {
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = vec![];
+    loop {
+        out.push(digits[(n % 36) as usize]);
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap()
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn new_id() -> String {
+    format!("{}{}", base36(now_ms()), base36(COUNTER.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// File-name-safe version of a job name (like safeName in the Node coordinator).
+pub fn safe_name(s: &str) -> String {
+    let s = s.strip_suffix(".vox").or_else(|| s.strip_suffix(".VOX")).unwrap_or(s);
+    let mut out = String::new();
+    let mut last_us = false;
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+            out.push(c);
+            last_us = false;
+        } else if !last_us {
+            out.push('_');
+            last_us = true;
+        }
+    }
+    let out: String = out.chars().take(60).collect();
+    if out.is_empty() { "job".into() } else { out }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FrameState {
+    Todo,
+    Leased { worker: String, since: u64 },
+    Done { worker: String, ms: u64 },
+}
+
+pub struct Job {
+    pub id: String,
+    pub name: String,
+    pub first: i32,
+    pub last: i32,
+    pub samples: u32,
+    pub scale: f64,
+    pub settings: Value,
+    pub has_hdr: bool,
+    /// uploading, active, done, cancelled
+    pub status: &'static str,
+    pub created: u64,
+    pub finished: Option<u64>,
+    pub frames: BTreeMap<i32, FrameState>,
+    pub video: Option<String>,
+    pub dir: PathBuf,
+    scene: Option<Arc<Vec<u8>>>,
+    hdr: Option<Arc<Vec<u8>>>,
+}
+
+pub struct WorkerInfo {
+    pub id: String,
+    pub name: String,
+    pub last_seen: u64,
+    pub frames_done: u32,
+    pub current: Option<(String, i32)>,
+}
+
+/// The frame queue (src/farm/queue.ts).
+pub struct Queue {
+    pub jobs: Vec<Job>,
+    pub workers: Vec<WorkerInfo>,
+    pub lease_ms: u64,
+}
+
+pub struct Work {
+    pub job: String,
+    pub frame: i32,
+    pub samples: u32,
+    pub scale: f64,
+}
+
+impl Queue {
+    pub fn new(lease_ms: u64) -> Self {
+        Queue { jobs: vec![], workers: vec![], lease_ms }
+    }
+
+    fn job(&mut self, id: &str) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|j| j.id == id)
+    }
+
+    fn seen(&mut self, id: &str, name: &str, now: u64) -> &mut WorkerInfo {
+        let i = match self.workers.iter().position(|w| w.id == id) {
+            Some(i) => i,
+            None => {
+                self.workers.push(WorkerInfo { id: id.into(), name: name.into(), last_seen: now, frames_done: 0, current: None });
+                self.workers.len() - 1
+            }
+        };
+        let w = &mut self.workers[i];
+        w.last_seen = now;
+        if !name.is_empty() {
+            w.name = name.into();
+        }
+        w
+    }
+
+    /// The next frame for a worker: oldest active job first, waiting frames, then expired leases.
+    pub fn next_work(&mut self, worker: &str, name: &str, now: u64) -> Option<Work> {
+        self.seen(worker, name, now);
+        let lease = self.lease_ms;
+        let mut order: Vec<usize> = (0..self.jobs.len()).filter(|&i| self.jobs[i].status == "active").collect();
+        order.sort_by_key(|&i| self.jobs[i].created);
+        for i in order {
+            let job = &mut self.jobs[i];
+            let pick = job.frames.iter().find(|(_, s)| **s == FrameState::Todo).map(|(f, _)| *f).or_else(|| {
+                job.frames.iter().find(|(_, s)| matches!(s, FrameState::Leased { since, .. } if now - since > lease)).map(|(f, _)| *f)
+            });
+            if let Some(f) = pick {
+                job.frames.insert(f, FrameState::Leased { worker: worker.into(), since: now });
+                let work = Work { job: job.id.clone(), frame: f, samples: job.samples, scale: job.scale };
+                self.seen(worker, name, now).current = Some((work.job.clone(), f));
+                return Some(work);
+            }
+        }
+        self.seen(worker, name, now).current = None;
+        None
+    }
+
+    /// A finished frame; true when it completed the job.
+    pub fn complete(&mut self, job_id: &str, frame: i32, worker: &str, now: u64) -> bool {
+        let Some(job) = self.job(job_id) else { return false };
+        let since = match job.frames.get(&frame) {
+            None | Some(FrameState::Done { .. }) => return false,
+            Some(FrameState::Leased { since, .. }) => *since,
+            Some(FrameState::Todo) => now,
+        };
+        job.frames.insert(frame, FrameState::Done { worker: worker.into(), ms: now - since });
+        let finished = job.status == "active" && job.frames.values().all(|s| matches!(s, FrameState::Done { .. }));
+        if finished {
+            job.status = "done";
+            job.finished = Some(now);
+        }
+        if let Some(w) = self.workers.iter_mut().find(|w| w.id == worker) {
+            w.frames_done += 1;
+            w.current = None;
+            w.last_seen = now;
+        }
+        finished
+    }
+
+    pub fn fail(&mut self, job_id: &str, frame: i32, worker: &str) {
+        if let Some(job) = self.job(job_id) {
+            if matches!(job.frames.get(&frame), Some(FrameState::Leased { worker: w, .. }) if w == worker) {
+                job.frames.insert(frame, FrameState::Todo);
+            }
+        }
+        if let Some(w) = self.workers.iter_mut().find(|w| w.id == worker) {
+            w.current = None;
+        }
+    }
+
+    pub fn status(&self, now: u64) -> Value {
+        let jobs: Vec<Value> = self
+            .jobs
+            .iter()
+            .map(|j| {
+                let done: Vec<u64> = j.frames.values().filter_map(|s| if let FrameState::Done { ms, .. } = s { Some(*ms) } else { None }).collect();
+                json!({
+                    "id": j.id, "name": j.name, "status": j.status, "frames": [j.first, j.last],
+                    "total": j.frames.len(), "done": done.len(),
+                    "rendering": j.frames.values().filter(|s| matches!(s, FrameState::Leased { .. })).count(),
+                    "avgFrameMs": if done.is_empty() { Value::Null } else { json!(done.iter().sum::<u64>() / done.len() as u64) },
+                    "video": j.video,
+                })
+            })
+            .collect();
+        let workers: Vec<Value> = self
+            .workers
+            .iter()
+            .map(|w| {
+                json!({
+                    "id": w.id, "name": w.name, "lastSeen": w.last_seen, "framesDone": w.frames_done,
+                    "current": w.current.as_ref().map(|c| json!({"jobId": c.0, "frame": c.1})),
+                    "online": now - w.last_seen < 30_000,
+                })
+            })
+            .collect();
+        json!({ "jobs": jobs, "workers": workers })
+    }
+}
+
+pub type Log = Arc<dyn Fn(String) + Send + Sync>;
+
+/// A running coordinator; dropping it (or `stop`) shuts the server down.
+pub struct Coordinator {
+    pub port: u16,
+    pub out: PathBuf,
+    pub queue: Arc<Mutex<Queue>>,
+    server: Arc<tiny_http::Server>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Coordinator {
+    pub fn start(port: u16, out: PathBuf, lease_seconds: u64, log: Log) -> Result<Coordinator, String> {
+        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let server = Arc::new(tiny_http::Server::http(("0.0.0.0", port)).map_err(|e| format!("can't listen on port {port}: {e}"))?);
+        let queue = Arc::new(Mutex::new(Queue::new(lease_seconds * 1000)));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (s, q, st, o, l) = (server.clone(), queue.clone(), stopped.clone(), out.clone(), log.clone());
+        std::thread::spawn(move || {
+            while !st.load(Ordering::Relaxed) {
+                match s.recv_timeout(Duration::from_millis(500)) {
+                    Ok(Some(req)) => {
+                        let (q, o, l) = (q.clone(), o.clone(), l.clone());
+                        std::thread::spawn(move || handle(req, &q, &o, &l));
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        log(format!("[prism] coordinator on port {port}; output in {}", out.display()));
+        Ok(Coordinator { port, out, queue, server, stopped })
+    }
+
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        self.server.unblock();
+    }
+}
+
+impl Drop for Coordinator {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// This PC's address on the local network (for telling other PCs where to connect).
+pub fn lan_address() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // No packets are sent: connecting a UDP socket only picks the outgoing interface.
+    s.connect("192.168.0.1:80").or_else(|_| s.connect("10.0.0.1:80")).ok()?;
+    Some(s.local_addr().ok()?.ip().to_string())
+}
+
+fn respond(req: tiny_http::Request, status: u16, body: Vec<u8>, content_type: &str) {
+    let mut r = tiny_http::Response::from_data(body).with_status_code(status);
+    for (k, v) in [("Content-Type", content_type), ("Access-Control-Allow-Origin", "*"), ("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS"), ("Access-Control-Allow-Headers", "Content-Type")] {
+        r.add_header(tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
+    }
+    let _ = req.respond(r);
+}
+
+fn json_reply(req: tiny_http::Request, status: u16, v: Value) {
+    respond(req, status, v.to_string().into_bytes(), "application/json");
+}
+
+fn body(req: &mut tiny_http::Request, limit: u64) -> Result<Vec<u8>, String> {
+    let mut b = vec![];
+    req.as_reader().take(limit + 1).read_to_end(&mut b).map_err(|e| e.to_string())?;
+    if b.len() as u64 > limit {
+        return Err("Request too large".into());
+    }
+    Ok(b)
+}
+
+fn has_ffmpeg() -> bool {
+    std::process::Command::new("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Make the job's video, if ffmpeg is installed.
+fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
+    let (dir, name, fps, first, label) = {
+        let q = queue.lock().unwrap();
+        let Some(j) = q.jobs.iter().find(|j| j.id == id) else { return };
+        let fps = j.settings.get("anim.fps").and_then(|v| v.as_f64()).filter(|&f| f > 0.0).unwrap_or(12.0);
+        (j.dir.clone(), safe_name(&j.name), fps, j.first, j.name.clone())
+    };
+    if !has_ffmpeg() {
+        log(format!("[prism] {label}: done (install ffmpeg to get an .mp4 automatically)"));
+        return;
+    }
+    let video = format!("{name}.mp4");
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
+        .arg(dir.join(format!("{name}_%04d.png")))
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])
+        .arg(dir.join(&video))
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok {
+        if let Some(j) = queue.lock().unwrap().jobs.iter_mut().find(|j| j.id == id) {
+            j.video = Some(video.clone());
+        }
+        log(format!("[prism] {label}: video saved to {}", dir.join(video).display()));
+    } else {
+        log(format!("[prism] {label}: ffmpeg failed"));
+    }
+}
+
+fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, log: &Log) {
+    let method = req.method().as_str().to_string();
+    let url = req.url().to_string();
+    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+    let worker_param = query.split('&').find_map(|kv| kv.strip_prefix("worker=")).unwrap_or("unknown").to_string();
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if method == "OPTIONS" {
+        return respond(req, 204, vec![], "text/plain");
+    }
+    if parts.first() != Some(&"api") {
+        return respond(req, 200, b"Magic Prism coordinator (native) is running.".to_vec(), "text/plain");
+    }
+    let now = now_ms();
+    match (method.as_str(), &parts[1..]) {
+        ("GET", ["status"]) => {
+            let s = queue.lock().unwrap().status(now);
+            json_reply(req, 200, s)
+        }
+        ("POST", ["jobs"]) => {
+            let spec: Value = match body(&mut req, 16 << 20).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) {
+                Ok(v) => v,
+                Err(e) => return json_reply(req, 400, json!({ "error": e })),
+            };
+            let name = spec["name"].as_str().unwrap_or("job").to_string();
+            let first = spec["firstFrame"].as_i64().unwrap_or(0) as i32;
+            let last = spec["lastFrame"].as_i64().unwrap_or(0) as i32;
+            if last < first {
+                return json_reply(req, 400, json!({ "error": "lastFrame must be ≥ firstFrame" }));
+            }
+            let id = new_id();
+            let dir = out.join(format!("{}-{id}", safe_name(&name)));
+            let _ = std::fs::create_dir_all(&dir);
+            let mut saved = spec.clone();
+            saved["id"] = json!(id);
+            let _ = std::fs::write(dir.join("job.json"), serde_json::to_string_pretty(&saved).unwrap_or_default());
+            let job = Job {
+                id: id.clone(),
+                name: name.clone(),
+                first,
+                last,
+                samples: spec["samples"].as_u64().unwrap_or(64).max(1) as u32,
+                scale: spec["scale"].as_f64().filter(|&s| s > 0.0).unwrap_or(1.0),
+                settings: spec.get("settings").cloned().unwrap_or(json!({})),
+                has_hdr: spec["hasHdr"].as_bool().unwrap_or(false),
+                status: "uploading",
+                created: now,
+                finished: None,
+                frames: (first..=last).map(|f| (f, FrameState::Todo)).collect(),
+                video: None,
+                dir,
+                scene: None,
+                hdr: None,
+            };
+            log(format!("[prism] new job {name} ({id}): frames {first}-{last}, {} samples", job.samples));
+            queue.lock().unwrap().jobs.push(job);
+            json_reply(req, 201, json!({ "id": id }))
+        }
+        ("POST", ["work"]) => {
+            let v: Value = body(&mut req, 64 << 10).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
+            let Some(worker) = v["worker"].as_str() else { return json_reply(req, 400, json!({ "error": "worker id required" })) };
+            let work = queue.lock().unwrap().next_work(worker, v["name"].as_str().unwrap_or(""), now);
+            match work {
+                Some(w) => json_reply(req, 200, json!({ "jobId": w.job, "frame": w.frame, "samples": w.samples, "scale": w.scale })),
+                None => respond(req, 204, vec![], "text/plain"),
+            }
+        }
+        (m, ["jobs", id, rest @ ..]) => {
+            let id = id.to_string();
+            let exists = queue.lock().unwrap().jobs.iter().any(|j| j.id == id);
+            if !exists {
+                return json_reply(req, 404, json!({ "error": "No such job" }));
+            }
+            match (m, rest) {
+                ("GET", []) => {
+                    let q = queue.lock().unwrap();
+                    let j = q.jobs.iter().find(|j| j.id == id).unwrap();
+                    let v = json!({
+                        "id": j.id, "name": j.name, "firstFrame": j.first, "lastFrame": j.last, "samples": j.samples,
+                        "scale": j.scale, "settings": j.settings, "hasHdr": j.has_hdr, "status": j.status, "created": j.created, "video": j.video,
+                    });
+                    drop(q);
+                    json_reply(req, 200, v)
+                }
+                ("PUT", [what @ ("scene" | "hdr")]) => match body(&mut req, 512 << 20) {
+                    Ok(b) => {
+                        let mut q = queue.lock().unwrap();
+                        let j = q.job(&id).unwrap();
+                        let file = if *what == "scene" { "scene.vox" } else { "sky.hdr" };
+                        let _ = std::fs::write(j.dir.join(file), &b);
+                        if *what == "scene" {
+                            j.scene = Some(Arc::new(b));
+                        } else {
+                            j.hdr = Some(Arc::new(b));
+                        }
+                        drop(q);
+                        respond(req, 204, vec![], "text/plain")
+                    }
+                    Err(e) => json_reply(req, 413, json!({ "error": e })),
+                },
+                ("GET", [what @ ("scene" | "hdr")]) => {
+                    let b = {
+                        let mut q = queue.lock().unwrap();
+                        let j = q.job(&id).unwrap();
+                        if *what == "scene" { j.scene.clone() } else { j.hdr.clone() }
+                    };
+                    match b {
+                        Some(b) => respond(req, 200, b.to_vec(), "application/octet-stream"),
+                        None => json_reply(req, 404, json!({ "error": format!("No {what}") })),
+                    }
+                }
+                ("POST", ["start"]) => {
+                    let mut q = queue.lock().unwrap();
+                    let j = q.job(&id).unwrap();
+                    if j.scene.is_none() {
+                        drop(q);
+                        return json_reply(req, 400, json!({ "error": "Upload the scene first" }));
+                    }
+                    if j.has_hdr && j.hdr.is_none() {
+                        drop(q);
+                        return json_reply(req, 400, json!({ "error": "Upload the HDR first" }));
+                    }
+                    if j.status == "uploading" {
+                        j.status = "active";
+                    }
+                    drop(q);
+                    respond(req, 204, vec![], "text/plain")
+                }
+                ("POST", ["cancel"]) => {
+                    let mut q = queue.lock().unwrap();
+                    let j = q.job(&id).unwrap();
+                    if j.status != "done" {
+                        j.status = "cancelled";
+                    }
+                    drop(q);
+                    respond(req, 204, vec![], "text/plain")
+                }
+                ("PUT", ["frames", n]) => {
+                    let Ok(frame) = n.parse::<i32>() else { return json_reply(req, 400, json!({ "error": "bad frame" })) };
+                    let png = match body(&mut req, 256 << 20) {
+                        Ok(b) => b,
+                        Err(e) => return json_reply(req, 413, json!({ "error": e })),
+                    };
+                    let (finished, line) = {
+                        let mut q = queue.lock().unwrap();
+                        let (dir, name) = {
+                            let j = q.job(&id).unwrap();
+                            (j.dir.clone(), j.name.clone())
+                        };
+                        let _ = std::fs::write(dir.join(format!("{}_{frame:04}.png", safe_name(&name))), &png);
+                        let finished = q.complete(&id, frame, &worker_param, now);
+                        let who = q.workers.iter().find(|w| w.id == worker_param).map(|w| w.name.clone()).unwrap_or(worker_param.clone());
+                        let j = q.jobs.iter().find(|j| j.id == id).unwrap();
+                        let done = j.frames.values().filter(|s| matches!(s, FrameState::Done { .. })).count();
+                        (finished, format!("[prism] {name} frame {frame} from {who} ({done}/{})", j.frames.len()))
+                    };
+                    log(line);
+                    respond(req, 204, vec![], "text/plain");
+                    if finished {
+                        stitch(queue, &id, log);
+                    }
+                }
+                ("POST", ["frames", n, "fail"]) => {
+                    if let Ok(frame) = n.parse::<i32>() {
+                        queue.lock().unwrap().fail(&id, frame, &worker_param);
+                    }
+                    respond(req, 204, vec![], "text/plain")
+                }
+                ("GET", ["output", file]) => {
+                    let dir = queue.lock().unwrap().job(&id).unwrap().dir.clone();
+                    let f = dir.join(file.replace(['/', '\\'], ""));
+                    match std::fs::read(&f) {
+                        Ok(b) => {
+                            let ct = if file.ends_with(".png") { "image/png" } else if file.ends_with(".mp4") { "video/mp4" } else { "application/octet-stream" };
+                            respond(req, 200, b, ct)
+                        }
+                        Err(_) => json_reply(req, 404, json!({ "error": "Not found" })),
+                    }
+                }
+                _ => json_reply(req, 404, json!({ "error": "Unknown endpoint" })),
+            }
+        }
+        _ => json_reply(req, 404, json!({ "error": "Unknown endpoint" })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(q: &mut Queue, first: i32, last: i32, created: u64) -> String {
+        let id = new_id();
+        q.jobs.push(Job {
+            id: id.clone(),
+            name: "t".into(),
+            first,
+            last,
+            samples: 8,
+            scale: 1.0,
+            settings: json!({}),
+            has_hdr: false,
+            status: "active",
+            created,
+            finished: None,
+            frames: (first..=last).map(|f| (f, FrameState::Todo)).collect(),
+            video: None,
+            dir: PathBuf::new(),
+            scene: None,
+            hdr: None,
+        });
+        id
+    }
+
+    #[test]
+    fn hands_out_frames_in_order_and_finishes() {
+        let mut q = Queue::new(1000);
+        let id = job(&mut q, 3, 5, 0);
+        let a = q.next_work("w1", "one", 0).unwrap();
+        let b = q.next_work("w2", "two", 0).unwrap();
+        assert_eq!((a.frame, b.frame), (3, 4));
+        assert!(!q.complete(&id, 3, "w1", 10));
+        q.fail(&id, 4, "w2");
+        assert_eq!(q.next_work("w2", "two", 20).unwrap().frame, 4);
+        assert_eq!(q.next_work("w1", "one", 20).unwrap().frame, 5);
+        assert!(q.next_work("w3", "", 30).is_none());
+        // An expired lease goes to someone else.
+        assert_eq!(q.next_work("w3", "", 2000).unwrap().frame, 4);
+        assert!(!q.complete(&id, 4, "w3", 2001));
+        assert!(q.complete(&id, 5, "w1", 2002));
+        assert_eq!(q.jobs[0].status, "done");
+    }
+
+    #[test]
+    fn oldest_job_first() {
+        let mut q = Queue::new(1000);
+        let newer = job(&mut q, 0, 0, 50);
+        let older = job(&mut q, 0, 0, 10);
+        assert_eq!(q.next_work("w", "", 100).unwrap().job, older);
+        assert_eq!(q.next_work("w", "", 100).unwrap().job, newer);
+    }
+
+    #[test]
+    fn safe_names() {
+        assert_eq!(safe_name("claude metro fall.vox"), "claude_metro_fall");
+        assert_eq!(safe_name("???"), "_");
+    }
+}

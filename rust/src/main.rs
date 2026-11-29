@@ -3,6 +3,9 @@
 //!   prism http://192.168.1.20:8080 [--name office-pc] [--once]
 //!       Join a render farm: take frames from the coordinator, render, send PNGs back.
 //!
+//!   prism coordinator [--port 8080] [--out farm-output] [--lease 600]
+//!       Run the farm: hand frames to workers, save their PNGs, stitch a video (with ffmpeg).
+//!
 //!   prism render scene.vox out.png --settings snapshot.json [--frame N | --frames A-B]
 //!             [--samples N] [--hdr sky.hdr] [--set key=value ...]
 //!       Render frames locally. `snapshot.json` is the app's settings (Magic Prism farm panel →
@@ -106,12 +109,27 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn coordinator_cmd(args: &[String]) -> Result<(), String> {
+    let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let port = get("--port").map(|p| p.parse().map_err(|_| "bad --port")).transpose()?.unwrap_or(8080);
+    let lease = get("--lease").map(|p| p.parse().map_err(|_| "bad --lease")).transpose()?.unwrap_or(600);
+    let out = std::path::PathBuf::from(get("--out").unwrap_or_else(|| "farm-output".into()));
+    let _c = magic_prism::coordinator::Coordinator::start(port, out, lease, std::sync::Arc::new(|l| println!("{l}")))?;
+    if let Some(ip) = magic_prism::coordinator::lan_address() {
+        println!("[prism] other PCs: prism http://{ip}:{port}");
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(|s| s.as_str()) {
         Some("render") => render_cmd(&args[1..]),
+        Some("coordinator") => coordinator_cmd(&args[1..]),
         Some(url) if url.starts_with("http://") || url.starts_with("https://") => farm::run(url, &args[1..]),
-        _ => Err("usage:\n  prism <coordinator-url> [--name NAME] [--once]\n  prism render <scene.vox> <out.png> --settings snapshot.json [options]".into()),
+        _ => Err("usage:\n  prism <coordinator-url> [--name NAME] [--once]\n  prism coordinator [--port 8080] [--out farm-output] [--lease 600]\n  prism render <scene.vox> <out.png> --settings snapshot.json [options]".into()),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

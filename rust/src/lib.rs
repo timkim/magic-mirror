@@ -1,6 +1,7 @@
 //! Magic Prism: the wgpu path tracer shared by the native Magic Mirror app, the `prism`
 //! render farm worker and the command-line renderer. Same WGSL shaders as the web app.
 
+pub mod coordinator;
 pub mod farm;
 pub mod hdr;
 pub mod materials;
