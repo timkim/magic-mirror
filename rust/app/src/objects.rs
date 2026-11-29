@@ -34,8 +34,114 @@ fn transpose(r: &Rot3) -> Rot3 {
     [r[0], r[3], r[6], r[1], r[4], r[7], r[2], r[5], r[8]]
 }
 
-/// Move an object by a world offset (every keyframe moves with it).
+/// Move an object by a world offset. An animated object gets a key at `time` (made or changed),
+/// like moving a layer with its stopwatch on in After Effects; a still one just moves.
 pub fn translate(file: &mut VoxFile, path: &[i32], world: [i32; 3], time: i32) {
+    let Some(&node) = path.last() else { return };
+    if !is_animated(file, node) {
+        return translate_all(file, path, world, time);
+    }
+    let (rot, _) = parent_pose(file, path, time);
+    let local = apply(&transpose(&rot), world);
+    let Some((r, t)) = pose(file, node, time) else { return };
+    put_key(file, node, time, [t[0] + local[0], t[1] + local[1], t[2] + local[2]], r);
+}
+
+// ---------- keyframes ----------
+
+/// Whether an object has position keys (MagicaVoxel: frames with `_f`).
+pub fn is_animated(file: &VoxFile, node: i32) -> bool {
+    matches!(file.nodes.get(&node), Some(Node::Transform { frames, .. }) if frames.iter().any(|f| f.frame.is_some()))
+}
+
+/// An object's own key frames, sorted.
+pub fn key_frames(file: &VoxFile, node: i32) -> Vec<i32> {
+    match file.nodes.get(&node) {
+        Some(Node::Transform { frames, .. }) => {
+            let mut v: Vec<i32> = frames.iter().filter_map(|f| f.frame).collect();
+            v.sort();
+            v.dedup();
+            v
+        }
+        _ => vec![],
+    }
+}
+
+/// An object's rotation and position (in its parent's frame) at a frame.
+pub fn pose(file: &VoxFile, node: i32, time: i32) -> Option<(Rot3, [i32; 3])> {
+    match file.nodes.get(&node) {
+        Some(Node::Transform { frames, .. }) if !frames.is_empty() => Some(pose_at(frames, time)),
+        _ => None,
+    }
+}
+
+/// Set the key at `time` (adding it, or replacing one already there).
+fn put_key(file: &mut VoxFile, node: i32, time: i32, translation: [i32; 3], rotation: Rot3) {
+    let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) else { return };
+    // A still object becomes animated: its one pose is dropped for the new key.
+    if !frames.iter().any(|f| f.frame.is_some()) {
+        frames.clear();
+    }
+    match frames.iter_mut().find(|f| f.frame == Some(time)) {
+        Some(f) => {
+            f.translation = translation;
+            f.rotation = rotation;
+        }
+        None => {
+            let mut raw = Dict::new();
+            raw.insert("_f".into(), time.to_string());
+            frames.push(TransformFrame { rotation, translation, frame: Some(time), raw });
+        }
+    }
+    frames.sort_by_key(|f| f.frame);
+}
+
+/// Key the object's current pose at `time` (the stopwatch, or the key button).
+pub fn add_key(file: &mut VoxFile, node: i32, time: i32) {
+    if let Some((r, t)) = pose(file, node, time) {
+        put_key(file, node, time, t, r);
+    }
+}
+
+/// Remove the key at `time`. Removing the last key leaves the object still, where it was.
+pub fn delete_key(file: &mut VoxFile, node: i32, time: i32) {
+    let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) else { return };
+    if !frames.iter().any(|f| f.frame == Some(time)) {
+        return;
+    }
+    if frames.len() == 1 {
+        let f = &mut frames[0];
+        f.frame = None;
+        f.raw.remove("_f");
+        return;
+    }
+    frames.retain(|f| f.frame != Some(time));
+}
+
+/// Stop animating: the object stays still in its pose at `time`.
+pub fn clear_keys(file: &mut VoxFile, node: i32, time: i32) {
+    let Some((r, t)) = pose(file, node, time) else { return };
+    set_position(file, node, t, Some(r));
+}
+
+/// Move keys in time: `moves` maps old frame -> new frame. Keys landing on a frame that keeps
+/// another key replace it.
+pub fn retime_keys(file: &mut VoxFile, node: i32, moves: &[(i32, i32)]) {
+    let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) else { return };
+    let moving: Vec<TransformFrame> = frames.iter().filter(|f| moves.iter().any(|m| Some(m.0) == f.frame)).cloned().collect();
+    let landing: Vec<i32> = moves.iter().map(|m| m.1).collect();
+    frames.retain(|f| !moves.iter().any(|m| Some(m.0) == f.frame) && !f.frame.is_some_and(|x| landing.contains(&x)));
+    for mut f in moving {
+        let to = moves.iter().find(|m| Some(m.0) == f.frame).unwrap().1;
+        f.frame = Some(to);
+        f.raw.insert("_f".into(), to.to_string());
+        frames.push(f);
+    }
+    frames.sort_by_key(|f| f.frame);
+}
+
+/// Move an object by a world offset, every keyframe with it.
+pub fn translate_all(file: &mut VoxFile, path: &[i32], world: [i32; 3], time: i32) {
     let Some(&node) = path.last() else { return };
     let (rot, _) = parent_pose(file, path, time);
     let local = apply(&transpose(&rot), world);
@@ -306,5 +412,49 @@ mod tests {
 
         set_hidden(&mut f, obj, true);
         assert!(count(&f) < base);
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    fn scene() -> VoxFile {
+        let bytes = std::fs::read("../../test-scenes/01-diffuse.vox").unwrap();
+        magic_prism::vox::parse(&bytes).unwrap()
+    }
+
+    fn first_object(f: &VoxFile) -> i32 {
+        let Some(Node::Transform { child, .. }) = f.nodes.get(&0) else { panic!() };
+        let Some(Node::Group { children, .. }) = f.nodes.get(child) else { panic!() };
+        children[1]
+    }
+
+    #[test]
+    fn keys_add_move_retime_delete() {
+        let mut f = scene();
+        let n = first_object(&f);
+        let (_, start) = pose(&f, n, 0).unwrap();
+        assert!(!is_animated(&f, n));
+        // A still object moves whole.
+        translate(&mut f, &[n], [1, 0, 0], 5);
+        assert!(!is_animated(&f, n));
+        add_key(&mut f, n, 0);
+        assert_eq!(key_frames(&f, n), vec![0]);
+        // Animated: moving at frame 20 keys frame 20 and leaves frame 0.
+        translate(&mut f, &[n], [0, 10, 0], 20);
+        assert_eq!(key_frames(&f, n), vec![0, 20]);
+        assert_eq!(pose(&f, n, 0).unwrap().1, [start[0] + 1, start[1], start[2]]);
+        assert_eq!(pose(&f, n, 20).unwrap().1, [start[0] + 1, start[1] + 10, start[2]]);
+        assert_eq!(pose(&f, n, 10).unwrap().1, [start[0] + 1, start[1] + 5, start[2]]);
+        retime_keys(&mut f, n, &[(20, 30)]);
+        assert_eq!(key_frames(&f, n), vec![0, 30]);
+        delete_key(&mut f, n, 0);
+        delete_key(&mut f, n, 30);
+        assert!(!is_animated(&f, n));
+        assert_eq!(pose(&f, n, 99).unwrap().1, [start[0] + 1, start[1] + 10, start[2]]);
+        add_key(&mut f, n, 3);
+        clear_keys(&mut f, n, 3);
+        assert!(!is_animated(&f, n));
     }
 }

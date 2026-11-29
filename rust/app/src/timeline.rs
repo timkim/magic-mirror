@@ -42,6 +42,10 @@ pub struct Cache {
 
 pub struct State {
     pub open: HashSet<RowKey>,
+    /// Selected keys: row and frame.
+    pub keys: HashSet<(RowKey, i32)>,
+    /// Dragging selected keys: where the drag started (x) and how many frames they've moved.
+    pub key_drag: Option<(f32, i32)>,
     /// Show objects without keys too.
     pub all_objects: bool,
     pub cache: Cache,
@@ -51,16 +55,14 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), all_objects: false, cache: Cache::default(), generation: 1 }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, all_objects: false, cache: Cache::default(), generation: 1 }
     }
 }
 
 fn frames_of(file: &VoxFile, id: i32) -> Vec<i32> {
     let mut out = BTreeSet::new();
     if let Some(Node::Transform { frames, child, .. }) = file.nodes.get(&id) {
-        if frames.len() > 1 {
-            out.extend(frames.iter().filter_map(|f| f.frame));
-        }
+        out.extend(frames.iter().filter_map(|f| f.frame));
         if let Some(Node::Shape { models, .. }) = file.nodes.get(child) {
             if models.len() > 1 {
                 out.extend(models.iter().filter_map(|m| m.1));
@@ -183,7 +185,7 @@ impl MirrorApp {
             let mut stack: Vec<(i32, usize)> = objects.iter().rev().map(|&o| (o, 1)).collect();
             while let Some((id, depth)) = stack.pop() {
                 let all = c.all.get(&id).cloned().unwrap_or_default();
-                if !st.all_objects && all.is_empty() {
+                if !st.all_objects && all.is_empty() && !self.editor.objects().contains(&id) {
                     continue;
                 }
                 let kids = c.children.get(&id).cloned().unwrap_or_default();
@@ -287,6 +289,51 @@ impl MirrorApp {
                     self.tl.generation += 1;
                 }
                 Action::Seek(f) => self.set_time(f),
+                Action::Stopwatch(n) => {
+                    let animated = crate::objects::is_animated(&self.scene.as_ref().unwrap().baker.file, n);
+                    self.edit_keys(|file, t| if animated { crate::objects::clear_keys(file, n, t) } else { crate::objects::add_key(file, n, t) });
+                    self.tl.keys.retain(|k| k.0 != RowKey::Node(n));
+                }
+                Action::ToggleKey(RowKey::Camera) => {
+                    if self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)) {
+                        self.delete_camera_key();
+                    } else {
+                        self.key_camera();
+                    }
+                }
+                Action::ToggleKey(RowKey::Node(n)) => {
+                    let here = crate::objects::key_frames(&self.scene.as_ref().unwrap().baker.file, n).contains(&self.time);
+                    self.edit_keys(|file, t| if here { crate::objects::delete_key(file, n, t) } else { crate::objects::add_key(file, n, t) });
+                }
+                Action::ToggleKey(_) => {}
+                Action::KeyPick(r, f, add) => {
+                    if add {
+                        if !self.tl.keys.remove(&(r, f)) {
+                            self.tl.keys.insert((r, f));
+                        }
+                    } else {
+                        self.tl.keys = HashSet::from([(r, f)]);
+                    }
+                }
+                Action::KeysClear => self.tl.keys.clear(),
+                Action::KeyGrab(r, f, x, add) => {
+                    if !self.tl.keys.contains(&(r, f)) {
+                        if !add {
+                            self.tl.keys.clear();
+                        }
+                        self.tl.keys.insert((r, f));
+                    }
+                    self.tl.key_drag = Some((x, 0));
+                }
+                Action::KeyDrag(d) => {
+                    if let Some(k) = &mut self.tl.key_drag {
+                        k.1 = d;
+                    }
+                }
+                Action::KeyDrop => {
+                    let d = self.tl.key_drag.take().map(|k| k.1).unwrap_or(0);
+                    self.move_selected_keys(d);
+                }
                 Action::Select(n) => {
                     let anc = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
                     self.editor.editing = None;
@@ -362,6 +409,17 @@ impl MirrorApp {
             }
             x += 20.0;
         }
+        // Object rows: the stopwatch turns animation on (a key at this frame) or off.
+        if let RowKey::Node(n) = row.key {
+            let animated = !row.keys.is_empty();
+            let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
+            p.text(r.center(), egui::Align2::CENTER_CENTER, icons::TIMER, egui::FontId::proportional(13.0), if animated { Color32::from_rgb(0xff, 0xe0, 0x60) } else { theme::DIM.gamma_multiply(0.7) });
+            let tip = if animated { "Stop animating: remove every key (keeps the pose at this frame)" } else { "Animate: key the position at this frame; moving it then keys the frame you're on" };
+            if ui.interact(r, ui.make_persistent_id("timeline").with(("watch", row.key)), Sense::click()).on_hover_text(tip).clicked() {
+                actions.push(Action::Stopwatch(n));
+            }
+            x += 20.0;
+        }
         let (glyph, colour) = match row.key {
             RowKey::Camera => (icons::CAMERA, theme::LIVE),
             RowKey::Layer(_) => (icons::STACK, theme::INK),
@@ -369,7 +427,31 @@ impl MirrorApp {
         };
         p.text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, glyph, egui::FontId::proportional(12.0), colour);
         x += 18.0;
-        let name_clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(rect.left() + NAMES - 4.0, rect.bottom()));
+        // Key navigator for rows that hold keys: previous key, key at this frame, next key.
+        let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_)) && !row.keys.is_empty());
+        let name_end = if nav { rect.left() + NAMES - 58.0 } else { rect.left() + NAMES - 4.0 };
+        if nav {
+            let here = row.keys.contains(&time);
+            let prev = row.keys.iter().rev().find(|&&f| f < time).copied();
+            let next = row.keys.iter().find(|&&f| f > time).copied();
+            let base = rect.left() + NAMES - 54.0;
+            let items: [(&str, f32, Option<i32>, &str, i32); 3] = [
+                (icons::CARET_LEFT, 0.0, prev, "Previous key", 0),
+                (icons::DIAMOND, 17.0, Some(time), if here { "Remove the key at this frame" } else { "Add a key at this frame" }, 1),
+                (icons::CARET_RIGHT, 34.0, next, "Next key", 2),
+            ];
+            for (glyph, dx, target, tip, which) in items {
+                let r = Rect::from_center_size(Pos2::new(base + dx + 8.0, cy), egui::vec2(16.0, ROW));
+                let enabled = target.is_some();
+                let col = if which == 1 && here { Color32::from_rgb(0xff, 0xe0, 0x60) } else if enabled { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
+                p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(if which == 1 { 11.0 } else { 12.0 }), col);
+                let r = ui.interact(r, ui.make_persistent_id("timeline").with(("nav", row.key, which)), Sense::click());
+                if enabled && r.on_hover_text(tip).clicked() {
+                    actions.push(if which == 1 { Action::ToggleKey(row.key) } else { Action::Seek(target.unwrap()) });
+                }
+            }
+        }
+        let name_clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(name_end, rect.bottom()));
         ui.painter_at(name_clip).text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, &row.name, egui::FontId::proportional(12.0), if matches!(row.key, RowKey::Layer(_) | RowKey::Camera) { theme::INK } else { theme::INK.gamma_multiply(0.85) });
         p.line_segment([Pos2::new(rect.left() + NAMES, rect.top()), Pos2::new(rect.left() + NAMES, rect.bottom())], Stroke::new(1.0, theme::RULE));
         // Track side: ticks for what's inside, diamonds for the row's own keys.
@@ -380,38 +462,70 @@ impl MirrorApp {
         }
         let dense = row.keys.len() as f32 * 9.0 > track.width();
         let mut hit_key = None;
-        let hover = resp.hover_pos();
+        let pointer = resp.hover_pos().or(resp.interact_pointer_pos());
+        let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+        let dragging = self.tl.key_drag.map(|d| d.1);
         for f in &row.keys {
-            let c = Pos2::new(x_of(*f as f32), cy);
+            let picked = self.tl.keys.contains(&(row.key, *f));
+            let shown = if picked { f + dragging.unwrap_or(0) } else { *f };
+            let c = Pos2::new(x_of(shown as f32), cy);
             let on = *f == time;
-            let col = match row.key {
-                RowKey::Camera => if on { Color32::from_rgb(0xff, 0xe0, 0x60) } else { theme::LIVE },
-                _ => if on { Color32::from_rgb(0xff, 0xe0, 0x60) } else { theme::INK },
+            let base = match row.key {
+                RowKey::Camera => theme::LIVE,
+                _ => theme::INK,
             };
-            if dense {
+            let col = if picked { Color32::from_rgb(0xff, 0xb8, 0x3a) } else if on { Color32::from_rgb(0xff, 0xe0, 0x60) } else { base };
+            if dense && !picked {
                 tp.line_segment([c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)], Stroke::new(2.0, col));
             } else {
-                let d = 4.5;
+                let d = if picked { 6.0 } else { 4.5 };
                 tp.add(egui::Shape::convex_polygon(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)], col, Stroke::new(1.0, Color32::from_black_alpha(160))));
             }
-            if hover.is_some_and(|h| (h.x - c.x).abs() < 5.0 && h.x > track.left()) {
+            if pointer.is_some_and(|h| (h.x - c.x).abs() < 5.0 && h.x > track.left()) {
                 hit_key = Some(*f);
             }
         }
-        if let Some(f) = hit_key {
-            resp.clone().on_hover_text(format!("Key at frame {f}"));
+        if let (Some(f), None) = (hit_key, dragging) {
+            resp.clone().on_hover_text(format!("Key at frame {f}: drag to move, Shift/Ctrl + click to select more, Delete to remove"));
         }
-        if resp.clicked() || resp.dragged() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if pos.x > track.left() {
-                    actions.push(Action::Seek(hit_key.unwrap_or_else(|| frame_at(pos.x))));
-                }
-                if resp.clicked() {
-                    if let RowKey::Node(n) = row.key {
-                        actions.push(Action::Select(n));
-                    } else if pos.x <= track.left() && row.can_open {
-                        actions.push(Action::Toggle(row.key));
+        let pos = resp.interact_pointer_pos();
+        let on_track = pos.is_some_and(|p| p.x > track.left());
+        // A drag starts once the pointer has moved a little: look for a key where it was pressed.
+        let pressed_key = ui.input(|i| i.pointer.press_origin()).and_then(|o| {
+            row.keys.iter().copied().find(|f| (x_of(*f as f32) - o.x).abs() < 6.0 && o.x > track.left())
+        });
+        if resp.drag_started() && on_track {
+            match pressed_key {
+                Some(f) => actions.push(Action::KeyGrab(row.key, f, pos.unwrap().x, shift)),
+                None => actions.push(Action::Seek(frame_at(pos.unwrap().x))),
+            }
+        } else if resp.dragged() && on_track {
+            match self.tl.key_drag {
+                Some((x0, _)) => actions.push(Action::KeyDrag(frame_at(pos.unwrap().x) - frame_at(x0))),
+                None => actions.push(Action::Seek(frame_at(pos.unwrap().x))),
+            }
+        }
+        if resp.drag_stopped() && self.tl.key_drag.is_some() {
+            actions.push(Action::KeyDrop);
+        }
+        if resp.clicked() {
+            if let Some(p) = pos {
+                if p.x > track.left() {
+                    match hit_key {
+                        Some(f) => {
+                            actions.push(Action::KeyPick(row.key, f, shift));
+                            actions.push(Action::Seek(f));
+                        }
+                        None => {
+                            actions.push(Action::KeysClear);
+                            actions.push(Action::Seek(frame_at(p.x)));
+                        }
                     }
+                }
+                if let RowKey::Node(n) = row.key {
+                    actions.push(Action::Select(n));
+                } else if p.x <= track.left() && row.can_open {
+                    actions.push(Action::Toggle(row.key));
                 }
             }
         }
@@ -423,4 +537,85 @@ enum Action {
     Hide(i32, bool),
     Seek(i32),
     Select(i32),
+    Stopwatch(i32),
+    ToggleKey(RowKey),
+    /// Select a key (adding to the selection with Shift/Ctrl).
+    KeyPick(RowKey, i32, bool),
+    KeysClear,
+    /// Start dragging keys from this one (x where the drag started).
+    KeyGrab(RowKey, i32, f32, bool),
+    KeyDrag(i32),
+    KeyDrop,
+}
+
+impl MirrorApp {
+    /// Change object keys with one undo step.
+    fn edit_keys(&mut self, f: impl FnOnce(&mut VoxFile, i32)) {
+        let time = self.time;
+        let Some(s) = &mut self.scene else { return };
+        let snap = self.editor.snapshot(&s.baker.file);
+        f(&mut s.baker.file, time);
+        self.editor.commit_graph(snap, &s.baker.file);
+        self.graph_changed(false);
+    }
+
+    /// Delete the selected keys (objects and camera).
+    pub fn delete_selected_keys(&mut self) {
+        let keys: Vec<(RowKey, i32)> = self.tl.keys.drain().collect();
+        let cam: Vec<i32> = keys.iter().filter(|k| k.0 == RowKey::Camera).map(|k| k.1).collect();
+        if !cam.is_empty() {
+            let mut ck = self.camera_keys();
+            ck.retain(|k| !k["frame"].as_f64().is_some_and(|f| cam.contains(&(f as i32))));
+            self.set_camera_keys(ck);
+        }
+        let obj: Vec<(i32, i32)> = keys.iter().filter_map(|k| if let RowKey::Node(n) = k.0 { Some((n, k.1)) } else { None }).collect();
+        if !obj.is_empty() {
+            self.edit_keys(|file, _| {
+                for (n, f) in &obj {
+                    crate::objects::delete_key(file, *n, *f);
+                }
+            });
+        }
+        self.say(format!("Deleted {} key{}", keys.len(), if keys.len() == 1 { "" } else { "s" }));
+    }
+
+    /// Move the selected keys by `delta` frames (not before frame 0).
+    fn move_selected_keys(&mut self, delta: i32) {
+        if delta == 0 || self.tl.keys.is_empty() {
+            return;
+        }
+        let lowest = self.tl.keys.iter().map(|k| k.1).min().unwrap_or(0);
+        let delta = delta.max(-lowest);
+        let keys: Vec<(RowKey, i32)> = self.tl.keys.iter().copied().collect();
+        let cam: Vec<i32> = keys.iter().filter(|k| k.0 == RowKey::Camera).map(|k| k.1).collect();
+        if !cam.is_empty() {
+            let mut ck = self.camera_keys();
+            let moved: Vec<i32> = cam.iter().map(|f| f + delta).collect();
+            ck.retain(|k| {
+                let f = k["frame"].as_f64().unwrap_or(-1.0) as i32;
+                cam.contains(&f) || !moved.contains(&f)
+            });
+            for k in ck.iter_mut() {
+                let f = k["frame"].as_f64().unwrap_or(-1.0) as i32;
+                if cam.contains(&f) {
+                    k["frame"] = serde_json::json!(f + delta);
+                }
+            }
+            self.set_camera_keys(ck);
+        }
+        let mut by_node: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
+        for k in &keys {
+            if let RowKey::Node(n) = k.0 {
+                by_node.entry(n).or_default().push((k.1, k.1 + delta));
+            }
+        }
+        if !by_node.is_empty() {
+            self.edit_keys(|file, _| {
+                for (n, moves) in &by_node {
+                    crate::objects::retime_keys(file, *n, moves);
+                }
+            });
+        }
+        self.tl.keys = keys.into_iter().map(|(r, f)| (r, f + delta)).collect();
+    }
 }

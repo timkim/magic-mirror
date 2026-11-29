@@ -376,7 +376,7 @@ impl MirrorApp {
                         }
                         "set_object" => {
                             if let Some(d) = i3(&a["move_by"]) {
-                                objects::translate(f, &path, d, time);
+                                objects::translate_all(f, &path, d, time);
                             }
                             if let Some(q) = a["rotate"].as_i64() {
                                 objects::rotate_z(f, id, q as i32);
@@ -398,7 +398,7 @@ impl MirrorApp {
                             let off = i3(&a["offset"]).unwrap_or([w, 0, 0]);
                             let mut cp = path.clone();
                             *cp.last_mut().unwrap() = copy;
-                            objects::translate(f, &cp, off, time);
+                            objects::translate_all(f, &cp, off, time);
                             new_id = Some(copy);
                             return Some(copy);
                         }

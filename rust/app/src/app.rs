@@ -490,7 +490,7 @@ impl MirrorApp {
         keys
     }
 
-    fn set_camera_keys(&mut self, keys: Vec<serde_json::Value>) {
+    pub fn set_camera_keys(&mut self, keys: Vec<serde_json::Value>) {
         self.settings.set("cam.keys", serde_json::json!(serde_json::Value::Array(keys).to_string()));
         self.keys_dirty = true;
     }
@@ -991,7 +991,9 @@ impl MirrorApp {
         if k(egui::Key::F) {
             self.frame_selected();
         }
-        if k(egui::Key::Escape) || k(egui::Key::Tab) {
+        if k(egui::Key::Escape) && !self.tl.keys.is_empty() {
+            self.tl.keys.clear();
+        } else if k(egui::Key::Escape) || k(egui::Key::Tab) {
             self.editor.exit();
             self.model_dirty = true;
         }
@@ -999,7 +1001,10 @@ impl MirrorApp {
             self.playing = !self.playing;
             self.play_clock = Instant::now();
         }
-        if self.editor.editing.is_none() && self.editor.selected.is_some() {
+        // Delete takes out the selected keys if there are any, else the selected objects.
+        if !self.tl.keys.is_empty() && (k(egui::Key::Delete) || k(egui::Key::Backspace)) {
+            self.delete_selected_keys();
+        } else if self.editor.editing.is_none() && self.editor.selected.is_some() {
             if k(egui::Key::Delete) || k(egui::Key::Backspace) {
                 self.delete_selected();
             }
