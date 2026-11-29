@@ -341,12 +341,12 @@ impl Renderer {
             self.upload_pool(grid, true, &[]);
         }
         let [bx, by, _] = grid.bdims;
+        let mut slots = vec![];
         for b in boxes {
             let lo = b.min.map(|v| v >> 3);
             let hi = [0, 1, 2].map(|i| (b.max[i] >> 3).min(grid.bdims[i] - 1));
             let bs = [0, 1, 2].map(|i| hi[i] - lo[i] + 1);
             let mut sub = vec![0u32; bs[0] * bs[1] * bs[2]];
-            let mut slots = vec![];
             for k in 0..bs[2] {
                 for j in 0..bs[1] {
                     let src = lo[0] + bx * (lo[1] + j + by * (lo[2] + k));
@@ -356,9 +356,11 @@ impl Renderer {
                 }
             }
             self.write_map(self.brick_tex.as_ref().unwrap(), lo, bs, &sub);
-            if !grew {
-                self.upload_pool(grid, false, &slots);
-            }
+        }
+        // Many changed bricks: one upload of the whole pool beats thousands of small ones.
+        if !grew {
+            let all = slots.len() * 4 > grid.slots();
+            self.upload_pool(grid, all, &slots);
         }
         self.samples = 0;
     }

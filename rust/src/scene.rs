@@ -385,33 +385,110 @@ impl SceneBaker {
         }
         self.placed = next;
         self.time = time;
-        let vol: usize = boxes.iter().map(|b| (0..3).map(|i| b.max[i] - b.min[i] + 1).product::<usize>()).sum();
-        if vol > self.grid.dims.iter().product::<usize>() / 3 {
-            boxes = vec![self.full_box()];
+        if boxes.is_empty() {
+            return boxes;
         }
-        self.rebuild(&boxes);
-        boxes
+        self.rebuild(&boxes)
     }
 
-    fn rebuild(&mut self, boxes: &[GridBox]) {
-        let o = self.grid.origin;
+    /// Rebuild the 8×8×8 bricks the boxes touch: clear them, then place each model once,
+    /// writing only the voxels that land in those bricks. Returns the regions to upload, one
+    /// per run of changed bricks along x (or the whole grid when that's simpler).
+    ///
+    /// Each model is placed once however many pieces moved, so a frame where thousands of
+    /// pieces move costs about the same as one where a few do.
+    fn rebuild(&mut self, boxes: &[GridBox]) -> Vec<GridBox> {
+        let bd = self.grid.bdims;
+        let mut dirty = vec![0u64; (bd[0] * bd[1] * bd[2]).div_ceil(64)];
+        let is_dirty = |d: &[u64], i: usize| d[i >> 6] & (1 << (i & 63)) != 0;
+        let mut list = vec![];
         for b in boxes {
-            self.grid.clear_box(b);
-            for p in &self.placed {
-                let (lo, hi) = bounds(&self.file, p);
-                if (0..3).any(|i| hi[i] - o[i] < b.min[i] as i32 || lo[i] - o[i] > b.max[i] as i32) {
-                    continue;
-                }
-                for v in &self.file.models[p.model].voxels {
-                    let w = transform_voxel(&self.file, p, v[0] as i32, v[1] as i32, v[2] as i32);
-                    let (x, y, z) = (w[0] - o[0], w[1] - o[1], w[2] - o[2]);
-                    if x < b.min[0] as i32 || x > b.max[0] as i32 || y < b.min[1] as i32 || y > b.max[1] as i32 || z < b.min[2] as i32 || z > b.max[2] as i32 {
-                        continue;
+            for bz in b.min[2] >> 3..=b.max[2] >> 3 {
+                for by in b.min[1] >> 3..=b.max[1] >> 3 {
+                    for bx in b.min[0] >> 3..=b.max[0] >> 3 {
+                        let i = bx + bd[0] * (by + bd[1] * bz);
+                        if !is_dirty(&dirty, i) {
+                            dirty[i >> 6] |= 1 << (i & 63);
+                            list.push(i);
+                        }
                     }
-                    self.grid.set(x as usize, y as usize, z as usize, v[3]);
                 }
             }
         }
+        // Clear whole bricks (boxes are widened to bricks so neighbours stay consistent).
+        let g = &mut self.grid;
+        for &i in &list {
+            let m = g.map[i];
+            if m != 0 {
+                let slot = (m - 1) as usize;
+                g.voxel_count -= g.counts[slot] as usize;
+                g.counts[slot] = 0;
+                g.pool[slot * 512..(slot + 1) * 512].fill(0);
+                g.map[i] = 0;
+                g.free.push(slot as u32);
+            }
+        }
+        let o = g.origin;
+        let dims = g.dims;
+        for p in &self.placed {
+            let (lo, hi) = bounds(&self.file, p);
+            let blo = [0, 1, 2].map(|i| ((lo[i] - o[i]).max(0) as usize) >> 3);
+            let bhi = [0, 1, 2].map(|i| (((hi[i] - o[i]).max(0) as usize) >> 3).min(bd[i] - 1));
+            let mut touches = false;
+            'scan: for bz in blo[2]..=bhi[2] {
+                for by in blo[1]..=bhi[1] {
+                    for bx in blo[0]..=bhi[0] {
+                        if is_dirty(&dirty, bx + bd[0] * (by + bd[1] * bz)) {
+                            touches = true;
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+            if !touches {
+                continue;
+            }
+            for v in &self.file.models[p.model].voxels {
+                let w = transform_voxel(&self.file, p, v[0] as i32, v[1] as i32, v[2] as i32);
+                let (x, y, z) = (w[0] - o[0], w[1] - o[1], w[2] - o[2]);
+                if x < 0 || y < 0 || z < 0 || x as usize >= dims[0] || y as usize >= dims[1] || z as usize >= dims[2] {
+                    continue;
+                }
+                let (x, y, z) = (x as usize, y as usize, z as usize);
+                if is_dirty(&dirty, (x >> 3) + bd[0] * ((y >> 3) + bd[1] * (z >> 3))) {
+                    self.grid.set(x, y, z, v[3]);
+                }
+            }
+        }
+        // Upload regions: runs of consecutive dirty bricks along x.
+        list.sort_unstable();
+        if list.len() * 4 > bd[0] * bd[1] * bd[2] {
+            return vec![self.full_box()];
+        }
+        let mut out: Vec<GridBox> = vec![];
+        let mut run: Option<(usize, usize)> = None;
+        let flush = |out: &mut Vec<GridBox>, (a, b): (usize, usize)| {
+            let (bx0, by, bz) = (a % bd[0], (a / bd[0]) % bd[1], a / (bd[0] * bd[1]));
+            let bx1 = bx0 + (b - a);
+            out.push(GridBox { min: [bx0 * 8, by * 8, bz * 8], max: [(bx1 * 8 + 7).min(dims[0] - 1), (by * 8 + 7).min(dims[1] - 1), (bz * 8 + 7).min(dims[2] - 1)] });
+        };
+        for &i in &list {
+            run = match run {
+                Some((a, b)) if i == b + 1 && i % bd[0] != 0 => Some((a, i)),
+                Some(r) => {
+                    flush(&mut out, r);
+                    Some((i, i))
+                }
+                None => Some((i, i)),
+            };
+        }
+        if let Some(r) = run {
+            flush(&mut out, r);
+        }
+        if out.len() > 8192 {
+            return vec![self.full_box()];
+        }
+        out
     }
 }
 
@@ -434,8 +511,7 @@ mod tests {
 
     #[test]
     fn stepping_frames_matches_a_fresh_build() {
-        let path = "/home/claude/vox-in/simcity_v2.vox";
-        let Ok(bytes) = std::fs::read(path) else { return };
+        let Some(bytes) = ["/home/claude/vox-in/simcity_v2.vox", "../dist/simcity_v2.vox"].iter().find_map(|p| std::fs::read(p).ok()) else { return };
         let mut b = SceneBaker::new(crate::vox::parse(&bytes).unwrap(), 0).unwrap();
         for t in [3, 15, 29, 0] {
             b.set_time(t);
