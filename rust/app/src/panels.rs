@@ -191,10 +191,31 @@ impl MirrorApp {
         ui.spacing_mut().button_padding = egui::vec2(4.0, 4.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         let editing = self.editor.editing.is_some();
-        ui.label(RichText::new("Tools").text_style(egui::TextStyle::Heading));
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if !editing {
-            ui.label(theme::dim("Double-click a model to edit its voxels"));
+            ui.label(RichText::new("Objects").text_style(egui::TextStyle::Heading));
+            let has = self.scene.is_some();
+            let sel = self.editor.selected.is_some();
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(has, egui::Button::new(RichText::new(icons::PLUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("New model, at the camera's target").clicked() {
+                    self.new_model();
+                }
+                if ui.add_enabled(sel, egui::Button::new(RichText::new(icons::COPY).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Duplicate (Ctrl+D)").clicked() {
+                    self.duplicate_selected();
+                }
+                if ui.add_enabled(sel, egui::Button::new(RichText::new(icons::TRASH).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Delete (Del)").clicked() {
+                    self.delete_selected();
+                }
+                let hidden = self.editor.selected.zip(self.scene.as_ref()).is_some_and(|(n, s)| crate::objects::is_hidden(&s.baker.file, n));
+                let g = if hidden { icons::EYE_SLASH } else { icons::EYE };
+                if ui.add_enabled(sel, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Hide or show (H)").clicked() {
+                    self.toggle_hidden();
+                }
+            });
+            ui.label(theme::dim("Drag an object to move it (Alt: up and down), or use the arrow keys and Page Up/Down. Double-click a model to edit its voxels."));
+            ui.separator();
         }
+        ui.label(RichText::new("Tools").text_style(egui::TextStyle::Heading));
         ui.add_enabled_ui(editing, |ui| {
             ui.label(theme::dim("Mode"));
             ui.horizontal_wrapped(|ui| {
@@ -226,6 +247,42 @@ impl MirrorApp {
                 }
             });
         });
+        if editing {
+            ui.label(theme::dim("Model"));
+            let square = self.editor.editing.as_ref().is_some_and(|e| e.size[0] == e.size[1]);
+            let mut run = None;
+            ui.horizontal_wrapped(|ui| {
+                use crate::edit::Command;
+                for (cmd, g, tip, ok) in [
+                    (Command::Fill, icons::PAINT_BUCKET, "Fill: every empty cell gets the brush colour", true),
+                    (Command::PaintAll, icons::PAINT_ROLLER, "Paint all: every voxel gets the brush colour", true),
+                    (Command::Clear, icons::TRASH, "Clear: remove every voxel", true),
+                    (Command::Hollow, icons::CUBE_TRANSPARENT, "Hollow: keep only the outer shell", true),
+                    (Command::RotateZ, icons::ARROW_CLOCKWISE, "Turn 90° around Z (square models)", square),
+                ] {
+                    if ui.add_enabled(ok, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
+                        run = Some(cmd);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                use crate::edit::Command;
+                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                    if ui.add(egui::Button::new(format!("Flip {name}")).min_size(egui::vec2(0.0, 28.0))).on_hover_text(format!("Mirror the model along {name}")).clicked() {
+                        run = Some(Command::Flip(axis));
+                    }
+                }
+                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
+                    if ui.add(egui::Button::new(format!("Loop {name}")).min_size(egui::vec2(0.0, 28.0))).on_hover_text(format!("Shift everything one voxel along {name}, wrapping around")).clicked() {
+                        run = Some(Command::Loop(axis));
+                    }
+                }
+            });
+            if let (Some(cmd), Some(s)) = (run, &mut self.scene) {
+                let boxes = self.editor.command(&mut s.baker, cmd);
+                self.upload(&boxes);
+            }
+        }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(self.editor.can_undo(), egui::Button::new(RichText::new(icons::ARROW_U_UP_LEFT).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Undo (Ctrl+Z)").clicked() {
@@ -241,6 +298,47 @@ impl MirrorApp {
                 self.editor.exit();
                 self.model_dirty = true;
             }
+        }
+        ui.separator();
+        self.layers(ui);
+        });
+    }
+
+    fn layers(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Layers").text_style(egui::TextStyle::Heading));
+        let Some(s) = &mut self.scene else { return };
+        let file = &mut s.baker.file;
+        if file.layers.is_empty() {
+            ui.label(theme::dim("This file has no layers"));
+            return;
+        }
+        // Only layers that something is on, plus any that are named.
+        let used: std::collections::HashSet<i32> = file.nodes.values().filter_map(|n| if let magic_prism::vox::Node::Transform { layer, .. } = n { Some(*layer) } else { None }).collect();
+        let mut toggle = None;
+        let mut renamed = false;
+        for (id, d) in file.layers.iter_mut() {
+            let named = d.get("_name").is_some_and(|n| !n.is_empty());
+            if !used.contains(id) && !named {
+                continue;
+            }
+            let hidden = file.hidden_layers.contains(id);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.add(egui::Button::new(RichText::new(if hidden { icons::EYE_SLASH } else { icons::EYE }).size(14.0).color(if hidden { theme::DIM } else { theme::INK })).frame(false)).on_hover_text("Show or hide this layer").clicked() {
+                    toggle = Some((*id, !hidden));
+                }
+                let mut name = d.get("_name").cloned().unwrap_or_else(|| format!("Layer {id}"));
+                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(ui.available_width())).changed() {
+                    d.insert("_name".into(), name);
+                    renamed = true;
+                }
+            });
+        }
+        if renamed {
+            self.layers_dirty = true;
+        }
+        if let Some((id, hide)) = toggle {
+            self.set_layer_hidden(id, hide);
         }
     }
 

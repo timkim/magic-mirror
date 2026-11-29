@@ -8,6 +8,7 @@ pub type Dict = HashMap<String, String>;
 pub type Rot3 = [i32; 9];
 pub const IDENTITY: Rot3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
+#[derive(Clone)]
 pub struct Model {
     pub size: [i32; 3],
     /// Packed voxels: x, y, z, colour index.
@@ -19,12 +20,15 @@ pub struct TransformFrame {
     pub rotation: Rot3,
     pub translation: [i32; 3],
     pub frame: Option<i32>,
+    /// The frame's dictionary as read (keeps keys this reader doesn't use).
+    pub raw: Dict,
 }
 
+#[derive(Clone)]
 pub enum Node {
     Transform { attrs: Dict, child: i32, layer: i32, frames: Vec<TransformFrame> },
     Group { attrs: Dict, children: Vec<i32> },
-    Shape { attrs: Dict, models: Vec<(i32, Option<i32>)> },
+    Shape { attrs: Dict, models: Vec<(i32, Option<i32>)>, model_attrs: Vec<Dict> },
 }
 
 impl Node {
@@ -33,8 +37,15 @@ impl Node {
             Node::Transform { attrs, .. } | Node::Group { attrs, .. } | Node::Shape { attrs, .. } => attrs,
         }
     }
+
+    pub fn attrs_mut(&mut self) -> &mut Dict {
+        match self {
+            Node::Transform { attrs, .. } | Node::Group { attrs, .. } | Node::Shape { attrs, .. } => attrs,
+        }
+    }
 }
 
+#[derive(Clone)]
 pub struct VoxFile {
     pub models: Vec<Model>,
     /// palette[i] is the RGBA colour used by voxel colour index i (entry 0 unused).
@@ -42,6 +53,8 @@ pub struct VoxFile {
     pub materials: HashMap<i32, Dict>,
     pub nodes: HashMap<i32, Node>,
     pub hidden_layers: Vec<i32>,
+    /// LAYR chunks: id and dictionary (`_name`, `_hidden`, `_color`).
+    pub layers: Vec<(i32, Dict)>,
     /// rOBJ render settings, each a dictionary with a `_type` (e.g. `_inf` for the sun).
     pub render_objects: Vec<Dict>,
     /// rCAM camera slots (0-9) as stored.
@@ -131,6 +144,13 @@ fn vec3(s: Option<&String>) -> [i32; 3] {
     out
 }
 
+/// The nTRN `_r` byte for a rotation matrix (the inverse of decode_rotation).
+pub fn encode_rotation(m: &Rot3) -> u8 {
+    let col = |row: usize| (0..3).find(|&c| m[row * 3 + c] != 0).unwrap_or(row);
+    let neg = |row: usize| m[row * 3 + col(row)] < 0;
+    (col(0) as u8) | ((col(1) as u8) << 2) | if neg(0) { 16 } else { 0 } | if neg(1) { 32 } else { 0 } | if neg(2) { 64 } else { 0 }
+}
+
 pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
     let mut r = Reader { b: bytes, pos: 0, end: bytes.len() };
     if &r.id()? != b"VOX " {
@@ -143,6 +163,7 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
         materials: HashMap::new(),
         nodes: HashMap::new(),
         hidden_layers: vec![],
+        layers: vec![],
         render_objects: vec![],
         cameras: vec![],
         chunks: vec![],
@@ -201,10 +222,11 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
                         rotation: f.get("_r").and_then(|v| v.parse::<u8>().ok()).map(decode_rotation).unwrap_or(IDENTITY),
                         translation: vec3(f.get("_t")),
                         frame: f.get("_f").and_then(|v| v.parse().ok()),
+                        raw: f,
                     });
                 }
                 if frames.is_empty() {
-                    frames.push(TransformFrame { rotation: IDENTITY, translation: [0; 3], frame: None });
+                    frames.push(TransformFrame { rotation: IDENTITY, translation: [0; 3], frame: None, raw: Dict::new() });
                 }
                 file.nodes.insert(nid, Node::Transform { attrs, child, layer, frames });
             }
@@ -223,12 +245,14 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
                 let attrs = c.dict()?;
                 let n = c.i32()?;
                 let mut models = vec![];
+                let mut model_attrs = vec![];
                 for _ in 0..n.max(0) {
                     let m = c.i32()?;
                     let d = c.dict()?;
                     models.push((m, d.get("_f").and_then(|v| v.parse().ok())));
+                    model_attrs.push(d);
                 }
-                file.nodes.insert(nid, Node::Shape { attrs, models });
+                file.nodes.insert(nid, Node::Shape { attrs, models, model_attrs });
             }
             b"rOBJ" => file.render_objects.push(c.dict()?),
             b"rCAM" => {
@@ -241,6 +265,7 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
                 if attrs.get("_hidden").map(|v| v == "1").unwrap_or(false) {
                     file.hidden_layers.push(lid);
                 }
+                file.layers.push((lid, attrs));
             }
             _ => {}
         }
@@ -266,6 +291,14 @@ mod tests {
     fn apply(r: u8, v: [i32; 3]) -> [i32; 3] {
         let m = decode_rotation(r);
         [0, 1, 2].map(|i| m[i * 3] * v[0] + m[i * 3 + 1] * v[1] + m[i * 3 + 2] * v[2])
+    }
+
+    #[test]
+    fn rotation_bytes_round_trip() {
+        for r in [4u8, 17, 52, 33, 4 | 16, 4 | 64, 9, 24, 98] {
+            let m = decode_rotation(r);
+            assert_eq!(decode_rotation(encode_rotation(&m)), m, "{r}");
+        }
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! the models, palette and camera slots that were actually edited, and MagicaVoxel reads the
 //! result exactly as it wrote it.
 
-use crate::vox::{Dict, Model, VoxFile};
+use crate::vox::{encode_rotation, Dict, Model, Node, VoxFile};
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 /// What changed since the file was read.
@@ -13,6 +14,11 @@ pub struct Changes {
     pub models: HashSet<usize>,
     pub palette: bool,
     pub cameras: bool,
+    /// Layers renamed or shown/hidden.
+    pub layers: bool,
+    /// Nodes added, removed, moved or renamed, or models added: the whole scene graph (and all
+    /// models) is written again.
+    pub graph: bool,
 }
 
 fn chunk(out: &mut Vec<u8>, id: &[u8; 4], content: &[u8]) {
@@ -62,11 +68,117 @@ fn cameras_chunks(out: &mut Vec<u8>, cams: &[(i32, Dict)]) {
     }
 }
 
+fn i32s(out: &mut Vec<u8>, v: &[i32]) {
+    for x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+/// The scene graph, depth-first from the root, with ids renumbered to match chunk order
+/// (MagicaVoxel drops subtrees silently otherwise). Unreachable nodes are left out.
+fn graph_chunks(out: &mut Vec<u8>, file: &VoxFile) {
+    if file.nodes.is_empty() {
+        return;
+    }
+    let mut order = vec![];
+    fn visit(file: &VoxFile, id: i32, order: &mut Vec<i32>, depth: u32) {
+        if depth > 512 || order.contains(&id) {
+            return;
+        }
+        let Some(n) = file.nodes.get(&id) else { return };
+        order.push(id);
+        match n {
+            Node::Transform { child, .. } => visit(file, *child, order, depth + 1),
+            Node::Group { children, .. } => children.iter().for_each(|c| visit(file, *c, order, depth + 1)),
+            Node::Shape { .. } => {}
+        }
+    }
+    visit(file, 0, &mut order, 0);
+    let ids: HashMap<i32, i32> = order.iter().enumerate().map(|(k, &id)| (id, k as i32)).collect();
+    for id in &order {
+        let mut c = vec![];
+        i32s(&mut c, &[ids[id]]);
+        match &file.nodes[id] {
+            Node::Transform { attrs, child, layer, frames } => {
+                dict(&mut c, attrs);
+                i32s(&mut c, &[ids.get(child).copied().unwrap_or(-1), -1, *layer, frames.len() as i32]);
+                for f in frames {
+                    let mut d = f.raw.clone();
+                    let t = f.translation;
+                    if t != [0; 3] || d.contains_key("_t") {
+                        d.insert("_t".into(), format!("{} {} {}", t[0], t[1], t[2]));
+                    }
+                    if f.rotation != crate::vox::IDENTITY || d.contains_key("_r") {
+                        d.insert("_r".into(), encode_rotation(&f.rotation).to_string());
+                    }
+                    match f.frame {
+                        Some(n) => d.insert("_f".into(), n.to_string()),
+                        None => d.remove("_f"),
+                    };
+                    dict(&mut c, &d);
+                }
+                chunk(out, b"nTRN", &c);
+            }
+            Node::Group { attrs, children } => {
+                dict(&mut c, attrs);
+                let kids: Vec<i32> = children.iter().filter_map(|k| ids.get(k).copied()).collect();
+                i32s(&mut c, &[kids.len() as i32]);
+                i32s(&mut c, &kids);
+                chunk(out, b"nGRP", &c);
+            }
+            Node::Shape { attrs, models, model_attrs } => {
+                dict(&mut c, attrs);
+                i32s(&mut c, &[models.len() as i32]);
+                for (k, (m, f)) in models.iter().enumerate() {
+                    i32s(&mut c, &[*m]);
+                    let mut d = model_attrs.get(k).cloned().unwrap_or_default();
+                    if let Some(f) = f {
+                        d.insert("_f".into(), f.to_string());
+                    }
+                    dict(&mut c, &d);
+                }
+                chunk(out, b"nSHP", &c);
+            }
+        }
+    }
+}
+
+fn layer_chunks(out: &mut Vec<u8>, file: &VoxFile) {
+    for (id, d) in &file.layers {
+        let mut c = id.to_le_bytes().to_vec();
+        dict(&mut c, d);
+        i32s(&mut c, &[-1]);
+        chunk(out, b"LAYR", &c);
+    }
+}
+
 /// The edited file. `original` must be the bytes `file` was parsed from.
 pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
     let mut body = Vec::with_capacity(original.len() + 1024);
     let mut cameras_written = false;
+    let mut layers_written = false;
+    let had_models = file.chunks.iter().filter(|c| &c.id == b"XYZI").count();
+    let graph = changes.graph || had_models != file.models.len();
+    if graph {
+        // Models first, then the scene graph, then everything else in its original order.
+        for m in &file.models {
+            size_chunk(&mut body, m);
+            xyzi_chunk(&mut body, m);
+        }
+        graph_chunks(&mut body, file);
+    }
     for c in &file.chunks {
+        let structural = matches!(&c.id, b"SIZE" | b"XYZI" | b"nTRN" | b"nGRP" | b"nSHP");
+        if graph && structural {
+            continue;
+        }
+        if &c.id == b"LAYR" && changes.layers {
+            if !layers_written {
+                layer_chunks(&mut body, file);
+                layers_written = true;
+            }
+            continue;
+        }
         match (&c.id, c.model) {
             (b"SIZE", Some(m)) if changes.models.contains(&m) => size_chunk(&mut body, &file.models[m]),
             (b"XYZI", Some(m)) if changes.models.contains(&m) => xyzi_chunk(&mut body, &file.models[m]),
@@ -88,6 +200,9 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
             _ => body.extend_from_slice(&original[c.start..c.end]),
         }
     }
+    if changes.layers && !layers_written {
+        layer_chunks(&mut body, file);
+    }
     if changes.cameras && !cameras_written {
         cameras_chunks(&mut body, &file.cameras);
     }
@@ -104,6 +219,40 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::SceneBaker;
+
+    fn world(file: VoxFile) -> (Vec<u8>, usize) {
+        let b = SceneBaker::new(file, 0).unwrap();
+        (b.grid.to_dense(), b.grid.voxel_count)
+    }
+
+    /// Rewriting the whole graph gives the same scene, with ids in depth-first order.
+    #[test]
+    fn graph_rewrite_keeps_the_scene() {
+        let mut names = vec!["01-diffuse.vox", "02-materials.vox", "03-rotations.vox", "04-glass.vox", "05-fog-media.vox"].into_iter().map(|n| format!("../test-scenes/{n}")).collect::<Vec<_>>();
+        if std::path::Path::new("../dist/simcity_v2.vox").exists() {
+            names.push("../dist/simcity_v2.vox".into());
+        }
+        for name in names {
+            let bytes = std::fs::read(&name).unwrap();
+            let file = crate::vox::parse(&bytes).unwrap();
+            let out = save(&bytes, &file, &Changes { graph: true, layers: true, ..Default::default() });
+            let again = crate::vox::parse(&out).unwrap();
+            assert_eq!(again.nodes.len(), file.nodes.len(), "{name}");
+            assert_eq!(again.layers.len(), file.layers.len(), "{name}");
+            assert_eq!(again.render_objects.len(), file.render_objects.len(), "{name}");
+            // Node chunks appear in id order 0..n-1.
+            let mut next = 0;
+            for c in &again.chunks {
+                if matches!(&c.id, b"nTRN" | b"nGRP" | b"nSHP") {
+                    let id = i32::from_le_bytes(out[c.start + 12..c.start + 16].try_into().unwrap());
+                    assert_eq!(id, next, "{name}");
+                    next += 1;
+                }
+            }
+            assert!(world(again) == world(file), "{name}");
+        }
+    }
 
     #[test]
     fn unchanged_saves_are_identical() {
@@ -125,7 +274,7 @@ mod tests {
         file.cameras.retain(|c| c.0 != 3);
         file.cameras.push((3, d));
         file.palette[7] = [1, 2, 3, 255];
-        let changes = Changes { models: [0].into(), palette: true, cameras: true };
+        let changes = Changes { models: [0].into(), palette: true, cameras: true, ..Default::default() };
         let again = crate::vox::parse(&save(&bytes, &file, &changes)).unwrap();
         assert_eq!(again.models[0].voxels.len(), file.models[0].voxels.len());
         assert_eq!(again.palette[7], [1, 2, 3, 255]);

@@ -79,6 +79,16 @@ pub struct Folded {
     pub timeline: bool,
 }
 
+pub struct Moving {
+    pub snapshot: crate::edit::Snapshot,
+    pub path: Vec<i32>,
+    /// Height of the horizontal plane the object slides on, and where it was grabbed on it.
+    pub z: f64,
+    pub grab: [f64; 2],
+    pub moved: [i32; 3],
+    pub start: egui::Pos2,
+}
+
 type HdrResult = Result<(String, Vec<u8>, magic_prism::hdr::Environment), String>;
 
 pub struct MirrorApp {
@@ -110,8 +120,14 @@ pub struct MirrorApp {
     pub storing: bool,
     pub palette_dirty: bool,
     pub cameras_dirty: bool,
+    pub layers_dirty: bool,
+    /// An object was moved outside the grid during a drag: rebuild it when the drag ends.
+    pub regrid_pending: bool,
     pub message: Option<(String, Instant)>,
     pub folded: Folded,
+    /// An object being dragged in the world view: the snapshot for undo, the plane height and
+    /// the grab point, and how far it has moved so far.
+    pub moving: Option<Moving>,
     title: String,
     confirm_close: bool,
 }
@@ -164,8 +180,11 @@ impl MirrorApp {
             storing: false,
             palette_dirty: false,
             cameras_dirty: false,
+            layers_dirty: false,
+            regrid_pending: false,
             message: None,
             folded: Folded::default(),
+            moving: None,
             title: String::new(),
             confirm_close: false,
         };
@@ -180,7 +199,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.palette_dirty || self.cameras_dirty
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.cameras_dirty || self.layers_dirty
     }
 
     /// Ask what to do with unsaved edits. False = cancel.
@@ -272,6 +291,8 @@ impl MirrorApp {
                 self.editor.reset();
                 self.palette_dirty = false;
                 self.cameras_dirty = false;
+                self.layers_dirty = false;
+                self.regrid_pending = false;
                 self.time = 0;
                 self.playing = false;
                 self.changed();
@@ -290,7 +311,13 @@ impl MirrorApp {
         } else {
             scene.path.clone()
         };
-        let changes = Changes { models: self.editor.changed_models.clone(), palette: self.palette_dirty, cameras: self.cameras_dirty };
+        let changes = Changes {
+            models: self.editor.changed_models.clone(),
+            palette: self.palette_dirty,
+            cameras: self.cameras_dirty,
+            layers: self.layers_dirty,
+            graph: self.editor.changed_graph,
+        };
         let bytes = vox_write::save(&scene.bytes, &scene.baker.file, &changes);
         if let Err(e) = std::fs::write(&path, &bytes) {
             self.say(format!("Couldn't save: {e}"));
@@ -306,8 +333,10 @@ impl MirrorApp {
         scene.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         scene.path = path;
         self.editor.changed_models.clear();
+        self.editor.changed_graph = false;
         self.palette_dirty = false;
         self.cameras_dirty = false;
+        self.layers_dirty = false;
         let name = scene.name.clone();
         self.say(format!("Saved {name}"));
         true
@@ -442,17 +471,150 @@ impl MirrorApp {
         }
     }
 
+    fn undone(&mut self, r: crate::edit::Undone) {
+        match r {
+            crate::edit::Undone::Nothing => {}
+            crate::edit::Undone::Voxels(boxes) => self.upload(&boxes),
+            crate::edit::Undone::Graph => self.graph_changed(true),
+        }
+    }
+
     pub fn undo(&mut self) {
         if let Some(s) = &mut self.scene {
-            let boxes = self.editor.undo(&mut s.baker);
-            self.upload(&boxes);
+            let r = self.editor.undo(&mut s.baker);
+            self.undone(r);
         }
     }
 
     pub fn redo(&mut self) {
         if let Some(s) = &mut self.scene {
-            let boxes = self.editor.redo(&mut s.baker);
-            self.upload(&boxes);
+            let r = self.editor.redo(&mut s.baker);
+            self.undone(r);
+        }
+    }
+
+    /// The scene graph changed: place everything again (rebuilding the grid if something left
+    /// it, unless a drag is still going), and refresh bounds and, for `structure`, the outliner.
+    pub fn graph_changed(&mut self, structure: bool) {
+        let Some(s) = &mut self.scene else { return };
+        match s.baker.reposition() {
+            Some(boxes) => self.upload(&boxes),
+            None if self.editor_dragging_object() => self.regrid_pending = true,
+            None => self.regrid(),
+        }
+        let s = self.scene.as_mut().unwrap();
+        s.bounds = node_bounds(&s.baker.file, self.time);
+        if structure {
+            s.outline = outliner::build(&s.baker.file);
+        }
+        self.model_dirty = true;
+    }
+
+    fn editor_dragging_object(&self) -> bool {
+        self.moving.is_some()
+    }
+
+    /// Size the grid for the scene as it is now (after something moved outside it).
+    pub fn regrid(&mut self) {
+        self.regrid_pending = false;
+        let Some(s) = &mut self.scene else { return };
+        match SceneBaker::new(s.baker.file.clone(), self.time) {
+            Ok(b) => {
+                s.baker = b;
+                let materials = build_material_table(&s.baker.file);
+                if let Err(e) = self.renderer.set_scene(&s.baker.grid, &materials) {
+                    self.say(e);
+                }
+                self.changed();
+            }
+            Err(e) => self.say(format!("Couldn't rebuild the scene: {e}")),
+        }
+    }
+
+    /// The path to the selected object (open groups, then the object).
+    pub fn selected_path(&self) -> Option<Vec<i32>> {
+        let n = self.editor.selected?;
+        let mut p = self.editor.focus.clone();
+        p.push(n);
+        Some(p)
+    }
+
+    /// Change the scene graph with undo: `f` gets the file and the selected path.
+    pub fn with_graph(&mut self, structure: bool, f: impl FnOnce(&mut magic_prism::vox::VoxFile, &[i32], &[i32]) -> Option<i32>) {
+        let path = self.selected_path().unwrap_or_default();
+        let Some(s) = &mut self.scene else { return };
+        let snap = self.editor.snapshot(&s.baker.file);
+        let focus = self.editor.focus.clone();
+        let select = f(&mut s.baker.file, &path, &focus);
+        self.editor.commit_graph(snap, &s.baker.file);
+        if let Some(n) = select {
+            self.editor.selected = Some(n);
+        }
+        self.graph_changed(structure);
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        if self.editor.selected.is_none() || self.editor.editing.is_some() {
+            return;
+        }
+        self.with_graph(true, |f, path, _| crate::objects::duplicate(f, path));
+        self.say("Duplicated: drag it, or use the arrow keys, to move it");
+    }
+
+    pub fn delete_selected(&mut self) {
+        if self.editor.selected.is_none() || self.editor.editing.is_some() {
+            return;
+        }
+        self.with_graph(true, |f, path, _| {
+            crate::objects::delete(f, path);
+            None
+        });
+        self.editor.selected = None;
+    }
+
+    pub fn toggle_hidden(&mut self) {
+        let Some(n) = self.editor.selected else { return };
+        let Some(s) = &self.scene else { return };
+        let hidden = crate::objects::is_hidden(&s.baker.file, n);
+        self.with_graph(true, |f, _, _| {
+            crate::objects::set_hidden(f, n, !hidden);
+            Some(n)
+        });
+    }
+
+    pub fn new_model(&mut self) {
+        if self.editor.editing.is_some() {
+            return;
+        }
+        let t = self.settings.vec("cam.target", [0.0; 3]);
+        let ground = self.ground() as i32;
+        let at = [t[0].round() as i32, t[1].round() as i32, ground];
+        let time = self.time;
+        self.with_graph(true, |f, _, focus| crate::objects::add_model(f, focus, [32, 32, 32], at, time));
+        // Straight into editing it.
+        if let (Some(n), Some(s)) = (self.editor.selected, &self.scene) {
+            self.editor.enter(&s.baker, n);
+        }
+        self.say("New 32 × 32 × 32 model: build on its floor");
+    }
+
+    /// Move the selected object by whole voxels.
+    pub fn nudge(&mut self, d: [i32; 3]) {
+        if self.editor.selected.is_none() || self.editor.editing.is_some() {
+            return;
+        }
+        let time = self.time;
+        self.with_graph(false, |f, path, _| {
+            crate::objects::translate(f, path, d, time);
+            path.last().copied()
+        });
+    }
+
+    pub fn set_layer_hidden(&mut self, layer: i32, hidden: bool) {
+        if let Some(s) = &mut self.scene {
+            crate::objects::set_layer_hidden(&mut s.baker.file, layer, hidden);
+            self.layers_dirty = true;
+            self.graph_changed(false);
         }
     }
 
@@ -480,6 +642,9 @@ impl MirrorApp {
         if cmd && k(egui::Key::Y) {
             self.redo();
         }
+        if cmd && k(egui::Key::D) {
+            self.duplicate_selected();
+        }
         if cmd {
             return;
         }
@@ -499,6 +664,30 @@ impl MirrorApp {
         if k(egui::Key::Space) {
             self.playing = !self.playing;
             self.play_clock = Instant::now();
+        }
+        if self.editor.editing.is_none() && self.editor.selected.is_some() {
+            if k(egui::Key::Delete) || k(egui::Key::Backspace) {
+                self.delete_selected();
+            }
+            if k(egui::Key::H) {
+                self.toggle_hidden();
+            }
+            // Arrow keys move along the world axis nearest the screen direction.
+            let yaw = self.settings.num("cam.yaw", -135.0).to_radians();
+            let (right, fwd) = ([-yaw.sin(), yaw.cos()], [-yaw.cos(), -yaw.sin()]);
+            let snap = |v: [f64; 2]| if v[0].abs() > v[1].abs() { [v[0].signum() as i32, 0, 0] } else { [0, v[1].signum() as i32, 0] };
+            let step = if shift { 10 } else { 1 };
+            let mut d = [0; 3];
+            for (key, dir) in [(egui::Key::ArrowRight, snap(right)), (egui::Key::ArrowLeft, snap([-right[0], -right[1]])), (egui::Key::ArrowUp, snap(fwd)), (egui::Key::ArrowDown, snap([-fwd[0], -fwd[1]])), (egui::Key::PageUp, [0, 0, 1]), (egui::Key::PageDown, [0, 0, -1])] {
+                if k(key) {
+                    for i in 0..3 {
+                        d[i] += dir[i] * step;
+                    }
+                }
+            }
+            if d != [0; 3] {
+                self.nudge(d);
+            }
         }
         if k(egui::Key::Comma) {
             self.set_time(self.time - 1);

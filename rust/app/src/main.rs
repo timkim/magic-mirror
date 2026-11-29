@@ -15,6 +15,7 @@ mod camera;
 mod edit;
 mod farm;
 mod icons;
+mod objects;
 mod outliner;
 mod panels;
 mod schema;

@@ -1,6 +1,7 @@
 //! Scene graph evaluation and the animation-wide voxel grid (mirrors src/vox/scene.ts).
 
 use crate::vox::{Node, Rot3, VoxFile, IDENTITY};
+use std::collections::HashMap;
 
 #[derive(Clone, PartialEq)]
 pub struct Placed {
@@ -172,7 +173,7 @@ pub fn animation_length(file: &VoxFile) -> i32 {
     max
 }
 
-fn pose_at(frames: &[crate::vox::TransformFrame], time: i32) -> (Rot3, [i32; 3]) {
+pub fn pose_at(frames: &[crate::vox::TransformFrame], time: i32) -> (Rot3, [i32; 3]) {
     if frames.len() == 1 || frames[0].frame.is_none() {
         return (frames[0].rotation, frames[0].translation);
     }
@@ -246,7 +247,7 @@ pub fn place_models(file: &VoxFile, time: i32) -> Vec<Placed> {
                     visit(file, *c, rot, tr, depth + 1, time, out);
                 }
             }
-            Node::Shape { attrs, models } => {
+            Node::Shape { attrs, models, .. } => {
                 if let Some(m) = shape_model_at(attrs, models, time) {
                     if (m as usize) < file.models.len() && m >= 0 {
                         out.push(Placed { model: m as usize, rotation: rot, translation: tr });
@@ -286,7 +287,7 @@ pub fn node_bounds(file: &VoxFile, time: i32) -> std::collections::HashMap<i32, 
                 visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], depth + 1, time, out)
             }
             Node::Group { children, .. } => children.iter().fold(None, |acc, c| join(acc, visit(file, *c, rot, tr, depth + 1, time, out))),
-            Node::Shape { attrs, models } => shape_model_at(attrs, models, time)
+            Node::Shape { attrs, models, .. } => shape_model_at(attrs, models, time)
                 .filter(|&m| m >= 0 && (m as usize) < file.models.len())
                 .map(|m| bounds(file, &Placed { model: m as usize, rotation: rot, translation: tr })),
         };
@@ -336,7 +337,7 @@ pub fn placements(file: &VoxFile, time: i32) -> Vec<(Vec<i32>, Placed)> {
                     visit(file, *c, rot, tr, depth + 1, time, path, out);
                 }
             }
-            Node::Shape { attrs, models } => {
+            Node::Shape { attrs, models, .. } => {
                 if let Some(m) = shape_model_at(attrs, models, time) {
                     if m >= 0 && (m as usize) < file.models.len() {
                         out.push((path.clone(), Placed { model: m as usize, rotation: rot, translation: tr }));
@@ -430,6 +431,56 @@ impl SceneBaker {
             return None;
         }
         Some(GridBox { min: a.map(|v| v.max(0) as usize), max: [0, 1, 2].map(|i| (b[i] as usize).min(g.dims[i] - 1)) })
+    }
+
+    /// Place everything again after the scene graph changed (objects moved, added, removed,
+    /// shown or hidden). Returns the regions to upload, or None when something now lies outside
+    /// the grid and the scene needs `rebuild_all`.
+    pub fn reposition(&mut self) -> Option<Vec<GridBox>> {
+        let next = place_models(&self.file, self.time);
+        let g = &self.grid;
+        let hi = [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1);
+        if next.iter().any(|p| {
+            let (a, b) = bounds(&self.file, p);
+            (0..3).any(|i| a[i] < g.origin[i] || b[i] > hi[i])
+        }) {
+            return None;
+        }
+        let to_grid = |(lo, hi): ([i32; 3], [i32; 3])| GridBox {
+            min: [0, 1, 2].map(|i| (lo[i] - g.origin[i]).max(0) as usize),
+            max: [0, 1, 2].map(|i| ((hi[i] - g.origin[i]) as usize).min(g.dims[i] - 1)),
+        };
+        let mut boxes = vec![];
+        // Compare as multisets: anything placed before or after that isn't in both changed.
+        let mut before: HashMap<(usize, Rot3, [i32; 3]), i32> = HashMap::new();
+        for p in &self.placed {
+            *before.entry((p.model, p.rotation, p.translation)).or_default() += 1;
+        }
+        for p in &next {
+            match before.get_mut(&(p.model, p.rotation, p.translation)) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => boxes.push(to_grid(bounds(&self.file, p))),
+            }
+        }
+        for p in &self.placed {
+            if let Some(n) = before.get_mut(&(p.model, p.rotation, p.translation)) {
+                if *n > 0 {
+                    *n -= 1;
+                    boxes.push(to_grid(bounds(&self.file, p)));
+                }
+            }
+        }
+        self.placed = next;
+        if boxes.is_empty() {
+            return Some(boxes);
+        }
+        Some(self.rebuild(&boxes))
+    }
+
+    /// Start over with a grid sized for the scene as it is now.
+    pub fn rebuild_all(self) -> Result<SceneBaker, String> {
+        let t = self.time;
+        SceneBaker::new(self.file, t)
     }
 
     pub fn placed(&self) -> &[Placed] {

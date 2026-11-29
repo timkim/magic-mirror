@@ -6,7 +6,7 @@
 //! correctly: every placement of an edited model updates. Strokes are undoable.
 
 use magic_prism::scene::{bounds, placements, to_local, transform_voxel, GridBox, Placed, SceneBaker};
-use magic_prism::vox::{Node, VoxFile};
+use magic_prism::vox::{Model, Node, VoxFile};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +86,24 @@ struct Stroke {
     cells: HashMap<[i32; 3], (u8, u8)>,
 }
 
+/// MagicaVoxel's whole-model commands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Command {
+    /// Fill every empty cell with the brush colour.
+    Fill,
+    /// Remove every voxel.
+    Clear,
+    /// Recolour every voxel with the brush colour.
+    PaintAll,
+    Flip(usize),
+    /// Turn 90° around Z (square models only, so the size stays the same).
+    RotateZ,
+    /// Shift everything one cell along an axis, wrapping around.
+    Loop(usize),
+    /// Keep only the outer shell.
+    Hollow,
+}
+
 /// What a pointer is over while editing: the voxel hit and the face's outward normal, in model
 /// coordinates. `hit` can be just below the model's floor when pointing at the empty floor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +116,33 @@ impl Target {
     pub fn above(&self) -> [i32; 3] {
         [0, 1, 2].map(|i| self.hit[i] + self.normal[i])
     }
+}
+
+/// A change to the scene graph (objects moved, added, removed, hidden): the nodes before and
+/// after, and any models it added.
+struct GraphStep {
+    before: HashMap<i32, Node>,
+    after: HashMap<i32, Node>,
+    models_before: usize,
+    added: Vec<Model>,
+}
+
+enum Step {
+    Voxels(Stroke),
+    Graph(GraphStep),
+}
+
+/// Taken before a scene graph change; see `Editor::commit_graph`.
+pub struct Snapshot {
+    nodes: HashMap<i32, Node>,
+    models: usize,
+}
+
+/// What undo or redo changed.
+pub enum Undone {
+    Nothing,
+    Voxels(Vec<GridBox>),
+    Graph,
 }
 
 struct Active {
@@ -116,11 +161,13 @@ pub struct Editor {
     pub brush: Brush,
     pub mirror: [bool; 3],
     pub color: u8,
-    undo: Vec<Stroke>,
-    redo: Vec<Stroke>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     active: Option<Active>,
     /// Models changed since the last save.
     pub changed_models: HashSet<usize>,
+    /// The scene graph changed since the last save.
+    pub changed_graph: bool,
     /// Bumped on every edit, so views know to redraw.
     pub version: u64,
 }
@@ -248,6 +295,7 @@ impl Editor {
             redo: vec![],
             active: None,
             changed_models: HashSet::new(),
+            changed_graph: false,
             version: 0,
         }
     }
@@ -521,10 +569,62 @@ impl Editor {
         self.after(baker, model, changed)
     }
 
+    /// Run a whole-model command as one undoable step.
+    pub fn command(&mut self, baker: &mut SceneBaker, cmd: Command) -> Vec<GridBox> {
+        let Some(e) = &self.editing else { return vec![] };
+        let (model, size, file) = (e.model, e.size, &baker.file);
+        let get = |p: [i32; 3]| e.color_at(file, p);
+        let mut cells: Vec<([i32; 3], u8)> = vec![];
+        let all = || (0..size[2]).flat_map(move |z| (0..size[1]).flat_map(move |y| (0..size[0]).map(move |x| [x, y, z])));
+        match cmd {
+            Command::Fill => cells.extend(all().filter(|&p| get(p) == 0).map(|p| (p, self.color))),
+            Command::Clear => cells.extend(all().filter(|&p| get(p) != 0).map(|p| (p, 0))),
+            Command::PaintAll => cells.extend(all().filter(|&p| get(p) != 0).map(|p| (p, self.color))),
+            Command::Flip(a) => cells.extend(all().map(|p| {
+                let mut q = p;
+                q[a] = size[a] - 1 - p[a];
+                (p, get(q))
+            })),
+            Command::RotateZ => {
+                if size[0] != size[1] {
+                    return vec![];
+                }
+                // New (x, y) takes old (y, n-1-x): a quarter turn.
+                cells.extend(all().map(|p| (p, get([p[1], size[0] - 1 - p[0], p[2]]))));
+            }
+            Command::Loop(a) => cells.extend(all().map(|p| {
+                let mut q = p;
+                q[a] = (p[a] - 1).rem_euclid(size[a]);
+                (p, get(q))
+            })),
+            Command::Hollow => {
+                let solid = |p: [i32; 3]| (0..3).all(|i| p[i] >= 0 && p[i] < size[i]) && get(p) != 0;
+                cells.extend(all().filter(|&p| {
+                    get(p) != 0 && [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().all(|d| solid([p[0] + d[0], p[1] + d[1], p[2] + d[2]]))
+                }).map(|p| (p, 0)));
+            }
+        }
+        cells.retain(|&(p, c)| get(p) != c);
+        if cells.is_empty() {
+            return vec![];
+        }
+        // Apply directly (commands ignore the brush's attach/erase rules).
+        let mut stroke = Stroke { model, cells: HashMap::new() };
+        let e = self.editing.as_mut().unwrap();
+        for &(p, c) in &cells {
+            if let Some(old) = e.set(&mut baker.file, p, c) {
+                stroke.cells.entry(p).and_modify(|x| x.1 = c).or_insert((old, c));
+            }
+        }
+        self.undo.push(Step::Voxels(stroke));
+        self.redo.clear();
+        self.after(baker, model, Some(([0; 3], [size[0] - 1, size[1] - 1, size[2] - 1])))
+    }
+
     pub fn release(&mut self) {
         if let Some(a) = self.active.take() {
             if !a.stroke.cells.is_empty() {
-                self.undo.push(a.stroke);
+                self.undo.push(Step::Voxels(a.stroke));
                 self.redo.clear();
             }
         }
@@ -583,18 +683,60 @@ impl Editor {
         self.after(baker, m, (lo[0] != i32::MAX).then_some((lo, hi)))
     }
 
-    pub fn undo(&mut self, baker: &mut SceneBaker) -> Vec<GridBox> {
-        let Some(s) = self.undo.pop() else { return vec![] };
-        let boxes = self.replay(baker, &s, false);
-        self.redo.push(s);
-        boxes
+    /// Before changing the scene graph.
+    pub fn snapshot(&self, file: &VoxFile) -> Snapshot {
+        Snapshot { nodes: file.nodes.clone(), models: file.models.len() }
     }
 
-    pub fn redo(&mut self, baker: &mut SceneBaker) -> Vec<GridBox> {
-        let Some(s) = self.redo.pop() else { return vec![] };
-        let boxes = self.replay(baker, &s, true);
+    /// After changing the scene graph: record it for undo.
+    pub fn commit_graph(&mut self, before: Snapshot, file: &VoxFile) {
+        self.undo.push(Step::Graph(GraphStep {
+            before: before.nodes,
+            after: file.nodes.clone(),
+            models_before: before.models,
+            added: file.models[before.models.min(file.models.len())..].to_vec(),
+        }));
+        self.redo.clear();
+        self.changed_graph = true;
+        self.version += 1;
+    }
+
+    fn step(&mut self, baker: &mut SceneBaker, s: &Step, forward: bool) -> Undone {
+        match s {
+            Step::Voxels(stroke) => Undone::Voxels(self.replay(baker, stroke, forward)),
+            Step::Graph(g) => {
+                let f = &mut baker.file;
+                if forward {
+                    f.nodes = g.after.clone();
+                    f.models.truncate(g.models_before);
+                    f.models.extend(g.added.iter().cloned());
+                } else {
+                    f.nodes = g.before.clone();
+                    f.models.truncate(g.models_before);
+                }
+                // The edited model or selection may not exist any more.
+                self.editing = None;
+                self.focus.retain(|n| f.nodes.contains_key(n));
+                self.selected = self.selected.filter(|n| f.nodes.contains_key(n));
+                self.changed_graph = true;
+                self.version += 1;
+                Undone::Graph
+            }
+        }
+    }
+
+    pub fn undo(&mut self, baker: &mut SceneBaker) -> Undone {
+        let Some(s) = self.undo.pop() else { return Undone::Nothing };
+        let r = self.step(baker, &s, false);
+        self.redo.push(s);
+        r
+    }
+
+    pub fn redo(&mut self, baker: &mut SceneBaker) -> Undone {
+        let Some(s) = self.redo.pop() else { return Undone::Nothing };
+        let r = self.step(baker, &s, true);
         self.undo.push(s);
-        boxes
+        r
     }
 }
 
@@ -668,5 +810,39 @@ mod tests {
             assert_eq!(marched, brute, "ray {o:?} -> {target:?}");
         }
         assert!(hits > 50, "only {hits} rays hit");
+    }
+
+    /// Commands change the model as expected, and undo puts it back.
+    #[test]
+    fn commands_and_undo() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let (path, p) = placements(&baker.file, 0).into_iter().find(|(path, _)| name_of(&baker.file, *path.last().unwrap()) == "L-r52").unwrap();
+        let mut ed = Editor::new();
+        ed.start_editing(&baker, *path.last().unwrap());
+        let sorted = |b: &SceneBaker| {
+            let mut v = b.file.models[p.model].voxels.clone();
+            v.sort();
+            v
+        };
+        let original = sorted(&baker);
+        let count = original.len();
+        ed.command(&mut baker, Command::Flip(0));
+        ed.command(&mut baker, Command::Flip(0));
+        assert_eq!(sorted(&baker), original);
+        ed.command(&mut baker, Command::Fill);
+        assert_eq!(baker.file.models[p.model].voxels.len(), 10 * 9 * 4);
+        ed.command(&mut baker, Command::Hollow);
+        assert_eq!(baker.file.models[p.model].voxels.len(), 10 * 9 * 4 - 8 * 7 * 2);
+        ed.command(&mut baker, Command::Clear);
+        assert_eq!(baker.file.models[p.model].voxels.len(), 0);
+        for _ in 0..5 {
+            ed.undo(&mut baker);
+        }
+        assert_eq!(sorted(&baker), original);
+        assert_eq!(baker.file.models[p.model].voxels.len(), count);
+        // The grid matches a fresh build after all that.
+        let fresh = SceneBaker::new(baker.file.clone(), 0).unwrap();
+        assert!(fresh.grid.to_dense() == baker.grid.to_dense());
     }
 }
