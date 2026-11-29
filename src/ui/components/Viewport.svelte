@@ -128,7 +128,7 @@
   onkeydown={viewKey}
 />
 
-<main class="relative grid place-items-center overflow-hidden bg-background [grid-area:view] {dragging ? 'outline-2 -outline-offset-8 outline-ring outline-dashed' : ''}" bind:this={viewport}>
+<main class="relative grid min-h-0 flex-1 place-items-center overflow-hidden bg-background {dragging ? 'outline-2 -outline-offset-8 outline-ring outline-dashed' : ''}" bind:this={viewport}>
   <div
     bind:this={stageEl}
     class="relative touch-none bg-black shadow-2xl ring-1 ring-border {$cursor ? '' : 'cursor-grab active:cursor-grabbing'}"

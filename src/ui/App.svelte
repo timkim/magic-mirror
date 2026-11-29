@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Magic Mirror's shell, left to right: the palette column, the tool column, the render view,
-  // the assistant column and the panel column; plus the toolbar, a bottom strip and the status bar. Features fill it: their settings become panels automatically and their
+  // Magic Mirror's shell, left to right: the palette column, the tool column (with panels such as
+  // Layers under the tools), the view (timeline on top, viewport, then a rail of panels such as
+  // camera, sun and sky), the assistant column and the panel column; plus the toolbar and status bar. Features fill it: their settings become panels automatically and their
   // components land in the slot they ask for (see src/core/feature.ts).
   import { ModeWatcher, toggleMode, mode } from 'mode-watcher';
   import * as Tooltip from '$lib/components/ui/tooltip';
@@ -9,6 +10,7 @@
   import { ScrollArea } from '$lib/components/ui/scroll-area';
   import SunIcon from '@lucide/svelte/icons/sun';
   import MoonIcon from '@lucide/svelte/icons/moon';
+  import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
   import type { App } from '../app';
   import type { SettingGroup } from '../core/settings';
   import type { UiContribution } from '../core/feature';
@@ -20,7 +22,7 @@
   const status = app.status;
 
   type Item = { order: number; i: number; group?: SettingGroup; ui?: UiContribution };
-  function column(side: 'left' | 'right'): Item[] {
+  function column(side: 'left' | 'right' | 'rail' | 'tools'): Item[] {
     const groups = app.settings.groups.filter((g) => !g.hidden && (g.slot ?? 'right') === side).map((group) => ({ order: 0, group }));
     const panels = app.ui(side).map((ui) => ({ order: ui.order ?? 0, ui }));
     // Stable sort keeps settings in registration order among equals.
@@ -28,10 +30,16 @@
   }
   const left = column('left');
   const right = column('right');
+  const rail = column('rail');
   const toolbar = app.ui('toolbar');
-  const tools = app.ui('tools');
+  // Untitled tool contributions are the button grid; titled ones are panels under it.
+  const toolButtons = app.ui('tools').filter((u) => !u.title);
+  const toolPanels = column('tools').filter((x) => x.ui?.title);
   const assistant = app.ui('assistant');
-  const bottom = app.ui('bottom');
+  const top = app.ui('top');
+
+  let railOpen = $state(localStorage.getItem('mm.rail') !== '0');
+  $effect(() => localStorage.setItem('mm.rail', railOpen ? '1' : '0'));
 </script>
 
 <ModeWatcher defaultMode="dark" />
@@ -54,7 +62,7 @@
 
 <Tooltip.Provider delayDuration={400}>
   <div
-    class="grid h-full grid-cols-[264px_auto_minmax(0,1fr)_auto_300px] grid-rows-[44px_minmax(0,1fr)_auto_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar_bar''left_tools_view_assistant_right''bottom_bottom_bottom_bottom_bottom''status_status_status_status_status']"
+    class="grid h-full grid-cols-[264px_auto_minmax(0,1fr)_auto_300px] grid-rows-[44px_minmax(0,1fr)_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar_bar''left_tools_view_assistant_right''status_status_status_status_status']"
   >
     <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 [grid-area:bar]">
       <div class="mr-2 text-sm font-semibold tracking-tight">Magic Mirror</div>
@@ -72,11 +80,44 @@
       <ScrollArea class="h-full">{@render columnPanels(left)}</ScrollArea>
     </aside>
 
-    <nav class="min-h-0 overflow-y-auto border-r border-border bg-card [grid-area:tools]" aria-label="Tools">
-      {#each tools as t, i (i)}<t.component {app} />{/each}
+    <nav class="min-h-0 w-[136px] overflow-x-hidden overflow-y-auto border-r border-border bg-card [grid-area:tools]" aria-label="Tools">
+      {#each toolButtons as t, i (i)}<t.component {app} />{/each}
+      {#if toolPanels.length}<div class="border-t border-border">{@render columnPanels(toolPanels)}</div>{/if}
     </nav>
 
-    <Viewport {app} />
+    <div class="flex min-h-0 min-w-0 flex-col [grid-area:view]">
+      {#each top as t, i (i)}<t.component {app} />{/each}
+      <Viewport {app} />
+      {#if rail.length}
+        <section class="border-t border-border bg-card" aria-label="View settings">
+          <button
+            type="button"
+            class="flex w-full items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase hover:text-foreground"
+            aria-expanded={railOpen}
+            onclick={() => (railOpen = !railOpen)}
+          >
+            <ChevronUpIcon class="size-3.5 transition-transform {railOpen ? 'rotate-180' : ''}" />
+            {rail.map((r) => r.group?.label ?? r.ui?.title).join(' · ')}
+          </button>
+          {#if railOpen}
+            <div class="flex max-h-60 overflow-x-auto border-t border-border">
+              {#each rail as item (item.i)}
+                <div class="flex w-72 shrink-0 flex-col gap-2.5 overflow-y-auto border-r border-border px-3 py-2.5">
+                  <h3 class="m-0 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">{item.group?.label ?? item.ui?.title}</h3>
+                  {#if item.group}
+                    {#each item.group.defs as def (def.key)}
+                      <SettingControl settings={app.settings} {def} />
+                    {/each}
+                  {:else if item.ui}
+                    <item.ui.component {app} />
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
+    </div>
 
     {#if assistant.length}
       <section class="flex min-h-0 w-[340px] flex-col border-l border-border bg-card [grid-area:assistant]" aria-label="Assistant">
@@ -90,12 +131,6 @@
     <aside class="min-h-0 border-l border-border bg-card [grid-area:right]">
       <ScrollArea class="h-full">{@render columnPanels(right)}</ScrollArea>
     </aside>
-
-    {#if bottom.length}
-      <div class="bg-card [grid-area:bottom]">
-        {#each bottom as b, i (i)}<b.component {app} />{/each}
-      </div>
-    {/if}
 
     <footer class="flex items-center gap-5 overflow-hidden border-t border-border bg-card px-3 text-xs whitespace-nowrap text-muted-foreground [grid-area:status]">
       {#each Object.entries($status) as [id, text] (id)}

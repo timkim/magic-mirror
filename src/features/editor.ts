@@ -20,7 +20,7 @@ export const editorFeature: Feature = {
     { slot: 'left', component: PalettePanel, title: 'Palette', order: -20 },
     { slot: 'right', component: EditPanel, title: 'Selection', order: -40 },
     { slot: 'right', component: OutlinerPanel, title: 'Outliner', order: -39 },
-    { slot: 'right', component: LayersPanel, title: 'Layers', order: -38, collapsed: true },
+    { slot: 'tools', component: LayersPanel, title: 'Layers', order: 10 },
     { slot: 'stage', component: EditOverlay },
   ],
   init(app) {

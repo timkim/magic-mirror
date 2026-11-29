@@ -30,7 +30,7 @@ export interface SettingGroup {
   label: string;
   defs: SettingDef[];
   /** Panel slot the group's controls go into. */
-  slot?: 'left' | 'right';
+  slot?: 'left' | 'right' | 'rail';
   /** Don't build controls for this group (a feature provides its own UI). */
   hidden?: boolean;
 }
