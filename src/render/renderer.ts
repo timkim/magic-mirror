@@ -63,13 +63,30 @@ export interface PostParams {
   denoise: number;
 }
 
+/** MagicaVoxel's sampling settings (Render tab: Bounce and Sample). */
+export interface SamplingParams {
+  diffuse: number;
+  specular: number;
+  scatter: number;
+  /** Cap on indirect light per sample; 0 = none. */
+  energy: number;
+  stochastic: boolean;
+  misReflect: boolean;
+  misScatter: boolean;
+  pixelated: boolean;
+  antiAliasing: boolean;
+  shadow: boolean;
+  trShadow: boolean;
+}
+
 export interface FrameParams {
   camera: CameraParams;
   lighting: LightingParams;
   maxBounces: number;
+  sampling: SamplingParams;
 }
 
-const PARAMS_BYTES = 18 * 16;
+const PARAMS_BYTES = 20 * 16;
 
 export class Renderer {
   readonly device: GPUDevice;
@@ -463,6 +480,10 @@ export class Renderer {
     fv.set([Math.hypot(g.dims[0], g.dims[1]) / 2, l.horizonFade, l.sunDisk ? 1 : 0, l.fogG], 60);
     uv.set([this.envSampleSize[0], this.envSampleSize[1], this.envSampleSize[0] > 0 ? 1 : 0, 0], 64);
     put(17, l.fogColor, l.fogDensity);
+    const sm = f.sampling;
+    fv.set([sm.diffuse, sm.specular, sm.scatter, sm.energy], 72);
+    const bits = [sm.stochastic, sm.misReflect, sm.misScatter, sm.pixelated, sm.antiAliasing, sm.shadow, sm.trShadow].reduce((a, on, i) => a | (on ? 1 << i : 0), 0);
+    uv.set([bits, 0, 0, 0], 76);
     this.device.queue.writeBuffer(target, 0, buf);
   }
 

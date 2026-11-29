@@ -94,7 +94,21 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
       ground: s.bool('ground.enabled') ? s.vec('ground.color') : null,
       groundHeight: grid.origin[2],
     },
-    maxBounces: s.num('rt.bounces'),
+    // A safety limit on the whole path; the kinds of bounce have their own limits.
+    maxBounces: s.num('rt.diffuse') + s.num('rt.specular') + s.num('rt.scatter') + 2,
+    sampling: {
+      diffuse: s.num('rt.diffuse'),
+      specular: s.num('rt.specular'),
+      scatter: s.num('rt.scatter'),
+      energy: s.num('rt.energy'),
+      stochastic: s.bool('rt.stochastic'),
+      misReflect: s.bool('rt.misReflect'),
+      misScatter: s.bool('rt.misScatter'),
+      pixelated: s.bool('rt.pixelated'),
+      antiAliasing: s.bool('rt.antiAliasing'),
+      shadow: s.bool('rt.shadow'),
+      trShadow: s.bool('rt.trShadow'),
+    },
   };
 }
 

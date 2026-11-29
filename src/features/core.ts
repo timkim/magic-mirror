@@ -129,6 +129,42 @@ export const lightingFeature: Feature = {
   },
 };
 
+// MagicaVoxel's sampling settings (Render tab, "Show Sampling Settings"), same names and defaults.
+export const samplingFeature: Feature = {
+  id: 'sampling',
+  settings: [
+    {
+      id: 'bounce',
+      slot: 'left',
+      label: 'Bounce',
+      defs: [
+        { key: 'rt.diffuse', label: 'Diffuse', type: 'number', default: 2, min: 0, max: 16, step: 1, help: 'Bounces off matte surfaces' },
+        { key: 'rt.specular', label: 'Specular', type: 'number', default: 5, min: 0, max: 32, step: 1, help: 'Reflections, and passes into and out of glass' },
+        { key: 'rt.scatter', label: 'Scatter', type: 'number', default: 5, min: 0, max: 32, step: 1, help: 'Scattering in fog, clouds and subsurface materials' },
+        { key: 'rt.energy', label: 'Energy', type: 'number', default: 3, min: 0, max: 64, step: 0.5, help: 'Cap on indirect light per sample (fewer bright speckles; 0 = no cap)' },
+      ],
+    },
+    {
+      id: 'sample',
+      slot: 'left',
+      label: 'Sample',
+      defs: [
+        { key: 'rt.stochastic', label: 'Stochastic', type: 'bool', default: true, help: 'Random sample positions; off uses an even pattern' },
+        { key: 'rt.misReflect', label: 'MIS-Reflect', type: 'bool', default: false, help: 'Reflections can see the sun: highlights on metal and glossy coats' },
+        { key: 'rt.misScatter', label: 'MIS-Scatter', type: 'bool', default: false, help: 'Fog and media also find the sun by scattering (less noise in glowing haze)' },
+        { key: 'rt.pixelated', label: 'Pixelated', type: 'bool', default: false, help: 'Light each voxel face once, for a pixel-art look' },
+        { key: 'rt.antiAliasing', label: 'Anti-Aliasing', type: 'bool', default: true, help: 'Smooth edges by sampling across each pixel' },
+        { key: 'rt.shadow', label: 'Shadow', type: 'bool', default: true, help: 'The sun casts shadows' },
+        { key: 'rt.trShadow', label: 'TR-Shadow', type: 'bool', default: false, help: 'See-through shadows: sunlight passes through glass, tinted' },
+      ],
+    },
+  ],
+  onSceneLoaded(file, _grid, settings) {
+    const fromFile = settingsFromVox(file);
+    for (const k of Object.keys(fromFile)) if (/^rt\.(diffuse|specular|scatter|energy)$/.test(k)) settings.set(k, fromFile[k]);
+  },
+};
+
 export const outputFeature: Feature = {
   id: 'output',
   settings: [
@@ -149,7 +185,6 @@ export const outputFeature: Feature = {
           ],
         },
         { key: 'out.previewScale', label: 'Preview scale', type: 'number', default: 0.5, min: 0.1, max: 1, step: 0.05, help: 'Render at a fraction of the resolution while working; use 1 for final frames' },
-        { key: 'rt.bounces', label: 'Bounces', type: 'number', default: 6, min: 1, max: 32, step: 1 },
         { key: 'rt.samplesPerFrame', label: 'Samples per frame', type: 'number', default: 2, min: 1, max: 32, step: 1, resetsRender: false },
         { key: 'rt.maxSamples', label: 'Stop after samples', type: 'number', default: 1024, min: 1, max: 65536, step: 1, resetsRender: false },
       ],

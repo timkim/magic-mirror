@@ -68,6 +68,7 @@ pub struct Frame {
     pub camera: Camera,
     pub lighting: Lighting,
     pub max_bounces: u32,
+    pub sampling: Sampling,
 }
 
 pub struct Post {
@@ -158,7 +159,25 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             fog_g: s.num("fog.g", 0.0),
             ground_height,
         },
-        max_bounces: s.num("rt.bounces", 6.0) as u32,
+        max_bounces: (s.num("rt.diffuse", 2.0) + s.num("rt.specular", 5.0) + s.num("rt.scatter", 5.0) + 2.0) as u32,
+        sampling: Sampling {
+            diffuse: s.num("rt.diffuse", 2.0),
+            specular: s.num("rt.specular", 5.0),
+            scatter: s.num("rt.scatter", 5.0),
+            energy: s.num("rt.energy", 3.0),
+            flags: [
+                s.boolean("rt.stochastic", true),
+                s.boolean("rt.misReflect", false),
+                s.boolean("rt.misScatter", false),
+                s.boolean("rt.pixelated", false),
+                s.boolean("rt.antiAliasing", true),
+                s.boolean("rt.shadow", true),
+                s.boolean("rt.trShadow", false),
+            ]
+            .iter()
+            .enumerate()
+            .fold(0u32, |a, (i, on)| if *on { a | (1 << i) } else { a }),
+        },
     }
 }
 
@@ -258,4 +277,14 @@ fn sun_through_air(s: &Snapshot) -> Vec3 {
 
 fn mul(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
+}
+
+/// MagicaVoxel's sampling settings (Bounce and Sample); flags as in FLAG_* in the path tracer.
+#[derive(Clone, Copy, Debug)]
+pub struct Sampling {
+    pub diffuse: f64,
+    pub specular: f64,
+    pub scatter: f64,
+    pub energy: f64,
+    pub flags: u32,
 }

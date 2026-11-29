@@ -151,6 +151,15 @@ Spread an animation's frames across every PC on your home network.
 
 Workers take one frame at a time, so faster PCs simply do more. A frame that isn't returned within 10 minutes (`--lease 600`) goes to another worker, and a headless worker renders each frame in a fresh process so a GPU crash only costs that frame. Finished frames land in `farm-output/<job>/<name>_0000.png`; when every frame is in, the coordinator makes an `.mp4` if `ffmpeg` is installed, and the panel shows a **video** link. The coordinator has no login, so only run it on a network you trust.
 
+## Sampling settings
+
+The left column has MagicaVoxel's sampling settings (its Render tab's "Show Sampling Settings"), with the same names and defaults, and they travel with farm jobs:
+
+- **Bounce**: Diffuse (2), Specular (5: reflections and passes through glass), Scatter (5: fog, clouds, subsurface) and Energy (3: a cap on indirect light per sample, which keeps bright speckles down). Files saved by MagicaVoxel bring their own values.
+- **Sample**: Stochastic (random sample positions; off uses an even pattern), MIS-Reflect (reflections see the sun, so metal and glossy coats get highlights), MIS-Scatter (fog and media also find the sun by scattering, weighed against sampling it directly), Pixelated (lighting worked out once per voxel face, for a pixel-art look), Anti-Aliasing, Shadow, and TR-Shadow (sunlight passes through glass, tinted; off, glass casts a full shadow as in MagicaVoxel by default).
+
+These switches aren't saved in .vox files (MagicaVoxel keeps them as app settings too).
+
 ## Matching MagicaVoxel's look
 
 Reference renders from MagicaVoxel 0.99.7 of the five test scenes (960 × 800, default render settings, its own camera) are in `test-scenes/reference/`, with a before/after sheet. Fitted so far: the sun's direction (MagicaVoxel's Sun yaw, minus 90°; the Sun panel's numbers are used as they are) and its warmth through the atmosphere when low, exposure (ACES at 0.756), the default sky (uniform; shown a little darker than the light it gives), ground colour (0.078) and its fade into the horizon (1 - e^(-distance / 16000)), emission strength (×12), the atmosphere's defaults (MagicaVoxel's 40 / 40 / 0.85 at brightness 0.8), glass (casts a full shadow from the sun, no focused light; tint 10× weaker) and fog density (0.005 per voxel per unit). Diffuse, materials and rotations differ from MagicaVoxel by about 3 levels out of 255 on average, glass by about 15 and fog by about 11; clouds (_media) are 40x thinner per unit of density than subsurface blends, which keeps them soft like MagicaVoxel's. Still off: glass is grainier and its shadow areas lighter, fog scenes are noisier and less warm overall, the sky near the horizon doesn't warm up with a low sun, and bloom (its glow is wider and gentler).
