@@ -182,13 +182,11 @@ impl MirrorApp {
         if let Some(t) = self.loading_label() {
             ui.painter().text(rect.center_bottom() - egui::vec2(0.0, 16.0), egui::Align2::CENTER_BOTTOM, t, egui::FontId::proportional(12.0), theme::DIM);
         }
-        self.camera_key_bar(ui, rect);
+        self.note_camera_keys();
     }
 
-    /// With camera keys: a note that the camera is keyframed and, once it has been moved away
-    /// from its keys, buttons to key the new view at this frame or go back to the keys. Moving
-    /// the camera never changes keys by itself.
-    fn camera_key_bar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    /// Log when the camera moves off its keys or back (the timeline's camera row shows it).
+    fn note_camera_keys(&mut self) {
         let off_now = self.camera_off_keys();
         if off_now != self.cam_was_off {
             self.cam_was_off = off_now;
@@ -196,43 +194,6 @@ impl MirrorApp {
             let line = format!("{} (frame {}, yaw {:.1}, pitch {:.1}, distance {:.1})", if off_now { "Camera moved off its keys" } else { "Camera back on its keys" }, self.time, st.num("cam.yaw", 0.0), st.num("cam.pitch", 0.0), st.num("cam.distance", 0.0));
             self.log.add("camera", line);
         }
-        let keys = self.camera_keys();
-        if keys.is_empty() {
-            return;
-        }
-        let keyed_here = keys.iter().any(|k| k["frame"].as_f64() == Some(self.time as f64));
-        let off = self.camera_off_keys();
-        let bar = Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 48.0), egui::vec2(rect.width() - 24.0, 32.0));
-        let amber = Color32::from_rgb(0xff, 0xb8, 0x3a);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-            egui::Frame::new()
-                .fill(Color32::from_black_alpha(200))
-                .stroke(Stroke::new(1.0, if off { amber } else { theme::RULE }))
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(10, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(crate::icons::DIAMOND).color(if off { amber } else { theme::LIVE }));
-                        if !off {
-                            let t = if keyed_here { format!("Camera key at frame {}", self.time) } else { format!("Camera follows {} keyframes", keys.len()) };
-                            ui.label(egui::RichText::new(t).color(theme::INK).size(12.0));
-                            return;
-                        }
-                        ui.label(egui::RichText::new("Camera moved, not keyed").color(amber).size(12.0));
-                        let (label, tip) = if keyed_here {
-                            (format!("Update key at frame {}", self.time), "Replace this frame's camera key with the current view")
-                        } else {
-                            (format!("Add key at frame {}", self.time), "Key the current view at this frame")
-                        };
-                        if ui.button(egui::RichText::new(label).size(12.0)).on_hover_text(tip).clicked() {
-                            self.key_camera();
-                        }
-                        if ui.button(egui::RichText::new("Back to keys").size(12.0)).on_hover_text("Drop this camera move").clicked() {
-                            self.camera_back_to_keys();
-                        }
-                    });
-                });
-        });
     }
 
     fn camera_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect) {

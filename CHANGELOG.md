@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- The camera-keys bar over the viewport is gone: the timeline's camera row says "Camera · moved"
+  when the view is off its keys, with Back to keys and the diamond to key the view.
+- Camera bar: slots 0-9 and Store on the right; the camera values spread across the bar; Export
+  and Import camera (.json with the view and its keys).
+
 ## 0.3.0
 
 - Timeline panel (After Effects style): camera row, a row per layer opening into objects and
