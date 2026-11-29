@@ -259,6 +259,47 @@ pub fn place_models(file: &VoxFile, time: i32) -> Vec<Placed> {
     out
 }
 
+/// World bounds (inclusive voxel corners) of every visible node's subtree at `time`, for the
+/// outliner: selecting a node frames it and dims everything else in the Model view.
+pub fn node_bounds(file: &VoxFile, time: i32) -> std::collections::HashMap<i32, ([i32; 3], [i32; 3])> {
+    type B = Option<([i32; 3], [i32; 3])>;
+    fn join(a: B, b: B) -> B {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(([0, 1, 2].map(|i| a.0[i].min(b.0[i])), [0, 1, 2].map(|i| a.1[i].max(b.1[i])))),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], depth: u32, time: i32, out: &mut std::collections::HashMap<i32, ([i32; 3], [i32; 3])>) -> B {
+        let node = file.nodes.get(&id)?;
+        if depth > 256 || node.attrs().get("_hidden").map(|v| v == "1").unwrap_or(false) {
+            return None;
+        }
+        let b = match node {
+            Node::Transform { child, layer, frames, .. } => {
+                if file.hidden_layers.contains(layer) {
+                    return None;
+                }
+                let (r, t) = pose_at(frames, time);
+                let tt = apply(&rot, t);
+                visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], depth + 1, time, out)
+            }
+            Node::Group { children, .. } => children.iter().fold(None, |acc, c| join(acc, visit(file, *c, rot, tr, depth + 1, time, out))),
+            Node::Shape { attrs, models } => shape_model_at(attrs, models, time)
+                .filter(|&m| m >= 0 && (m as usize) < file.models.len())
+                .map(|m| bounds(file, &Placed { model: m as usize, rotation: rot, translation: tr })),
+        };
+        if let Some(b) = b {
+            out.insert(id, b);
+        }
+        b
+    }
+    let mut out = std::collections::HashMap::new();
+    visit(file, 0, IDENTITY, [0; 3], 0, time, &mut out);
+    out
+}
+
 fn transform_voxel(file: &VoxFile, p: &Placed, x: i32, y: i32, z: i32) -> [i32; 3] {
     let s = file.models[p.model].size;
     let w = apply(&p.rotation, [x - s[0] / 2, y - s[1] / 2, z - s[2] / 2]);

@@ -6,6 +6,7 @@ use crate::settings::Snapshot;
 use crate::Session;
 use serde_json::{json, Value};
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn read_all(r: ureq::Response) -> Result<Vec<u8>, String> {
@@ -14,32 +15,39 @@ fn read_all(r: ureq::Response) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn host_name() -> String {
+pub fn host_name() -> String {
     std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "rust-worker".into())
 }
 
+/// `prism <url> [--name NAME] [--once]`: work for the farm until stopped.
 pub fn run(base: &str, args: &[String]) -> Result<(), String> {
-    let base = base.trim_end_matches('/');
     let once = args.iter().any(|a| a == "--once");
     let name = args.iter().position(|a| a == "--name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(host_name);
+    work(base, &name, once, &AtomicBool::new(false), &|line| println!("{line}"))
+}
+
+/// Take frames from the coordinator at `base` until `stop` is set (or, with `once`, until
+/// there's nothing left to do). Progress lines go to `log`.
+pub fn work(base: &str, name: &str, once: bool, stop: &AtomicBool, log: &dyn Fn(String)) -> Result<(), String> {
+    let base = base.trim_end_matches('/');
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let id = format!("rust-{:x}-{}", nanos, std::process::id());
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(600)).build();
 
     let mut renderer = Some(Renderer::new()?);
-    println!("[worker {name}] GPU: {}; connected to {base}", renderer.as_ref().unwrap().adapter_name);
+    log(format!("[worker {name}] GPU: {}; connected to {base}", renderer.as_ref().unwrap().adapter_name));
     let mut session: Option<(String, Session)> = None;
 
-    loop {
+    while !stop.load(Ordering::Relaxed) {
         let work = match agent.post(&format!("{base}/api/work")).send_json(json!({ "worker": id, "name": name })) {
             Ok(r) if r.status() == 200 => Some(r.into_json::<Value>().map_err(|e| e.to_string())?),
             Ok(_) => None,
             Err(e) => {
-                println!("[worker {name}] can't reach coordinator ({e}); retrying");
-                std::thread::sleep(Duration::from_secs(5));
+                log(format!("[worker {name}] can't reach coordinator ({e}); retrying"));
+                nap(stop, 5);
                 continue;
             }
         };
@@ -47,7 +55,7 @@ pub fn run(base: &str, args: &[String]) -> Result<(), String> {
             if once {
                 return Ok(());
             }
-            std::thread::sleep(Duration::from_secs(2));
+            nap(stop, 2);
             continue;
         };
         let job_id = work["jobId"].as_str().unwrap_or_default().to_string();
@@ -73,10 +81,10 @@ pub fn run(base: &str, args: &[String]) -> Result<(), String> {
                     None => renderer.take().ok_or("GPU renderer unavailable")?,
                 };
                 let s = Session::new(r, &scene, snap, hdr.as_deref(), frame)?;
-                println!(
+                log(format!(
                     "[worker {name}] job {}: {}×{}, {} voxels, loaded in {:.1}s",
                     job["name"].as_str().unwrap_or("?"), s.renderer.width, s.renderer.height, s.baker.grid.voxel_count, t.elapsed().as_secs_f64()
-                );
+                ));
                 session = Some((job_id.clone(), s));
             }
             let (_, s) = session.as_mut().unwrap();
@@ -90,12 +98,12 @@ pub fn run(base: &str, args: &[String]) -> Result<(), String> {
             if r.status() >= 300 {
                 return Err(format!("upload failed: HTTP {}", r.status()));
             }
-            println!("[worker {name}] frame {frame} in {:.2}s", t.elapsed().as_secs_f64());
+            log(format!("[worker {name}] frame {frame} in {:.2}s", t.elapsed().as_secs_f64()));
             Ok(())
         })();
 
         if let Err(e) = result {
-            println!("[worker {name}] frame {frame} failed: {e}");
+            log(format!("[worker {name}] frame {frame} failed: {e}"));
             let _ = agent.post(&format!("{base}/api/jobs/{job_id}/frames/{frame}/fail?worker={id}")).call();
             // Keep the GPU device but drop the job so it's reloaded next time.
             if let Some((_, s)) = session.take() {
@@ -106,5 +114,17 @@ pub fn run(base: &str, args: &[String]) -> Result<(), String> {
             }
             std::thread::sleep(Duration::from_secs(2));
         }
+    }
+    log(format!("[worker {name}] stopped"));
+    Ok(())
+}
+
+/// Sleep for `secs`, waking early when asked to stop.
+fn nap(stop: &AtomicBool, secs: u64) {
+    for _ in 0..secs * 10 {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }

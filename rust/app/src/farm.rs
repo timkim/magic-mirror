@@ -1,0 +1,246 @@
+//! Magic Prism render farm, from the app: send the open scene to a coordinator as a job, watch
+//! its progress, and let this PC work for the farm too. Same coordinator and protocol as the web
+//! app and `prism` workers (tools/coordinator.ts), so all three can share one farm.
+
+use crate::theme;
+use eframe::egui;
+use magic_prism::settings::Snapshot;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct Worker {
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// What the app hands over when sending a job.
+pub struct JobScene<'a> {
+    pub name: &'a str,
+    pub vox: &'a [u8],
+    pub settings: &'a Snapshot,
+    pub last_frame: i32,
+}
+
+pub struct Farm {
+    url: String,
+    name: String,
+    first: i32,
+    last: i32,
+    samples: u32,
+    scale: f64,
+    worker: Option<Worker>,
+    log: Arc<Mutex<VecDeque<String>>>,
+    status: Arc<Mutex<Result<Value, String>>>,
+    polling: Arc<AtomicBool>,
+    last_poll: Option<Instant>,
+    sending: Option<Receiver<Result<String, String>>>,
+    message: Option<String>,
+    scene_frames: i32,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout_read(Duration::from_secs(120)).build()
+}
+
+impl Farm {
+    pub fn new() -> Self {
+        Farm {
+            url: "http://localhost:8080".into(),
+            name: magic_prism::farm::host_name(),
+            first: 0,
+            last: 0,
+            samples: 256,
+            scale: 1.0,
+            worker: None,
+            log: Default::default(),
+            status: Arc::new(Mutex::new(Err("not checked yet".into()))),
+            polling: Default::default(),
+            last_poll: None,
+            sending: None,
+            message: None,
+            scene_frames: -1,
+        }
+    }
+
+    fn base(&self) -> String {
+        self.url.trim().trim_end_matches('/').to_string()
+    }
+
+    /// Ask the coordinator how things stand, at most every two seconds, off the UI thread.
+    fn poll(&mut self) {
+        if self.polling.load(Ordering::Relaxed) || self.last_poll.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        self.last_poll = Some(Instant::now());
+        self.polling.store(true, Ordering::Relaxed);
+        let (url, status, polling) = (format!("{}/api/status", self.base()), self.status.clone(), self.polling.clone());
+        std::thread::spawn(move || {
+            let r = agent().get(&url).call().map_err(|e| e.to_string()).and_then(|r| r.into_json::<Value>().map_err(|e| e.to_string()));
+            *status.lock().unwrap() = r;
+            polling.store(false, Ordering::Relaxed);
+        });
+    }
+
+    fn send(&mut self, scene: &JobScene) {
+        let base = self.base();
+        let spec = json!({
+            "name": scene.name,
+            "firstFrame": self.first,
+            "lastFrame": self.last.max(self.first),
+            "samples": self.samples,
+            "scale": self.scale,
+            "settings": Value::Object(scene.settings.0.clone()),
+            "hasHdr": false,
+        });
+        let vox = scene.vox.to_vec();
+        let (tx, rx) = channel();
+        self.sending = Some(rx);
+        self.message = Some("Sending…".into());
+        std::thread::spawn(move || {
+            let r = (|| -> Result<String, String> {
+                let a = agent();
+                let made: Value = a.post(&format!("{base}/api/jobs")).send_json(spec).map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+                let id = made["id"].as_str().ok_or("coordinator didn't return a job id")?.to_string();
+                a.put(&format!("{base}/api/jobs/{id}/scene")).set("Content-Type", "application/octet-stream").send_bytes(&vox).map_err(|e| e.to_string())?;
+                a.post(&format!("{base}/api/jobs/{id}/start")).call().map_err(|e| e.to_string())?;
+                Ok(id)
+            })();
+            let _ = tx.send(r);
+        });
+        self.last_poll = None;
+    }
+
+    fn toggle_worker(&mut self) {
+        if let Some(w) = self.worker.take() {
+            w.stop.store(true, Ordering::Relaxed);
+            // The thread finishes its current frame and exits on its own.
+            drop(w.thread);
+            return;
+        }
+        let (base, name, log, stop) = (self.base(), self.name.clone(), self.log.clone(), Arc::new(AtomicBool::new(false)));
+        let s = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let push = |line: String| {
+                let mut l = log.lock().unwrap();
+                l.push_back(line);
+                while l.len() > 200 {
+                    l.pop_front();
+                }
+            };
+            if let Err(e) = magic_prism::farm::work(&base, &name, false, &s, &push) {
+                push(format!("worker stopped: {e}"));
+            }
+        });
+        self.worker = Some(Worker { stop, thread });
+    }
+
+    pub fn working(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| !w.thread.is_finished())
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, scene: Option<JobScene>) {
+        self.poll();
+        if let Some(rx) = &self.sending {
+            if let Ok(r) = rx.try_recv() {
+                self.message = Some(match r {
+                    Ok(id) => format!("Job {id} started"),
+                    Err(e) => format!("Couldn't send the job: {e}"),
+                });
+                self.sending = None;
+            }
+        }
+        if let Some(s) = &scene {
+            if s.last_frame != self.scene_frames {
+                self.scene_frames = s.last_frame;
+                self.first = 0;
+                self.last = s.last_frame;
+            }
+        }
+
+        egui::Grid::new("farm-conn").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label(theme::dim("Coordinator"));
+            ui.add(egui::TextEdit::singleline(&mut self.url).desired_width(f32::INFINITY));
+            ui.end_row();
+        });
+        let status = self.status.lock().unwrap().clone();
+        match &status {
+            Ok(v) => {
+                let workers = v["workers"].as_array().map(|w| w.len()).unwrap_or(0);
+                ui.label(theme::dim(format!("Connected · {workers} worker{}", if workers == 1 { "" } else { "s" })));
+            }
+            Err(e) => {
+                ui.label(theme::dim(format!("Not connected: {e}")));
+            }
+        }
+
+        ui.separator();
+        theme::heading(ui, "Send this scene");
+        egui::Grid::new("farm-job").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label(theme::dim("Frames"));
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut self.first).range(0..=self.last.max(0)));
+                ui.label("to");
+                ui.add(egui::DragValue::new(&mut self.last).range(self.first..=100_000));
+            });
+            ui.end_row();
+            ui.label(theme::dim("Samples"));
+            ui.add(egui::DragValue::new(&mut self.samples).range(1..=100_000));
+            ui.end_row();
+            ui.label(theme::dim("Size"));
+            egui::ComboBox::from_id_salt("farm-scale").selected_text(format!("{:.0}%", self.scale * 100.0)).show_ui(ui, |ui| {
+                for k in [0.25, 0.5, 1.0, 2.0] {
+                    ui.selectable_value(&mut self.scale, k, format!("{:.0}%", k * 100.0));
+                }
+            });
+            ui.end_row();
+        });
+        let ready = scene.is_some() && self.sending.is_none();
+        if ui.add_enabled(ready, egui::Button::new("Send to farm")).clicked() {
+            if let Some(s) = &scene {
+                self.send(s);
+            }
+        }
+        if let Some(m) = &self.message {
+            ui.label(theme::dim(m.clone()));
+        }
+
+        if let Ok(v) = &status {
+            if let Some(jobs) = v["jobs"].as_array().filter(|j| !j.is_empty()) {
+                ui.separator();
+                theme::heading(ui, "Jobs");
+                for j in jobs.iter().rev().take(6) {
+                    let (done, total) = (j["done"].as_u64().unwrap_or(0), j["total"].as_u64().unwrap_or(0).max(1));
+                    ui.label(format!("{} · {}", j["name"].as_str().unwrap_or("job"), j["status"].as_str().unwrap_or("")));
+                    ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(format!("{done} / {total} frames")).desired_height(16.0));
+                }
+            }
+        }
+
+        ui.separator();
+        theme::heading(ui, "This PC");
+        egui::Grid::new("farm-worker").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label(theme::dim("Name"));
+            ui.add_enabled(self.worker.is_none(), egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
+            ui.end_row();
+        });
+        let label = if self.worker.is_some() { "Stop working for the farm" } else { "Work for the farm" };
+        if ui.button(label).clicked() {
+            self.toggle_worker();
+        }
+        if self.worker.is_some() && !self.working() {
+            self.worker = None;
+        }
+        let log = self.log.lock().unwrap();
+        if !log.is_empty() {
+            egui::ScrollArea::vertical().max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
+                for line in log.iter() {
+                    ui.label(theme::dim(line.clone()));
+                }
+            });
+        }
+    }
+}

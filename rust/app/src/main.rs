@@ -1,0 +1,42 @@
+//! Magic Mirror, native: a MagicaVoxel viewer and path tracer on the same WGSL shaders as the
+//! web app, drawn with egui on the window's own wgpu device.
+//!
+//!   magic-mirror [scene.vox] [--render]
+//!
+//! Scenes load on a background thread, so the window never freezes while a big file is parsed
+//! and baked. The render farm is built in: send the open scene to a coordinator, or join one
+//! as a worker (Farm panel).
+
+// No console window behind the app in release builds on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod camera;
+mod farm;
+mod outliner;
+mod theme;
+
+use eframe::egui;
+use std::sync::Arc;
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let render = args.iter().any(|a| a == "--render");
+    let path = args.into_iter().find(|a| !a.starts_with("--"));
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    // The path tracer needs the GPU's real limits (big storage buffers, 3D textures), not
+    // the conservative defaults.
+    setup.device_descriptor = Arc::new(|adapter: &wgpu::Adapter| wgpu::DeviceDescriptor {
+        label: Some("magic-mirror"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    });
+    let wgpu_options = egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() };
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options,
+        viewport: egui::ViewportBuilder::default().with_title("Magic Mirror").with_inner_size([1440.0, 900.0]).with_min_inner_size([800.0, 500.0]),
+        ..Default::default()
+    };
+    eframe::run_native("Magic Mirror", options, Box::new(move |cc| Ok(Box::new(app::MirrorApp::new(cc, path, render)?))))
+}
