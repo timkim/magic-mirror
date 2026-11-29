@@ -33,6 +33,9 @@ pub struct Renderer {
     env_tex: wgpu::Texture,
     env_table: wgpu::Buffer,
     env_sample: [u32; 2],
+    /// Glowing voxels the tracer aims at (Grid::lamps), and the material table they were found with.
+    lamps: wgpu::Buffer,
+    material_table: Vec<f32>,
     accum: Option<wgpu::Buffer>,
     // Denoiser (see src/render/shaders/denoise.wgsl.ts): first-hit guides and two ping-pong buffers.
     feat: Option<wgpu::Buffer>,
@@ -199,6 +202,12 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&[0f32; 4]),
                 usage: wgpu::BufferUsages::STORAGE,
             }),
+            lamps: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("lamps"),
+                contents: bytemuck::cast_slice(&[0f32; 4]),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            }),
+            material_table: vec![],
             device,
             queue,
             adapter_name,
@@ -327,14 +336,35 @@ impl Renderer {
         self.grid_origin = grid.origin;
         self.grid_dims = grid.dims;
         self.queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
+        self.material_table = materials.to_vec();
+        self.update_lamps(grid);
         self.samples = 0;
         Ok(())
     }
 
     /// New material table (after a palette edit).
-    pub fn set_materials(&mut self, materials: &[f32]) {
+    pub fn set_materials(&mut self, grid: &Grid, materials: &[f32]) {
         self.queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
+        self.material_table = materials.to_vec();
+        self.update_lamps(grid);
         self.samples = 0;
+    }
+
+    fn update_lamps(&mut self, grid: &Grid) {
+        if self.material_table.len() < 256 * 16 {
+            return;
+        }
+        let data = grid.lamps(&self.material_table);
+        let bytes: &[u8] = bytemuck::cast_slice(&data);
+        if self.lamps.size() < bytes.len() as u64 {
+            self.lamps = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("lamps"),
+                size: (bytes.len() as u64 * 3 / 2).div_ceil(16) * 16,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        self.queue.write_buffer(&self.lamps, 0, bytes);
     }
 
     /// Re-upload only the bricks inside the changed regions of the grid passed to set_scene.
@@ -368,6 +398,7 @@ impl Renderer {
             let all = slots.len() * 4 > grid.slots();
             self.upload_pool(grid, all, &slots);
         }
+        self.update_lamps(grid);
         self.samples = 0;
     }
 
@@ -471,6 +502,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.env_tex.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 6, resource: self.env_table.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: self.feat.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: self.lamps.as_entire_binding() },
             ],
         })
     }

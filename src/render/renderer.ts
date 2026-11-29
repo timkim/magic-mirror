@@ -99,6 +99,9 @@ export class Renderer {
   private post: GPUBuffer;
   private bloomUniforms: GPUBuffer[];
   private materials: GPUBuffer;
+  /** Glowing voxels the tracer aims at (SparseGrid.lamps), and the material table they came from. */
+  private lamps: GPUBuffer;
+  private materialTable: Float32Array | null = null;
   private sampler: GPUSampler;
   /** Voxel bricks (512 bytes each) and the brick map pointing into them; see vox/grid.ts. */
   private pool: GPUBuffer | null = null;
@@ -193,6 +196,7 @@ export class Renderer {
     this.post = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
     this.bloomUniforms = [0, 1, 2].map(() => device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST }));
     this.materials = device.createBuffer({ size: 256 * 64, usage: U.STORAGE | U.COPY_DST });
+    this.lamps = device.createBuffer({ label: 'lamps', size: 16, usage: U.STORAGE | U.COPY_DST });
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.envTex = this.makeEnvTexture(1, 1, new Uint16Array(4));
     this.envTable = this.makeEnvTable(new Float32Array(4));
@@ -219,14 +223,30 @@ export class Renderer {
     this.brickTex = d.createTexture({ size: [bx, by, bz], dimension: '3d', format: 'r32uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     d.queue.writeTexture({ texture: this.brickTex }, grid.map as Uint32Array<ArrayBuffer>, { bytesPerRow: bx * 4, rowsPerImage: by }, [bx, by, bz]);
     this.uploadPool(true);
-    d.queue.writeBuffer(this.materials, 0, buildMaterialTable(palette, materials) as Float32Array<ArrayBuffer>);
+    this.materialTable = buildMaterialTable(palette, materials);
+    d.queue.writeBuffer(this.materials, 0, this.materialTable as Float32Array<ArrayBuffer>);
+    this.updateLamps(false);
     this.rebind();
     this.reset();
   }
 
+  /** Rebuild the lamp list from the grid (after the scene, an edit or the materials changed). */
+  private updateLamps(rebind = true) {
+    if (!this.grid || !this.materialTable) return;
+    const data = this.grid.lamps(this.materialTable);
+    if (this.lamps.size < data.byteLength) {
+      this.lamps.destroy();
+      this.lamps = this.device.createBuffer({ label: 'lamps', size: Math.ceil((data.byteLength * 1.5) / 16) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      if (rebind) this.rebind();
+    }
+    this.device.queue.writeBuffer(this.lamps, 0, data as Float32Array<ArrayBuffer>);
+  }
+
   /** Re-upload the palette and materials (after colour or material edits). */
   setMaterials(palette: Uint8Array, materials: Map<number, VoxDict>) {
-    this.device.queue.writeBuffer(this.materials, 0, buildMaterialTable(palette, materials) as Float32Array<ArrayBuffer>);
+    this.materialTable = buildMaterialTable(palette, materials);
+    this.device.queue.writeBuffer(this.materials, 0, this.materialTable as Float32Array<ArrayBuffer>);
+    this.updateLamps();
     this.reset();
   }
 
@@ -276,6 +296,7 @@ export class Renderer {
       d.queue.writeTexture({ texture: this.brickTex, origin: lo as [number, number, number] }, sub, { bytesPerRow: sx * 4, rowsPerImage: sy }, [sx, sy, sz]);
       if (!grew) this.uploadPool(false, slots);
     }
+    this.updateLamps();
     this.reset();
   }
 
@@ -356,6 +377,7 @@ export class Renderer {
         { binding: 5, resource: this.envTex.createView() },
         { binding: 6, resource: { buffer: this.envTable } },
         { binding: 7, resource: { buffer: this.feat } },
+        { binding: 9, resource: { buffer: this.lamps } },
       ],
     });
     // Denoiser: prep → A, then à-trous A→B, B→A, … , then finish into A (read by present).

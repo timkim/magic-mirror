@@ -25,7 +25,7 @@ fn parse_value(v: &str) -> Value {
         return Value::Bool(v == "true");
     }
     if v.contains(',') {
-        let parts: Option<Vec<f64>> = v.split(',').map(|p| p.trim().parse().ok()).collect();
+        let parts: Option<Vec<f64>> = v.trim_matches(|c| c == '[' || c == ']').split(',').map(|p| p.trim().parse().ok()).collect();
         if let Some(p) = parts {
             return serde_json::json!(p);
         }
@@ -82,6 +82,15 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
         snap.set(k, parse_value(v));
     }
     let vox_bytes = std::fs::read(&pos[0]).map_err(|e| format!("{}: {e}", pos[0]))?;
+    // Without --settings, use the file's own render settings and camera, as the app does.
+    if settings_path.is_none() {
+        let file = magic_prism::vox::parse(&vox_bytes)?;
+        for (k, v) in magic_prism::vox_settings::settings_from_vox(&file) {
+            if !snap.0.contains_key(&k) {
+                snap.set(&k, v);
+            }
+        }
+    }
     let hdr_bytes = hdr_path.as_ref().map(std::fs::read).transpose().map_err(|e| e.to_string())?;
     let (first, last) = frames.unwrap_or((frame, frame));
     let t0 = Instant::now();

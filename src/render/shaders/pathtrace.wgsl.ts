@@ -50,10 +50,14 @@ struct Material {
 // Denoiser guides, summed like accum: per pixel [albedo, depth] and [normal, Σ illumination luminance²]
 // of what the camera ray first hits (see denoise.wgsl.ts).
 @group(0) @binding(7) var<storage, read_write> feat: array<vec4f>;
+// Lamps: the glowing voxels with an open face. [0] = (count, total power, 0, 0), then one entry
+// per lamp: (grid cell xyz, cumulative power fraction). Power = luminance × _emit × 2^_flux, so a
+// voxel's chance of being picked can also be worked out from its material (lampPower).
+@group(0) @binding(9) var<storage, read> lamps: array<vec4f>;
 
 const PI = 3.14159265359;
 // MagicaVoxel's Sample switches (Render tab, sampling settings).
-const FLAG_STOCHASTIC = 1u;   // random positions inside the pixel (off: an even R2 pattern)
+const FLAG_STOCHASTIC = 1u;   // random samples (off: an even sequence for each sample's first 32 numbers)
 const FLAG_MIS_REFLECT = 2u;  // glossy reflections also aim at the sun, weighed against the lobe (less highlight noise)
 const FLAG_MIS_SCATTER = 4u;  // fog and media also find the sun by scattering, weighed against sun sampling
 const FLAG_PIXELATED = 8u;    // lighting is worked out once per voxel face, for a pixel-art look
@@ -83,7 +87,20 @@ fn pcg(v: u32) -> u32 {
   let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
   return (w >> 22u) ^ w;
 }
+// Without Stochastic, the first 32 numbers each sample draws come from an even sequence over the
+// pixel's samples instead (an additive recurrence per dimension, stepping by √prime, shifted by a
+// random amount per pixel so neighbouring pixels don't share a pattern): less noise for the same
+// number of samples, most of all in soft shadows and the first bounce.
+const STEPS = array<u32, 32>(1779033703u, 3144134277u, 1013904242u, 2773480762u, 1359893119u, 2600822924u, 528734635u, 1541459225u, 3418070365u, 1654270250u, 2438529370u, 355462360u, 1731405415u, 2394180231u, 3675008525u, 1203062813u, 2925498710u, 3479995859u, 796084093u, 1830299338u, 2336478295u, 3814765974u, 474308610u, 1863934769u, 3645816497u, 214214161u, 639484402u, 1477814206u, 1891102055u, 2706455657u, 1157183029u, 1913507325u);
+var<private> evenDim: u32;      // next dimension of the even sequence (32 = use random numbers)
+var<private> pixelSeed: u32;
 fn rand() -> f32 {
+  if (evenDim < 32u) {
+    let shift = pcg(pixelSeed ^ (evenDim * 0x9E3779B9u));
+    let v = shift + P.dims.w * STEPS[evenDim];
+    evenDim++;
+    return f32(v >> 8u) * (1.0 / 16777216.0);
+  }
   rngState = pcg(rngState);
   return f32(rngState >> 8u) * (1.0 / 16777216.0);
 }
@@ -135,6 +152,12 @@ fn brickVoxel(slot: u32, l: vec3i) -> u32 {
   return (pool[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu;
 }
 
+// Palette index of the voxel at a grid cell.
+fn brickVoxelAt(cell: vec3i) -> u32 {
+  if (any(cell < vec3i(0)) || any(cell >= vec3i(P.dims.xyz))) { return 0u; }
+  let slot = textureLoad(bricks, cell >> vec3u(3u), 0).r;
+  return brickVoxel(slot, cell & vec3i(7));
+}
 fn traceBrick(ro: vec3f, rd: vec3f, inv: vec3f, bcell: vec3i, slot: u32, tStart: f32, tEnd: f32, n0: vec3f, inside: u32) -> Hit {
   var h: Hit; h.hit = false;
   let lo = bcell * BRICK;
@@ -382,16 +405,24 @@ fn backgroundRadiance(rd: vec3f) -> vec3f {
   return c;
 }
 
-// Fraction of sunlight reaching p along l: solid voxels block it, clear ones tint it.
-fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32) -> vec3f {
+// Fraction of light reaching p along l from up to tMax away: solid voxels block it, clear ones
+// tint it. Light from lamps (opaque = true) is blocked by any voxel; light that reaches a surface
+// through glass or clouds is found by the bounce rays instead.
+fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: bool) -> vec3f {
   var T = vec3f(1.0);
   var o = p;
   var inside = startInside;
+  var left = tMax;
   for (var i = 0; i < 12; i++) {
     let h = traceScene(o, l, inside);
-    if (inside == 0u) { T *= fogTransmittance(o, l, select(BIG, h.t, h.hit)); }
+    let reach = select(BIG, h.t, h.hit);
+    if (reach >= left) {
+      if (inside == 0u) { T *= fogTransmittance(o, l, left); }
+      return T;
+    }
+    if (inside == 0u) { T *= fogTransmittance(o, l, reach); }
     if (!h.hit) { return T; }
-    if (h.id == GROUND_ID) { return vec3f(0.0); }
+    if (h.id == GROUND_ID || opaque) { return vec3f(0.0); }
     if (inside != 0u) { T *= exp(-shadowExtinction(mats[inside]) * h.t); }
     if (h.id == 0u) {
       inside = 0u;
@@ -405,8 +436,67 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32) -> vec3f {
     }
     if (max(T.r, max(T.g, T.b)) < 0.01) { return vec3f(0.0); }
     o = o + l * (h.t + EPS);
+    left -= h.t + EPS;
   }
   return T;
+}
+
+// ---------- lamps ----------
+fn lampCount() -> u32 { return u32(lamps[0].x); }
+fn lampPower(m: Material) -> f32 { return dot(m.color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * m.a.w * exp2(m.b.y); }
+// Light leaving a glowing voxel (fitted against MagicaVoxel: how much nearby surfaces receive).
+// TODO(match): _ldr is not used yet.
+fn lampRadiance(m: Material) -> vec3f { return m.color.rgb * m.a.w * exp2(m.b.y) * 12.0; }
+// Faces of the voxel at cell centre c that face p, as a bit mask (x-, x+, y-, y+, z-, z+), and their count.
+fn facingFaces(c: vec3f, p: vec3f) -> vec2u {
+  let d = p - c;
+  var mask = 0u;
+  for (var a = 0; a < 3; a++) {
+    if (d[a] > 0.5) { mask |= 2u << (2u * u32(a)); }
+    if (d[a] < -0.5) { mask |= 1u << (2u * u32(a)); }
+  }
+  return vec2u(mask, countOneBits(mask));
+}
+// Solid-angle pdf of picking a point on lamp voxel id (centre c) seen from p across face normal n at distance t.
+fn lampPdf(id: u32, c: vec3f, p: vec3f, n: vec3f, l: vec3f, t: f32) -> f32 {
+  let k = facingFaces(c, p).y;
+  let cosL = abs(dot(l, n));
+  if (k == 0u || cosL < 1e-4) { return 0.0; }
+  return lampPower(mats[id]) / max(lamps[0].y, 1e-20) / f32(k) * t * t / cosL;
+}
+// Pick a lamp by power and a point on one of its faces that faces p: (direction, distance), id and pdf.
+struct LampSample { dir: vec3f, dist: f32, id: u32, pdf: f32, radiance: vec3f };
+fn sampleLamp(p: vec3f) -> LampSample {
+  var out: LampSample;
+  out.pdf = 0.0;
+  let n = lampCount();
+  let u = rand();
+  var lo = 1u; var hi = n;
+  while (lo < hi) { let mid = (lo + hi) >> 1u; if (lamps[mid].w < u) { lo = mid + 1u; } else { hi = mid; } }
+  let cell = lamps[min(lo, n)].xyz;
+  let c = P.gridOrigin.xyz + cell + vec3f(0.5);
+  let f = facingFaces(c, p);
+  if (f.y == 0u) { return out; }
+  // The j-th set bit of the mask, j picked uniformly.
+  var j = min(u32(rand() * f32(f.y)), f.y - 1u);
+  var face = 0u;
+  for (var b = 0u; b < 6u; b++) {
+    if ((f.x & (1u << b)) != 0u) { if (j == 0u) { face = b; break; } j--; }
+  }
+  let axis = face >> 1u;
+  var nrm = vec3f(0.0); nrm[axis] = select(-1.0, 1.0, (face & 1u) == 1u);
+  var q = c + nrm * 0.5;
+  let u1 = rand() - 0.5; let u2 = rand() - 0.5;
+  q[(axis + 1u) % 3u] += u1; q[(axis + 2u) % 3u] += u2;
+  let d = q - p;
+  let t = length(d);
+  let l = d / t;
+  let id = brickVoxelAt(vec3i(cell));
+  if (id == 0u) { return out; }
+  out.dir = l; out.dist = t; out.id = id;
+  out.pdf = lampPdf(id, c, p, nrm, l, t);
+  out.radiance = lampRadiance(mats[id]);
+  return out;
 }
 
 
@@ -439,12 +529,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= w || gid.y >= hgt) { return; }
   let pixel = gid.y * w + gid.x;
   rngState = pcg(pixel ^ pcg(P.dims.w * 9781u + P.misc.w));
+  pixelSeed = pcg(pixel + 0x68E31DA4u) ^ P.misc.w;
+  evenDim = select(0u, 32u, flag(FLAG_STOCHASTIC));
 
   var ro: vec3f; var rd: vec3f;
-  // Anti-aliasing jitters inside the pixel: randomly, or in an even R2 pattern without Stochastic.
+  // Anti-aliasing jitters inside the pixel (evenly over the samples without Stochastic).
   var jitter = vec2f(0.5);
   if (flag(FLAG_AA)) {
-    jitter = select(fract(vec2f(0.5) + f32(P.dims.w) * vec2f(0.7548776662, 0.5698402910) + vec2f(rand(), rand()) * 0.001), vec2f(rand(), rand()), flag(FLAG_STOCHASTIC));
+    jitter = vec2f(rand(), rand());
   }
   cameraRay(vec2f(gid.xy) + jitter, &ro, &rd);
 
@@ -473,6 +565,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var neeDir = vec3f(0.0);
   var neeInside = 0u;
   var neeDirect = false;    // the sun in a reflection: direct light, so not energy-limited
+  var neeLamp = false;      // light from a lamp voxel (blocked by any voxel, limited one bounce later)
+  var neeMax = BIG;         // how far the shadow ray goes
+  var diffuseOrigin = vec3f(BIG); // where the last diffuse bounce left from (lamp MIS)
+  var lampChance = 0.0;     // chance that bounce sampled a lamp directly (0 = it didn't)
   var done = false;
   var bounce = 0u;
   // First thing the camera ray meets, for the denoiser (sky and volumes: no normal).
@@ -483,10 +579,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
   loop {
     if (neePending) {
-      let vis = select(vec3f(1.0), shadowTransmittance(neeOrigin, neeDir, neeInside), flag(FLAG_SHADOW));
-      radiance += select(limitEnergy(neeValue * vis, bounce, energy), neeValue * vis, neeDirect);
+      // Lamps always cast shadows (Shadow only switches off the sun's).
+      let vis = select(vec3f(1.0), shadowTransmittance(neeOrigin, neeDir, neeInside, neeMax, neeLamp), flag(FLAG_SHADOW) || neeLamp);
+      // Lamp light is limited as if a bounce ray had found it (one bounce later).
+      radiance += select(limitEnergy(neeValue * vis, bounce + select(0u, 1u, neeLamp), energy), neeValue * vis, neeDirect);
       neePending = false;
       neeDirect = false;
+      neeLamp = false;
+      neeMax = BIG;
     }
     if (done || bounce > maxBounces + 8u) { break; }
     bounce++;
@@ -580,8 +680,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     // Ground seen from the camera fades into the background with distance. At 1 this matches
     // MagicaVoxel (fitted: a fade of 1 - e^(-distance / 16000 voxels)); higher fades sooner.
     if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0) {
+      // Blended rather than picked at random per sample, so the far ground isn't speckled.
       let fade = 1.0 - exp(-h.t * P.extra.y / 16000.0);
-      if (rand() < fade) { fSet = true; radiance += throughput * backgroundRadiance(rd); done = true; continue; }
+      radiance += throughput * backgroundRadiance(rd) * fade;
+      throughput *= 1.0 - fade;
     }
 
     var m: Material;
@@ -614,7 +716,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (mtype == 3.0 && m.a.w > 0.0) {
       // Strength fitted against MagicaVoxel renders (the light emitters cast on nearby surfaces).
       // TODO(match): _ldr is not used yet.
-      radiance += limitEnergy(throughput * albedo * m.a.w * exp2(m.b.y) * 12.0, bounce, energy);
+      // A bounce ray straight from a diffuse surface may also have been found by lamp sampling:
+      // weigh the two (power heuristic).
+      var w = 1.0;
+      if (lampChance > 0.0 && inside == 0u && all(ro == diffuseOrigin) && lastDiffusePdf > 0.0) {
+        let lp = lampChance * lampPdf(h.id, P.gridOrigin.xyz + floor(hp - h.n * 0.5 - P.gridOrigin.xyz) + vec3f(0.5), ro, h.n, rd, h.t);
+        w = lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + lp * lp);
+      }
+      radiance += limitEnergy(throughput * lampRadiance(m) * w, bounce, energy);
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
@@ -664,13 +773,29 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         // Out of diffuse bounces: still take the sun here, then stop.
         done = true;
       } else { diffLeft--; }
-      // Direct light: the sun or the HDR sky (picked at random when both are on).
+      // Direct light: the sun, the HDR sky or a lamp, one picked at random.
       let useSun = P.sunColor.w > 0.5;
       let useEnv = envSampling();
-      var pickSun = useSun;
-      var weight = 1.0;
-      if (useSun && useEnv) { pickSun = rand() < 0.5; weight = 2.0; }
-      if (pickSun) {
+      let useLamps = lampCount() > 0u && inside == 0u;
+      let kinds = select(0u, 1u, useSun) + select(0u, 1u, useEnv) + select(0u, 1u, useLamps);
+      let weight = f32(max(kinds, 1u));
+      let pick = min(u32(rand() * weight), kinds - 1u);
+      let pickSun = useSun && pick == 0u;
+      let pickLamp = useLamps && pick == kinds - 1u;
+      lampChance = select(0.0, 1.0 / weight, useLamps && !done);
+      if (pickLamp) {
+        let ls = sampleLamp(p);
+        let ndl = dot(h.n, ls.dir);
+        if (ls.pdf > 0.0 && ndl > 0.0) {
+          let bsdfPdf = ndl / PI;
+          // The last bounce has no bounce ray to share the job with.
+          let lp = ls.pdf / weight;
+          let mis = select(lp * lp / (lp * lp + bsdfPdf * bsdfPdf), 1.0, done);
+          neeValue = throughput * albedo * (1.0 / PI) * ls.radiance * ndl / lp * mis;
+          neeOrigin = p; neeDir = ls.dir; neeInside = inside; neePending = true;
+          neeLamp = true; neeMax = ls.dist - 2.0 * EPS;
+        }
+      } else if (pickSun) {
         let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
         let ndl = dot(h.n, l);
         if (ndl > 0.0) {
@@ -689,6 +814,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       }
       throughput *= albedo;
       ro = p; rd = cosineHemisphere(h.n);
+      diffuseOrigin = p;
       lastDiffusePdf = max(dot(rd, h.n), 0.0) / PI;
     }
 

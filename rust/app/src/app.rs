@@ -519,7 +519,7 @@ impl MirrorApp {
     /// A palette colour or material changed: new material table, and remember to save both.
     pub fn palette_changed(&mut self) {
         if let Some(s) = &self.scene {
-            self.renderer.set_materials(&build_material_table(&s.baker.file));
+            self.renderer.set_materials(&s.baker.grid, &build_material_table(&s.baker.file));
             self.palette_dirty = true;
             self.materials_dirty = true;
             self.changed();
