@@ -1,5 +1,5 @@
-//! The scene tree: groups and models by name. Click selects (the Model view dims everything
-//! else), double-click frames it.
+//! The scene tree: groups and models by name. Click selects; double-click opens a group or
+//! starts editing a model, like double-clicking it in the Model view.
 
 use crate::theme;
 use eframe::egui;
@@ -49,12 +49,15 @@ pub fn count(items: &[Item]) -> usize {
 }
 
 pub enum Action {
-    Select(i32),
-    Frame(i32),
+    /// Select the node at the end of the path (the rest are its parent groups).
+    Select(Vec<i32>),
+    /// Open the group, or start editing the model.
+    Enter(Vec<i32>),
 }
 
-pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<i32>, out: &mut Option<Action>) {
+pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<i32>, path: &mut Vec<i32>, out: &mut Option<Action>) {
     for it in items {
+        path.push(it.id);
         let text = if it.hidden { egui::RichText::new(&it.name).color(theme::DIM).italics() } else { egui::RichText::new(&it.name) };
         let text = if selected == Some(it.id) { text.color(theme::LIVE) } else { text };
         let response = if it.children.is_empty() {
@@ -64,13 +67,14 @@ pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<i32>, out: &mut 
             let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
             let (_, header, _) = state
                 .show_header(ui, |ui| ui.selectable_label(selected == Some(it.id), text))
-                .body(|ui| show(ui, &it.children, selected, out));
+                .body(|ui| show(ui, &it.children, selected, path, out));
             header.inner
         };
         if response.double_clicked() {
-            *out = Some(Action::Frame(it.id));
+            *out = Some(Action::Enter(path.clone()));
         } else if response.clicked() {
-            *out = Some(Action::Select(it.id));
+            *out = Some(Action::Select(path.clone()));
         }
+        path.pop();
     }
 }

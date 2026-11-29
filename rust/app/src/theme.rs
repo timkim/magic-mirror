@@ -16,8 +16,11 @@ pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert("plex".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/PlexCond-Regular.ttf"))));
     fonts.font_data.insert("plex-semibold".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/PlexCond-SemiBold.ttf"))));
-    fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "plex".into());
-    fonts.families.insert(FontFamily::Name("semibold".into()), vec!["plex-semibold".into(), "plex".into()]);
+    fonts.font_data.insert("phosphor".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Phosphor.ttf"))));
+    let prop = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+    prop.insert(0, "plex".into());
+    prop.push("phosphor".into());
+    fonts.families.insert(FontFamily::Name("semibold".into()), vec!["plex-semibold".into(), "plex".into(), "phosphor".into()]);
     ctx.set_fonts(fonts);
 
     let mut style = (*ctx.global_style()).clone();

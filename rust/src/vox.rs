@@ -42,6 +42,30 @@ pub struct VoxFile {
     pub materials: HashMap<i32, Dict>,
     pub nodes: HashMap<i32, Node>,
     pub hidden_layers: Vec<i32>,
+    /// rOBJ render settings, each a dictionary with a `_type` (e.g. `_inf` for the sun).
+    pub render_objects: Vec<Dict>,
+    /// rCAM camera slots (0-9) as stored.
+    pub cameras: Vec<(i32, Dict)>,
+    /// Every chunk inside MAIN, in file order, so a save can copy what it doesn't change.
+    pub chunks: Vec<ChunkSpan>,
+    pub version: i32,
+}
+
+/// Where one chunk (header included) sits in the original bytes.
+#[derive(Clone, Debug)]
+pub struct ChunkSpan {
+    pub id: [u8; 4],
+    pub start: usize,
+    pub end: usize,
+    /// For SIZE and XYZI: the model they describe.
+    pub model: Option<usize>,
+}
+
+impl VoxFile {
+    /// The rOBJ dictionary of one kind (`_inf`, `_uni`, `_lens`, ...).
+    pub fn render_object(&self, kind: &str) -> Option<&Dict> {
+        self.render_objects.iter().find(|d| d.get("_type").map(|t| t == kind).unwrap_or(false))
+    }
 }
 
 struct Reader<'a> {
@@ -112,13 +136,17 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
     if &r.id()? != b"VOX " {
         return Err("not a MagicaVoxel .vox file".into());
     }
-    r.i32()?; // version
+    let version = r.i32()?;
     let mut file = VoxFile {
         models: vec![],
         palette: default_palette(),
         materials: HashMap::new(),
         nodes: HashMap::new(),
         hidden_layers: vec![],
+        render_objects: vec![],
+        cameras: vec![],
+        chunks: vec![],
+        version,
     };
     let mut pending_size = [0; 3];
 
@@ -127,8 +155,17 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
         let id = r.id()?;
         let content = r.i32()?.max(0) as usize;
         let _children = r.i32()?;
+        let header = r.pos - 12;
         let start = r.pos;
         let end = (start + content).min(bytes.len());
+        if &id != b"MAIN" {
+            let model = match &id {
+                b"SIZE" => Some(file.models.len()),
+                b"XYZI" => Some(file.models.len()),
+                _ => None,
+            };
+            file.chunks.push(ChunkSpan { id, start: header, end, model });
+        }
         let mut c = Reader { b: bytes, pos: start, end };
         match &id {
             b"SIZE" => pending_size = [c.i32()?, c.i32()?, c.i32()?],
@@ -192,6 +229,11 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
                     models.push((m, d.get("_f").and_then(|v| v.parse().ok())));
                 }
                 file.nodes.insert(nid, Node::Shape { attrs, models });
+            }
+            b"rOBJ" => file.render_objects.push(c.dict()?),
+            b"rCAM" => {
+                let cid = c.i32()?;
+                file.cameras.push((cid, c.dict()?));
             }
             b"LAYR" => {
                 let lid = c.i32()?;

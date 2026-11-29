@@ -8,6 +8,8 @@ pub mod renderer;
 pub mod scene;
 pub mod settings;
 pub mod vox;
+pub mod vox_settings;
+pub mod vox_write;
 
 use renderer::{encode_png, Renderer};
 use scene::SceneBaker;

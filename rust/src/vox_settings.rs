@@ -1,0 +1,193 @@
+//! MagicaVoxel's stored render settings (rOBJ) and camera slots (rCAM) as Magic Mirror setting
+//! values, so a scene opens looking the way it was set up (mirrors src/vox/renderSettings.ts).
+
+use crate::vox::{Dict, VoxFile};
+use serde_json::{json, Map, Value};
+
+fn nums(s: Option<&String>) -> Vec<f64> {
+    s.map(|s| s.split_whitespace().filter_map(|p| p.parse::<f64>().ok()).filter(|v| v.is_finite()).collect()).unwrap_or_default()
+}
+
+/// Colour stored as "r g b" (0-255 or 0-1) → 0-1 floats.
+fn colour(s: Option<&String>) -> Option<Value> {
+    let n = nums(s);
+    if n.len() < 3 {
+        return None;
+    }
+    let k = if n.iter().any(|&v| v > 1.0) { 1.0 / 255.0 } else { 1.0 };
+    Some(json!([n[0] * k, n[1] * k, n[2] * k]))
+}
+
+/// Offset between MagicaVoxel's stored yaw and our orbit yaw.
+pub const YAW_OFFSET: f64 = -90.0;
+
+fn wrap(d: f64) -> f64 {
+    (((d + 180.0) % 360.0) + 360.0) % 360.0 - 180.0
+}
+
+pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
+    let mut out = Map::new();
+    let num = |out: &mut Map<String, Value>, key: &str, s: Option<&String>, f: &dyn Fn(f64) -> f64| {
+        if let Some(&v) = nums(s).first() {
+            out.insert(key.into(), json!(f(v)));
+        }
+    };
+    let id = |v: f64| v;
+    if let Some(sun) = file.render_object("_inf") {
+        num(&mut out, "sun.intensity", sun.get("_i"), &id);
+        if let Some(c) = colour(sun.get("_k")) {
+            out.insert("sun.color".into(), c);
+        }
+        let a = nums(sun.get("_angle"));
+        if a.len() >= 2 {
+            out.insert("sun.pitch".into(), json!(a[0]));
+            out.insert("sun.yaw".into(), json!(a[1]));
+        }
+        num(&mut out, "sun.size", sun.get("_area"), &|v| v * 30.0);
+        if let Some(d) = sun.get("_disk") {
+            out.insert("sun.disk".into(), json!(d == "1"));
+        }
+    }
+    if let Some(sky) = file.render_object("_uni") {
+        num(&mut out, "sky.intensity", sky.get("_i"), &id);
+        if let Some(c) = colour(sky.get("_k")) {
+            out.insert("sky.color".into(), c);
+        }
+    }
+    if let Some(mode) = file.render_object("_env").and_then(|e| e.get("_mode")) {
+        let m = match mode.as_str() {
+            "0" => "uniform",
+            "2" => "hdr",
+            _ => "atmosphere",
+        };
+        out.insert("sky.mode".into(), json!(m));
+    }
+    if let Some(atm) = file.render_object("_atm") {
+        num(&mut out, "atm.rayleighDensity", atm.get("_ray_d"), &id);
+        num(&mut out, "atm.mieDensity", atm.get("_mie_d"), &id);
+        num(&mut out, "atm.mieG", atm.get("_mie_g"), &id);
+        if let Some(c) = colour(atm.get("_ray_k")) {
+            out.insert("atm.rayleighColor".into(), c);
+        }
+        if let Some(c) = colour(atm.get("_mie_k")) {
+            out.insert("atm.mieColor".into(), c);
+        }
+    }
+    if let Some(ibl) = file.render_object("_ibl") {
+        num(&mut out, "hdr.intensity", ibl.get("_i"), &id);
+        num(&mut out, "hdr.rotation", ibl.get("_angle"), &id);
+    }
+    if let Some(fog) = file.render_object("_fog_uni") {
+        num(&mut out, "fog.density", fog.get("_d"), &id);
+        num(&mut out, "fog.g", fog.get("_g"), &id);
+        if let Some(c) = colour(fog.get("_k")) {
+            out.insert("fog.color".into(), c);
+        }
+    }
+    if let Some(b) = file.render_object("_bloom") {
+        num(&mut out, "bloom.mix", b.get("_mix"), &id);
+        num(&mut out, "bloom.scale", b.get("_scale"), &id);
+        num(&mut out, "bloom.aspect", b.get("_aspect"), &id);
+        num(&mut out, "bloom.threshold", b.get("_threshold"), &id);
+    }
+    if let Some(lens) = file.render_object("_lens") {
+        num(&mut out, "cam.fov", lens.get("_fov"), &id);
+        num(&mut out, "cam.aperture", lens.get("_aperture").or(lens.get("_dof")), &id);
+    }
+    if let Some(film) = file.render_object("_film") {
+        num(&mut out, "post.exposure", film.get("_expo"), &|v| if v > 0.0 { v.log2() } else { 0.0 });
+        num(&mut out, "post.vignette", film.get("_vig"), &id);
+        num(&mut out, "post.gamma", film.get("_gam"), &id);
+        if let Some(a) = film.get("_aces") {
+            out.insert("post.tonemap".into(), json!(if a == "1" { "aces" } else { "none" }));
+        }
+    }
+    if let Some(b) = file.render_object("_bounce") {
+        num(&mut out, "rt.diffuse", b.get("_diffuse"), &id);
+        num(&mut out, "rt.specular", b.get("_specular"), &id);
+        num(&mut out, "rt.scatter", b.get("_scatter"), &id);
+        num(&mut out, "rt.energy", b.get("_energy"), &id);
+    }
+    if let Some(st) = file.render_object("_setting") {
+        if let Some(g) = st.get("_ground") {
+            out.insert("ground.enabled".into(), json!(g == "1"));
+        }
+        if let Some(b) = st.get("_bg_c") {
+            out.insert("bg.mode".into(), json!(if b == "1" { "color" } else { "sky" }));
+        }
+    }
+    if let Some(c) = file.render_object("_bg").and_then(|bg| colour(bg.get("_color"))) {
+        out.insert("bg.color".into(), c);
+    }
+    if let Some(g) = file.render_object("_ground") {
+        if let Some(c) = colour(g.get("_color")) {
+            out.insert("ground.color".into(), c);
+        }
+        // MagicaVoxel's _hor 0.1 (its default) is our fade 1.
+        num(&mut out, "ground.horizon", g.get("_hor"), &|v| v * 10.0);
+    }
+    out.extend(camera_from_slot(file, 0));
+    out
+}
+
+fn slot(file: &VoxFile, id: i32) -> Option<&Dict> {
+    file.cameras.iter().find(|c| c.0 == id).map(|c| &c.1)
+}
+
+fn stored(d: &Dict) -> bool {
+    nums(d.get("_radius")).first().is_some_and(|&r| r > 0.0) || nums(d.get("_frustum")).first().is_some_and(|&f| f > 0.0)
+}
+
+/// Ids of the camera slots someone stored (unused slots are all zeros).
+pub fn stored_camera_slots(file: &VoxFile) -> Vec<i32> {
+    let mut ids: Vec<i32> = file.cameras.iter().filter(|c| stored(&c.1)).map(|c| c.0).collect();
+    ids.sort();
+    ids
+}
+
+/// Camera settings from one of MagicaVoxel's ten camera slots (empty if it was never stored).
+pub fn camera_from_slot(file: &VoxFile, id: i32) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(cam) = slot(file, id).filter(|d| nums(d.get("_radius")).first().is_some_and(|&r| r > 0.0)) else { return out };
+    let focus = nums(cam.get("_focus"));
+    let ang = nums(cam.get("_angle"));
+    if focus.len() == 3 {
+        out.insert("cam.target".into(), json!(focus));
+    }
+    // Stored pitch is negative when looking down; stored yaw is the panel yaw negated.
+    if ang.len() >= 2 {
+        out.insert("cam.pitch".into(), json!((-ang[0]).clamp(-89.0, 89.0)));
+        out.insert("cam.yaw".into(), json!(wrap(ang[1] + YAW_OFFSET)));
+    }
+    if let Some(&fov) = nums(cam.get("_fov")).first() {
+        out.insert("cam.fov".into(), json!(fov));
+    }
+    let mode = cam.get("_mode").map(|s| s.as_str()).unwrap_or("pers");
+    if mode == "orth" || mode == "iso" {
+        out.insert("cam.projection".into(), json!("orth"));
+        if let Some(&f) = nums(cam.get("_frustum")).first() {
+            out.insert("cam.orthoSize".into(), json!(f * 2.0));
+        }
+        out.insert("cam.distance".into(), json!(2000.0));
+    } else {
+        out.insert("cam.projection".into(), json!("pers"));
+        out.insert("cam.distance".into(), json!(nums(cam.get("_radius"))[0]));
+    }
+    out
+}
+
+/// The other way: a MagicaVoxel camera slot from camera settings, keeping the slot's other keys.
+pub fn slot_from_camera(s: &crate::settings::Snapshot, existing: Option<&Dict>) -> Dict {
+    let r = |n: f64| format!("{}", (n * 1000.0).round() / 1000.0);
+    let orth = s.string("cam.projection", "pers") == "orth";
+    let t = s.vec("cam.target", [0.0; 3]);
+    let mut out = existing.cloned().unwrap_or_default();
+    out.insert("_mode".into(), if orth { "orth".into() } else { "pers".into() });
+    out.insert("_focus".into(), t.iter().map(|&v| r(v)).collect::<Vec<_>>().join(" "));
+    out.insert("_angle".into(), format!("{} {} 0", r(-s.num("cam.pitch", 30.0)), r(wrap(s.num("cam.yaw", -135.0) - YAW_OFFSET))));
+    let keep = existing.and_then(|e| e.get("_radius")).filter(|v| v.parse::<f64>().is_ok_and(|x| x > 1.0)).cloned();
+    out.insert("_radius".into(), if orth { keep.unwrap_or_else(|| "2000".into()) } else { r(s.num("cam.distance", 100.0)) });
+    out.insert("_frustum".into(), r(s.num("cam.orthoSize", 100.0) / 2.0));
+    out.insert("_fov".into(), r(s.num("cam.fov", 45.0)));
+    out
+}

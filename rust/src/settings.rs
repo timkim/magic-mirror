@@ -29,6 +29,7 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone)]
 pub struct Camera {
     pub position: Vec3,
     pub forward: Vec3,
