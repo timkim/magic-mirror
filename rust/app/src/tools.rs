@@ -32,6 +32,7 @@ fn int(d: &str) -> Value {
 
 pub fn defs() -> Value {
     json!([
+        { "name": "get_app_log", "description": "For debugging: the app's state right now (version, view, frame, camera live and keyed, whether the camera is off its keys, selection, render and export state, output size) and the last lines of its log (files opened and saved, exports with the camera they used, messages, errors; with verbose on also frame changes, camera moves, key edits and tool calls). Use it first when the user reports something wrong.", "inputSchema": { "type": "object", "properties": { "lines": { "type": "integer", "description": "How many log lines (default 150)" }, "verbose": { "type": "boolean", "description": "Turn verbose logging on or off from now on" } } } },
         { "name": "get_scene", "description": "Short summary of the open scene: counts, bounds, ground height, animation, layers, the top-level objects and groups, palette colours in use, unused palette slots, camera and current frame. Big scenes have thousands of objects: page through them with list_objects.", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "list_objects", "description": "Objects and groups, one per line: id, name, model and size (or member count for groups), world bounds, layer, keyframe count, hidden. By default the top level; group lists one group's members; name searches the whole scene (case-insensitive substring). Paged: offset, limit (default 100, max 300).", "inputSchema": { "type": "object", "properties": { "group": int("Group object id"), "name": { "type": "string" }, "offset": { "type": "integer" }, "limit": { "type": "integer" } } } },
         { "name": "get_object", "description": "One object or group in detail: path of groups, position, rotation, keyframes, model and voxel count, or a group's first members.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id") }, "required": ["object_id"] } },
@@ -178,6 +179,10 @@ fn shape_cells(sh: &Value) -> Result<Vec<[i32; 3]>, String> {
 impl MirrorApp {
     /// Run one tool call; the result is MCP's `{content, isError?}`.
     pub fn run_tool(&mut self, name: &str, a: &Value) -> Value {
+        self.log.detail("tool", format!("{name} {}", { let t = a.to_string(); if t.len() > 200 { format!("{}…", &t[..t.char_indices().nth(200).map(|c| c.0).unwrap_or(t.len())]) } else { t } }));
+        if name == "get_app_log" {
+            return self.app_log_tool(a);
+        }
         if self.scene.is_none() && !matches!(name, "farm_status" | "list_settings") {
             return error("No scene is open. Ask the user to open a .vox in Magic Mirror.");
         }
@@ -665,6 +670,44 @@ impl MirrorApp {
     }
 
     /// A short summary that fits in one tool result however big the scene is.
+    /// get_app_log: state now, then the log's tail.
+    fn app_log_tool(&mut self, a: &Value) -> Value {
+        if let Some(v) = a["verbose"].as_bool() {
+            self.log.verbose = v;
+            self.log.add("app", format!("Verbose log {}", if v { "on" } else { "off" }));
+        }
+        let n = a["lines"].as_u64().unwrap_or(150).clamp(1, 3000) as usize;
+        let st = &self.settings;
+        let keys = self.camera_keys();
+        let (w, h) = magic_prism::settings::output_size(st);
+        let state = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "gpu": self.renderer.adapter_name,
+            "file": self.scene.as_ref().map(|s| s.path.display().to_string()),
+            "unsaved_changes": self.unsaved(),
+            "view": if self.view == crate::app::View::Render { "render" } else { "model" },
+            "frame": self.time, "end_frame": self.timeline_end(), "fps": st.num("anim.fps", 30.0), "playing": self.playing,
+            "camera": {
+                "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", 0.0), "pitch": st.num("cam.pitch", 0.0),
+                "distance": st.num("cam.distance", 0.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0), "aperture": st.num("cam.aperture", 0.0),
+                "keys": keys.iter().filter_map(|k| k["frame"].as_f64()).collect::<Vec<_>>(),
+                "off_its_keys": self.camera_off_keys(),
+                "note": "Render view and Save image use the live camera; Render animation and the farm follow the camera keys when there are any.",
+            },
+            "selection": self.editor.objects(), "editing_model": self.editor.editing.as_ref().map(|e| e.model), "open_groups": self.editor.focus,
+            "selected_keys": self.tl.keys.len(),
+            "render": { "samples": self.renderer.samples, "stop_at": st.num("rt.maxSamples", 1024.0), "size": [self.renderer.width, self.renderer.height], "denoise": st.boolean("dn.enabled", true) },
+            "output": { "size": [w, h], "resolution": st.string("out.resolution", ""), "preview_scale": st.num("out.previewScale", 0.5), "export_scale": self.export_scale, "export_samples": st.num("anim.exportSamples", 256.0) },
+            "exporting": self.export.is_some(),
+            "message": self.message.as_ref().map(|m| m.0.clone()),
+            "error": self.error,
+            "verbose_log": self.log.verbose,
+            "log_file": self.log.path.display().to_string(),
+        });
+        let lines = self.log.tail(n).join("\n");
+        json!({ "content": [{ "type": "text", "text": format!("State:\n{}\n\nLog (last {n} lines):\n{lines}", serde_json::to_string_pretty(&state).unwrap_or_default()) }] })
+    }
+
     fn scene_summary(&self) -> Value {
         let s = self.scene.as_ref().unwrap();
         let file = &s.baker.file;
