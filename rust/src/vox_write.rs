@@ -16,6 +16,8 @@ pub struct Changes {
     pub cameras: bool,
     /// Layers renamed or shown/hidden.
     pub layers: bool,
+    /// Render settings (rOBJ) changed, e.g. camera keyframes.
+    pub render_objects: bool,
     /// Nodes added, removed, moved or renamed, or models added: the whole scene graph (and all
     /// models) is written again.
     pub graph: bool,
@@ -143,6 +145,14 @@ fn graph_chunks(out: &mut Vec<u8>, file: &VoxFile) {
     }
 }
 
+fn robj_chunks(out: &mut Vec<u8>, file: &VoxFile) {
+    for d in &file.render_objects {
+        let mut c = vec![];
+        dict(&mut c, d);
+        chunk(out, b"rOBJ", &c);
+    }
+}
+
 fn layer_chunks(out: &mut Vec<u8>, file: &VoxFile) {
     for (id, d) in &file.layers {
         let mut c = id.to_le_bytes().to_vec();
@@ -157,6 +167,7 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
     let mut body = Vec::with_capacity(original.len() + 1024);
     let mut cameras_written = false;
     let mut layers_written = false;
+    let mut robj_written = false;
     let had_models = file.chunks.iter().filter(|c| &c.id == b"XYZI").count();
     let graph = changes.graph || had_models != file.models.len();
     if graph {
@@ -170,6 +181,13 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
     for c in &file.chunks {
         let structural = matches!(&c.id, b"SIZE" | b"XYZI" | b"nTRN" | b"nGRP" | b"nSHP");
         if graph && structural {
+            continue;
+        }
+        if &c.id == b"rOBJ" && changes.render_objects {
+            if !robj_written {
+                robj_chunks(&mut body, file);
+                robj_written = true;
+            }
             continue;
         }
         if &c.id == b"LAYR" && changes.layers {
@@ -199,6 +217,9 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
             }
             _ => body.extend_from_slice(&original[c.start..c.end]),
         }
+    }
+    if changes.render_objects && !robj_written {
+        robj_chunks(&mut body, file);
     }
     if changes.layers && !layers_written {
         layer_chunks(&mut body, file);
