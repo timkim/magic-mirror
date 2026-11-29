@@ -7,6 +7,8 @@ import { History } from '../src/edit/history';
 import { VoxelEditor, type EditorHost } from '../src/edit/editor';
 import { castRay } from '../src/edit/pick';
 import { emptyScene } from '../src/vox/empty';
+import { cameraFromSlot, slotFromCamera } from '../src/vox/renderSettings';
+import type { SettingValue } from '../src/core/settings';
 
 function setup() {
   const file = parseVox(writeVox({ objects: [{ name: 'box', size: [4, 4, 4], voxels: [[0, 0, 0, 3], [3, 3, 3, 3]], translation: [10, 0, 2], rotation: 17 }] }));
@@ -181,5 +183,19 @@ describe('VoxelEditor', () => {
     expect([get(ed.focus), get(ed.enabled)]).toEqual([[10], true]);
     ed.select(2);
     expect([get(ed.focus), get(ed.enabled)]).toEqual([[], false]);
+  });
+
+  it('stores the view in a camera slot that loads back the same, and undoes it', () => {
+    const { file, editor, history } = setup();
+    const view: Record<string, SettingValue> = { 'cam.target': [10, -4, 8], 'cam.pitch': 30, 'cam.yaw': -135, 'cam.distance': 120, 'cam.fov': 40, 'cam.orthoSize': 90, 'cam.projection': 'pers' };
+    editor.setCamera(3, slotFromCamera((k) => view[k]));
+    const back = cameraFromSlot(parseVox(serializeVox(file)), 3);
+    for (const k of ['cam.target', 'cam.pitch', 'cam.yaw', 'cam.distance', 'cam.fov', 'cam.projection']) expect(back[k]).toEqual(view[k]);
+    // Orthographic keeps its zoom.
+    editor.setCamera(3, slotFromCamera((k) => ({ ...view, 'cam.projection': 'orth' })[k], file.cameras.find((c) => c.id === 3)!.attrs));
+    expect(cameraFromSlot(file, 3)['cam.orthoSize']).toBe(90);
+    history.undo();
+    history.undo();
+    expect(file.cameras.find((c) => c.id === 3)).toBeUndefined();
   });
 });

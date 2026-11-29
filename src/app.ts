@@ -1,6 +1,7 @@
 // Magic Mirror app state: settings, features, the Magic Prism renderer and the render loop.
 // No DOM layout here: the Svelte components (src/ui) read this through stores and events.
 
+import { refreshCameraSlots } from './features/core';
 import { get, writable, type Readable } from 'svelte/store';
 import type { Feature, UiContribution, UiSlot } from './core/feature';
 import type { Settings } from './core/settings';
@@ -113,6 +114,7 @@ export class App {
         modelsChanged: (ids) => this.modelsChanged(ids),
         materialsChanged: () => this.file && this.renderer.setMaterials(this.file.palette, this.file.materials),
         structureChanged: () => this.rebake(),
+        camerasChanged: () => this.file && refreshCameraSlots(this.settings, this.file),
         setStatus: (id, text) => this.setStatus(id, text),
       },
       this.history,

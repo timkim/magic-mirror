@@ -1,6 +1,7 @@
 <script lang="ts">
   // The camera, laid out like MagicaVoxel's camera panel: projection buttons, framing, the file's
-  // stored camera slots, then compact icon fields (drag an icon to change its value).
+  // camera slots (click to load; Shift+click, or the store button then a slot, to save the current
+  // view there), then compact icon fields (drag an icon to change its value).
   import type { Component } from 'svelte';
   import type { App } from '../../app';
   import { settingStore } from '../../ui/stores';
@@ -21,15 +22,37 @@
   import ApertureIcon from '@lucide/svelte/icons/aperture';
   import FocusIcon from '@lucide/svelte/icons/focus';
   import CrosshairIcon from '@lucide/svelte/icons/crosshair';
+  import BookmarkPlusIcon from '@lucide/svelte/icons/bookmark-plus';
+  import { slotFromCamera } from '../../vox/renderSettings';
 
   let { app }: { app: App } = $props();
   const s = app.settings;
   const scene = app.scene;
   const selected = app.editor.selected;
+  const history = app.history.state;
   const projection = settingStore<string>(s, 'cam.projection');
   const slot = settingStore<string>(s, 'cam.slot');
   const yaw = settingStore<number>(s, 'cam.yaw');
   const pitch = settingStore<number>(s, 'cam.pitch');
+
+  // Armed by the store button: the next slot clicked saves the current view.
+  let storing = $state(false);
+
+  function store(id: string) {
+    const file = app.file;
+    if (!file) return;
+    const n = Number(id);
+    const existing = file.cameras.find((c) => c.id === n)?.attrs;
+    app.editor.setCamera(n, slotFromCamera((k) => s.get(k), existing), `Store the view in camera slot ${id}`);
+    storing = false;
+    s.set('cam.slot', id);
+    app.setStatus('msg', `Stored the view in camera slot ${id} (saved with the .vox)`);
+  }
+
+  function slotClick(id: string, e: MouseEvent) {
+    if (storing || e.shiftKey) store(id);
+    else if (stored.has(id)) s.set('cam.slot', id);
+  }
 
   const ISO_PITCH = 35.26;
   let iso = $derived($projection === 'orth' && Math.abs($pitch - ISO_PITCH) < 0.1 && Math.abs((((($yaw % 90) + 90) % 90) - 45)) < 0.1);
@@ -48,6 +71,7 @@
   // The file's stored camera slots (0-9), from the camera feature.
   let stored = $derived.by(() => {
     void $scene;
+    void $history;
     const d = s.def('cam.slot');
     return new Set(d?.type === 'select' ? d.options.filter((o) => o.value !== 'auto').map((o) => o.value) : []);
   });
@@ -87,14 +111,15 @@
       {#each Array.from({ length: 10 }, (_, i) => String(i)) as id (id)}
         <button
           type="button"
-          class="{btn} w-6 text-xs font-medium tabular-nums {$slot === id ? on : off}"
-          disabled={!stored.has(id)}
+          class="{btn} w-6 text-xs font-medium tabular-nums {storing ? 'text-foreground ring-1 ring-primary ring-inset hover:bg-primary hover:text-primary-foreground' : $slot === id ? on : stored.has(id) ? off : 'text-muted-foreground/40 hover:bg-muted'}"
+          disabled={!$scene}
           aria-label="Camera slot {id}"
           aria-pressed={$slot === id}
-          title={stored.has(id) ? `Load camera slot ${id} from the file` : `Slot ${id} is empty in this file`}
-          onclick={() => s.set('cam.slot', id)}
+          title={storing ? `Store the current view in slot ${id}` : stored.has(id) ? `Load camera slot ${id} (Shift+click: store the current view here)` : `Slot ${id} is empty (Shift+click: store the current view here)`}
+          onclick={(e) => slotClick(id, e)}
         >{id}</button>
       {/each}
+      {@render iconButton(storing ? 'Pick a slot to store into' : 'Store the view', storing ? 'Click a slot 0-9, or here again to cancel' : 'Save the current view in a camera slot; it goes into the .vox for MagicaVoxel too', BookmarkPlusIcon, storing, () => (storing = !storing), !$scene)}
     </div>
   </div>
 

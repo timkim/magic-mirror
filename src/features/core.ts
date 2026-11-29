@@ -12,6 +12,14 @@ import { applyCameraKeys, keysFromVox } from '../anim/camera';
 const scenes = new WeakMap<Settings, { file: VoxFile; grid: VoxelGrid }>();
 const watched = new WeakSet<Settings>();
 
+/** Update the camera-slot choices from the file's stored slots; returns their ids. */
+export function refreshCameraSlots(settings: Settings, file: VoxFile): number[] {
+  const slots = storedCameraSlots(file).filter((id) => Number(file.cameras.find((c) => c.id === id)?.attrs._radius) > 1);
+  const def = settings.def('cam.slot');
+  if (def?.type === 'select') def.options = [{ value: 'auto', label: 'Auto frame' }, ...slots.map((id) => ({ value: String(id), label: `Slot ${id}` }))];
+  return slots;
+}
+
 /** Point the camera at a stored file camera slot ('0'-'9'), or frame the whole scene ('auto'). */
 export function applySlot(settings: Settings, slot: string) {
   const sc = scenes.get(settings);
@@ -46,9 +54,7 @@ export const cameraFeature: Feature = {
   ],
   onSceneLoaded(file, grid, settings) {
     scenes.set(settings, { file, grid });
-    const slots = storedCameraSlots(file).filter((id) => Number(file.cameras.find((c) => c.id === id)?.attrs._radius) > 1);
-    const def = settings.def('cam.slot');
-    if (def?.type === 'select') def.options = [{ value: 'auto', label: 'Auto frame' }, ...slots.map((id) => ({ value: String(id), label: `Slot ${id}` }))];
+    const slots = refreshCameraSlots(settings, file);
     if (!watched.has(settings)) {
       watched.add(settings);
       settings.onChange((k, v) => { if (k === 'cam.slot') applySlot(settings, String(v)); });

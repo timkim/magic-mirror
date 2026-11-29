@@ -6,7 +6,7 @@
 // rOBJ dictionaries of the open file to make that easy.
 
 import type { SettingValue } from '../core/settings';
-import type { VoxFile } from './types';
+import type { VoxDict, VoxFile } from './types';
 import { renderObject } from './parser';
 
 function nums(s: string | undefined): number[] {
@@ -154,5 +154,24 @@ export function cameraFromSlot(file: VoxFile, id: number): Record<string, Settin
     out['cam.projection'] = 'pers';
     out['cam.distance'] = Number(cam.attrs._radius);
   }
+  return out;
+}
+
+/**
+ * The other way: a MagicaVoxel camera slot (rCAM attributes) from camera settings, so the slot
+ * loads back to the same view here and in MagicaVoxel. Keys the slot already had are kept.
+ */
+export function slotFromCamera(get: (key: string) => SettingValue, existing: VoxDict = {}): VoxDict {
+  const t = get('cam.target') as number[];
+  const orth = get('cam.projection') === 'orth';
+  const r = (n: number) => String(Math.round(n * 1000) / 1000);
+  const out: VoxDict = { ...existing };
+  out._mode = orth ? 'orth' : 'pers';
+  out._focus = t.map(r).join(' ');
+  out._angle = [r(-(get('cam.pitch') as number)), r(wrap((get('cam.yaw') as number) - YAW_OFFSET)), '0'].join(' ');
+  // In orthographic MagicaVoxel keeps a fixed far distance in _radius; zoom is 2 × _frustum.
+  out._radius = orth ? (Number(existing._radius) > 1 ? existing._radius : '2000') : r(get('cam.distance') as number);
+  out._frustum = r((get('cam.orthoSize') as number) / 2);
+  out._fov = r(get('cam.fov') as number);
   return out;
 }
