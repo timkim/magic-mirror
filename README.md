@@ -221,10 +221,11 @@ What it does so far:
 - **Saving** (Ctrl+S, Ctrl+Shift+S to save as): only the models, palette, layers and camera slots you changed are rewritten; everything else is copied byte for byte. When objects were added, moved or removed, the scene graph is written again depth-first with ids renumbered in chunk order (MagicaVoxel silently drops parts of a graph that isn't), keeping every node's original keys. Unsaved changes are marked in the title and asked about before closing or opening another file.
 - **The file's render settings and cameras:** sun, sky, atmosphere, fog, lens, film, bloom, bounce and ground come from the .vox, and the view from camera slot 0. The camera rail has Perspective, Orthographic and Isometric, framing, and slots 0-9: click to load, Shift+click (or the bookmark, then a slot) to store the view; stored slots are saved in the .vox for MagicaVoxel too.
 - **Timeline:** play and pause (Space), step (`,` and `.`), FPS, loop, and samples per frame while playing in the Render view. Only what moved is re-uploaded.
+- **Camera keyframes:** the diamond on the timeline keys the camera at the current frame (or updates the key there); markers show the keys, click one to jump to it. Playback and farm renders move the camera between keys (eased), and keys are saved in the .vox where the web app keeps them (an rOBJ MagicaVoxel ignores).
 - **HDR skies:** Sky → HDR image → Open HDR.
 - **Render farm,** built in: **Start the farm** runs the coordinator inside the app (frames and the finished video go to Documents/Magic Mirror farm, or a folder you pick); **Send to farm** sends the open scene (and its HDR) as a job and shows its progress; **Work for the farm** renders frames on this PC. Other PCs join with `prism http://<this-pc>:8080`. Same protocol as the Node coordinator, the web app and `prism`, so they all mix.
 
-Not there yet: the pattern brush, voxel selections and copy/paste, resizing models, camera keyframes, and the assistant. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
+Not there yet: the pattern brush, voxel selections and copy/paste, resizing models, and the assistant. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
 
 ## How it's built
 

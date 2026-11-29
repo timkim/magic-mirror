@@ -121,6 +121,7 @@ pub struct MirrorApp {
     pub palette_dirty: bool,
     pub cameras_dirty: bool,
     pub layers_dirty: bool,
+    pub keys_dirty: bool,
     /// An object was moved outside the grid during a drag: rebuild it when the drag ends.
     pub regrid_pending: bool,
     pub message: Option<(String, Instant)>,
@@ -181,6 +182,7 @@ impl MirrorApp {
             palette_dirty: false,
             cameras_dirty: false,
             layers_dirty: false,
+            keys_dirty: false,
             regrid_pending: false,
             message: None,
             folded: Folded::default(),
@@ -199,7 +201,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.cameras_dirty || self.layers_dirty
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty
     }
 
     /// Ask what to do with unsaved edits. False = cancel.
@@ -292,6 +294,7 @@ impl MirrorApp {
                 self.palette_dirty = false;
                 self.cameras_dirty = false;
                 self.layers_dirty = false;
+                self.keys_dirty = false;
                 self.regrid_pending = false;
                 self.time = 0;
                 self.playing = false;
@@ -311,7 +314,15 @@ impl MirrorApp {
         } else {
             scene.path.clone()
         };
+        if self.keys_dirty {
+            let keys = self.settings.string("cam.keys", "[]");
+            let end = self.settings.num("anim.end", 0.0);
+            let file = &mut self.scene.as_mut().unwrap().baker.file;
+            vox_settings::keys_to_vox(file, &keys, end);
+        }
+        let scene = self.scene.as_ref().unwrap();
         let changes = Changes {
+            render_objects: self.keys_dirty,
             models: self.editor.changed_models.clone(),
             palette: self.palette_dirty,
             cameras: self.cameras_dirty,
@@ -337,6 +348,7 @@ impl MirrorApp {
         self.palette_dirty = false;
         self.cameras_dirty = false;
         self.layers_dirty = false;
+        self.keys_dirty = false;
         let name = scene.name.clone();
         self.say(format!("Saved {name}"));
         true
@@ -374,10 +386,54 @@ impl MirrorApp {
         let boxes = s.baker.set_time(t);
         s.bounds = node_bounds(&s.baker.file, t);
         self.upload(&boxes);
+        if !self.camera_keys().is_empty() {
+            settings::apply_camera_keys(&mut self.settings, t as f64);
+            self.changed();
+        }
     }
 
     pub fn timeline_end(&self) -> i32 {
-        self.scene.as_ref().map(|s| s.frames).unwrap_or(0).max(self.settings.num("anim.end", 0.0) as i32)
+        let last_key = self.camera_keys().iter().filter_map(|k| k["frame"].as_f64()).fold(0.0, f64::max) as i32;
+        self.scene.as_ref().map(|s| s.frames).unwrap_or(0).max(self.settings.num("anim.end", 0.0) as i32).max(last_key)
+    }
+
+    /// Camera keyframes (the `cam.keys` setting, as in the web app), sorted by frame.
+    pub fn camera_keys(&self) -> Vec<serde_json::Value> {
+        let mut keys: Vec<serde_json::Value> = serde_json::from_str(&self.settings.string("cam.keys", "[]")).unwrap_or_default();
+        keys.retain(|k| k["frame"].as_f64().is_some());
+        keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
+        keys
+    }
+
+    fn set_camera_keys(&mut self, keys: Vec<serde_json::Value>) {
+        self.settings.set("cam.keys", serde_json::json!(serde_json::Value::Array(keys).to_string()));
+        self.keys_dirty = true;
+    }
+
+    /// Key the current camera at the current frame (replacing a key already there).
+    pub fn key_camera(&mut self) {
+        let mut keys = self.camera_keys();
+        keys.retain(|k| k["frame"].as_f64() != Some(self.time as f64));
+        // Unwrap yaw so the camera turns the short way from the previous key.
+        let prev = keys.iter().rev().find(|k| k["frame"].as_f64().unwrap() < self.time as f64).and_then(|k| k["yaw"].as_f64());
+        let mut yaw = self.settings.num("cam.yaw", -135.0);
+        if let Some(p) = prev {
+            yaw += ((p - yaw) / 360.0).round() * 360.0;
+        }
+        let s = &self.settings;
+        keys.push(serde_json::json!({
+            "frame": self.time, "target": s.vec("cam.target", [0.0; 3]), "yaw": yaw, "pitch": s.num("cam.pitch", 30.0),
+            "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0),
+        }));
+        keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
+        self.set_camera_keys(keys);
+        self.say(format!("Camera key at frame {}", self.time));
+    }
+
+    pub fn delete_camera_key(&mut self) {
+        let mut keys = self.camera_keys();
+        keys.retain(|k| k["frame"].as_f64() != Some(self.time as f64));
+        self.set_camera_keys(keys);
     }
 
     /// World bounds of the whole scene (inclusive cells).

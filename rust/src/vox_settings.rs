@@ -127,7 +127,29 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
         num(&mut out, "ground.horizon", g.get("_hor"), &|v| v * 10.0);
     }
     out.extend(camera_from_slot(file, 0));
+    // Camera keyframes and the timeline end, kept in an rOBJ MagicaVoxel ignores.
+    if let Some(d) = file.render_object(KEYS_ROBJ) {
+        out.insert("cam.keys".into(), json!(d.get("_cam_keys").cloned().unwrap_or_else(|| "[]".into())));
+        out.insert("anim.end".into(), json!(d.get("_end").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0)));
+    }
     out
+}
+
+/// The rOBJ entry holding Magic Mirror's camera keyframes (src/anim/camera.ts).
+pub const KEYS_ROBJ: &str = "_magic_mirror";
+
+/// Put camera keys and the timeline end into the file's render settings (removed when empty).
+pub fn keys_to_vox(file: &mut VoxFile, keys: &str, end: f64) {
+    file.render_objects.retain(|d| d.get("_type").map(|t| t != KEYS_ROBJ).unwrap_or(true));
+    let empty = serde_json::from_str::<Vec<Value>>(keys).map(|k| k.is_empty()).unwrap_or(true);
+    if empty && end <= 0.0 {
+        return;
+    }
+    let mut d = Dict::new();
+    d.insert("_type".into(), KEYS_ROBJ.into());
+    d.insert("_cam_keys".into(), keys.into());
+    d.insert("_end".into(), format!("{}", end.max(0.0) as i64));
+    file.render_objects.push(d);
 }
 
 fn slot(file: &VoxFile, id: i32) -> Option<&Dict> {

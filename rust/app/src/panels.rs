@@ -92,13 +92,37 @@ impl MirrorApp {
                 self.set_time(end);
             }
             ui.add_space(8.0);
+            let keys = self.camera_keys();
+            let frames: Vec<i32> = keys.iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
+            let keyed = frames.contains(&self.time);
             let mut t = self.time;
-            let w = (ui.available_width() - 260.0).max(120.0);
+            let w = (ui.available_width() - 330.0).max(120.0);
             ui.spacing_mut().slider_width = w;
-            if ui.add_enabled(end > 0, egui::Slider::new(&mut t, 0..=end.max(1)).show_value(false)).changed() {
+            let slider = ui.add_enabled(end > 0 || !frames.is_empty(), egui::Slider::new(&mut t, 0..=end.max(1)).show_value(false));
+            if slider.changed() {
                 self.set_time(t);
             }
+            // Camera key markers along the slider; click one to go there.
+            let r = slider.rect.shrink2(egui::vec2(8.0, 0.0));
+            for f in &frames {
+                let x = r.left() + r.width() * (*f as f32 / end.max(1) as f32);
+                let c = egui::pos2(x, r.bottom() + 2.0);
+                let pts = vec![c + egui::vec2(0.0, -4.0), c + egui::vec2(4.0, 0.0), c + egui::vec2(0.0, 4.0), c + egui::vec2(-4.0, 0.0)];
+                ui.painter().add(egui::Shape::convex_polygon(pts, if *f == self.time { theme::LIVE } else { theme::INK }, egui::Stroke::NONE));
+                let hit = egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0));
+                if ui.rect_contains_pointer(hit) && ui.input(|i| i.pointer.primary_clicked()) {
+                    self.set_time(*f);
+                }
+            }
             ui.label(format!("{t} / {end}"));
+            let has = self.scene.is_some();
+            let tip = if keyed { "Update the camera key at this frame" } else { "Key the camera at this frame: playback moves the camera between keys" };
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::DIAMOND).size(16.0).color(if keyed { theme::WELL } else { theme::INK })).fill(if keyed { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
+                self.key_camera();
+            }
+            if keyed && icon(ui, icons::TRASH, "Delete this camera key", false).clicked() {
+                self.delete_camera_key();
+            }
             ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0), |ui| {
                 ui.set_min_width(260.0);
                 let c = schema::show(ui, &mut self.settings, &schema::ANIMATION);
@@ -108,6 +132,7 @@ impl MirrorApp {
                     let mut e = self.settings.num("anim.end", 0.0) as i32;
                     if ui.add(egui::DragValue::new(&mut e).range(0..=10000)).on_hover_text("Last frame, when it should go past the scene's own keyframes").changed() {
                         self.settings.set("anim.end", json!(e));
+                        self.keys_dirty = true;
                     }
                 });
             })
