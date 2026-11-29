@@ -58,7 +58,7 @@ The path tracer only runs in the Render view, so the model view leaves the GPU i
 
 ## Editing voxels
 
-Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. The tool column at the far left holds the modes, brushes, mirroring and the current colour (picking one turns on editing; **Edit** in the toolbar or Tab toggles it); the palette is at the top of the left column. Click a model to edit it, then:
+Magic Mirror has a voxel editor modelled on MagicaVoxel's model mode. The palette is the column at the far left, and the tool column next to it holds the modes, brushes, mirroring and the current colour (picking one turns on editing; **Edit** in the toolbar or Tab toggles it). Right of the viewport is the assistant's column, then the panel column: Selection, Outliner, Layers, Scene, File render settings, the library, the render settings and the farm. Click a model to edit it, then:
 
 | Do this | How |
 |---|---|
@@ -125,7 +125,7 @@ Spread an animation's frames across every PC on your home network.
    npm run farm       # prints the address other PCs should use, e.g. http://192.168.1.20:8080
    ```
 2. **On each PC that should help render**, either:
-   - open that address in Chrome or Edge, expand **Magic Prism farm** in the left column and tick **Join as worker** (keep the tab visible), or
+   - open that address in Chrome or Edge, expand **Magic Prism farm** in the right-hand column and tick **Join as worker** (keep the tab visible), or
    - run a worker with no browser: `npm run worker -- http://192.168.1.20:8080 --name office-pc`
    - or run the native worker: `prism http://192.168.1.20:8080` (see below)
 3. **Send a job** from any copy of the app: open the scene, set it up (camera slot, HDR sky, settings), expand **Magic Prism farm**, choose frames, samples and scale, and press **Send to farm**.
@@ -136,7 +136,7 @@ Workers take one frame at a time, so faster PCs simply do more. A frame that isn
 
 1. Open a scene in MagicaVoxel and in Magic Mirror.
 2. Render it in MagicaVoxel at the same resolution and save the image.
-3. Click **Reference…** (or drop the image) and compare with **Wipe**, **Overlay** or **Difference**. In Difference mode, black means identical.
+3. Compare the two images side by side (the in-app reference overlay was removed; it's in git history before this change if it's wanted back).
 4. Adjust the renderer until they match. Places that need checking are marked `TODO(match)` in the code:
    - camera yaw zero direction (`YAW_OFFSET`) and orthographic zoom
    - emission strength (`_emit`, `_flux`, `_ldr`)
@@ -182,7 +182,7 @@ src/
   render/     renderer.ts (GPU, no DOM), shaders/ (path tracer, model view, bloom, present pass),
               params.ts (settings → renderer inputs), materials.ts, hdr.ts, readback.ts
   core/       settings.ts (schema-driven settings), feature.ts (the extension interface)
-  features/   core.ts (camera, sun, sky, ground & fog, render, image), viewport.ts, compare.ts,
+  features/   core.ts (camera, sun, sky, ground & fog, render, image), viewport.ts,
               sceneInfo.ts, environment.ts (HDR sky), timeline.ts, farm.ts (render farm panel),
               editor.ts (edit toolbar, panels and outlines)
   farm/       queue.ts (job queue and frame leases)

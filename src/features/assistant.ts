@@ -7,7 +7,7 @@ import AssistantPanel from './ui/AssistantPanel.svelte';
 
 export const assistantFeature: Feature = {
   id: 'assistant',
-  ui: [{ slot: 'right', component: AssistantPanel, title: 'Assistant', order: -20 }],
+  ui: [{ slot: 'assistant', component: AssistantPanel, title: 'Assistant' }],
   init(app) {
     connect(app);
     connectCloud(app); // phone access, if this browser was paired before

@@ -18,9 +18,9 @@ export const editorFeature: Feature = {
     { slot: 'toolbar', component: EditToolbar, order: 5 },
     { slot: 'tools', component: ToolColumn },
     { slot: 'left', component: PalettePanel, title: 'Palette', order: -20 },
-    { slot: 'left', component: EditPanel, title: 'Selection', order: -10 },
-    { slot: 'left', component: OutlinerPanel, title: 'Outliner', order: -9.5 },
-    { slot: 'left', component: LayersPanel, title: 'Layers', order: -9, collapsed: true },
+    { slot: 'right', component: EditPanel, title: 'Selection', order: -40 },
+    { slot: 'right', component: OutlinerPanel, title: 'Outliner', order: -39 },
+    { slot: 'right', component: LayersPanel, title: 'Layers', order: -38, collapsed: true },
     { slot: 'stage', component: EditOverlay },
   ],
   init(app) {

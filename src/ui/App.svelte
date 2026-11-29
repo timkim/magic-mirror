@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Magic Mirror's shell: toolbar, a narrow tool column, two side columns of panels, the render
-  // view, a bottom strip and the status bar. Features fill it: their settings become panels automatically and their
+  // Magic Mirror's shell, left to right: the palette column, the tool column, the render view,
+  // the assistant column and the panel column; plus the toolbar, a bottom strip and the status bar. Features fill it: their settings become panels automatically and their
   // components land in the slot they ask for (see src/core/feature.ts).
   import { ModeWatcher, toggleMode, mode } from 'mode-watcher';
   import * as Tooltip from '$lib/components/ui/tooltip';
@@ -30,6 +30,7 @@
   const right = column('right');
   const toolbar = app.ui('toolbar');
   const tools = app.ui('tools');
+  const assistant = app.ui('assistant');
   const bottom = app.ui('bottom');
 </script>
 
@@ -53,7 +54,7 @@
 
 <Tooltip.Provider delayDuration={400}>
   <div
-    class="grid h-full grid-cols-[auto_264px_1fr_300px] grid-rows-[44px_1fr_auto_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar''tools_left_view_right''bottom_bottom_bottom_bottom''status_status_status_status']"
+    class="grid h-full grid-cols-[264px_auto_minmax(0,1fr)_auto_300px] grid-rows-[44px_minmax(0,1fr)_auto_26px] bg-background text-foreground [grid-template-areas:'bar_bar_bar_bar_bar''left_tools_view_assistant_right''bottom_bottom_bottom_bottom_bottom''status_status_status_status_status']"
   >
     <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 [grid-area:bar]">
       <div class="mr-2 text-sm font-semibold tracking-tight">Magic Mirror</div>
@@ -67,15 +68,24 @@
       </Button>
     </header>
 
-    <nav class="min-h-0 overflow-y-auto border-r border-border bg-card [grid-area:tools]" aria-label="Tools">
-      {#each tools as t, i (i)}<t.component {app} />{/each}
-    </nav>
-
     <aside class="min-h-0 border-r border-border bg-card [grid-area:left]">
       <ScrollArea class="h-full">{@render columnPanels(left)}</ScrollArea>
     </aside>
 
+    <nav class="min-h-0 overflow-y-auto border-r border-border bg-card [grid-area:tools]" aria-label="Tools">
+      {#each tools as t, i (i)}<t.component {app} />{/each}
+    </nav>
+
     <Viewport {app} />
+
+    {#if assistant.length}
+      <section class="flex min-h-0 w-[340px] flex-col border-l border-border bg-card [grid-area:assistant]" aria-label="Assistant">
+        {#each assistant as a, i (i)}
+          <h2 class="m-0 border-b border-border px-3 py-2.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">{a.title ?? ''}</h2>
+          <div class="min-h-0 flex-1 p-3"><a.component {app} /></div>
+        {/each}
+      </section>
+    {/if}
 
     <aside class="min-h-0 border-l border-border bg-card [grid-area:right]">
       <ScrollArea class="h-full">{@render columnPanels(right)}</ScrollArea>

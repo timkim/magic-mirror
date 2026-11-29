@@ -5,5 +5,5 @@ import FarmPanel from './ui/FarmPanel.svelte';
 
 export const farmFeature: Feature = {
   id: 'farm',
-  ui: [{ slot: 'left', title: 'Magic Prism farm', component: FarmPanel, order: 5, collapsed: true }],
+  ui: [{ slot: 'right', title: 'Magic Prism farm', component: FarmPanel, order: 5, collapsed: true }],
 };

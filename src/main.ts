@@ -4,7 +4,6 @@ import { App } from './app';
 import AppView from './ui/App.svelte';
 import { coreFeatures } from './features';
 import { viewportFeature } from './features/viewport';
-import { compareFeature } from './features/compare';
 import { sceneInfoFeature } from './features/sceneInfo';
 import { environmentFeature } from './features/environment';
 import { timelineFeature } from './features/timeline';
@@ -14,7 +13,7 @@ import { assistantFeature } from './features/assistant';
 import { libraryFeature } from './features/library';
 
 // Order matters only where features share a slot and order value.
-const features = [...coreFeatures, sceneInfoFeature, viewportFeature, environmentFeature, compareFeature, timelineFeature, farmFeature, editorFeature, assistantFeature, libraryFeature];
+const features = [...coreFeatures, sceneInfoFeature, viewportFeature, environmentFeature, timelineFeature, farmFeature, editorFeature, assistantFeature, libraryFeature];
 
 const root = document.getElementById('app')!;
 App.create(features)
