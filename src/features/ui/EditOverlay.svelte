@@ -10,7 +10,7 @@
   let { app }: { app: App } = $props();
   const ed = app.editor;
   const { preview, enabled, focus, selected } = ed;
-  const size = app.outputSize;
+  const size = app.displaySize;
   const scene = app.scene;
   const history = app.history.state;
 

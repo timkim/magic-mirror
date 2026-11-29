@@ -94,6 +94,7 @@ export async function main() {
     renderer.setEnvironment(loadHdrEnvironment(readFileSync(args.hdr)));
   }
   renderer.resize(w, h);
+  renderer.resizeModel(w, h);
   if (args.focus) renderer.setFocus({ lo: args.focus.slice(0, 3), hi: args.focus.slice(3, 6) });
 
   const [first, last] = args.frames ?? [args.frame, args.frame];

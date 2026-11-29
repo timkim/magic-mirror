@@ -81,6 +81,8 @@ export class App {
    * it (traceHold) — exports, farm frames and assistant previews.
    */
   readonly view = writable<ViewMode>(loadView());
+  /** Size of the picture the viewport shows: the whole viewport in the model view, the render's resolution in the render view. */
+  readonly displaySize = writable<[number, number]>([1, 1]);
   /** Render output size in pixels. */
   readonly outputSize = writable<[number, number]>([1, 1]);
 
@@ -349,9 +351,14 @@ export class App {
       this.outputSize.set([w, h]);
       this.frameDirty = true;
     }
-    if (this.canvas && (this.canvas.width !== w || this.canvas.height !== h)) {
-      this.canvas.width = w;
-      this.canvas.height = h;
+    // The model view fills the viewport (same camera, so the vertical framing matches the render).
+    const [mw, mh] = this.viewportPx.map((v) => Math.round(v));
+    this.renderer.resizeModel(mw, mh);
+    const [dw, dh] = this.viewMode === 'model' ? [mw, mh] : [w, h];
+    if (this.canvas && (this.canvas.width !== dw || this.canvas.height !== dh)) {
+      this.canvas.width = dw;
+      this.canvas.height = dh;
+      this.displaySize.set([dw, dh]);
     }
     if (this.grid && this.frameDirty) {
       this.renderer.setFrame(frameFromSettings(this.settings, this.grid));

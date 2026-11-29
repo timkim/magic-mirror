@@ -25,11 +25,19 @@
   let box = $state({ w: 800, h: 600 });
   let dragging = $state(false);
 
-  // Largest stage with the render's aspect ratio that fits the viewport.
+  // The model view fills the viewport; the render view is the largest stage with the render's
+  // aspect ratio that fits.
   let stage = $derived.by(() => {
+    if ($view === 'model') return { w: Math.max(1, box.w), h: Math.max(1, box.h) };
     const [w, h] = $outputSize;
     const k = Math.min((box.w - 24) / w, (box.h - 24) / h);
     return { w: Math.max(1, Math.floor(w * k)), h: Math.max(1, Math.floor(h * k)) };
+  });
+  // In the model view, the part the render will show (same vertical view, the render's width).
+  let gate = $derived.by(() => {
+    const [w, h] = $outputSize;
+    const frac = (stage.h * (w / h)) / stage.w;
+    return frac < 0.98 ? frac : null;
   });
 
   onMount(() => {
@@ -134,7 +142,7 @@
 <main class="relative grid min-h-0 flex-1 place-items-center overflow-hidden bg-background {dragging ? 'outline-2 -outline-offset-8 outline-ring outline-dashed' : ''}" bind:this={viewport}>
   <div
     bind:this={stageEl}
-    class="relative touch-none bg-black ring-1 ring-border {$cursor ? '' : 'cursor-grab active:cursor-grabbing'}"
+    class="relative touch-none bg-black {$view === 'model' ? '' : 'ring-1 ring-border'} {$cursor ? '' : 'cursor-grab active:cursor-grabbing'}"
     style:cursor={$cursor}
     style:width="{stage.w}px"
     style:height="{stage.h}px"
@@ -152,6 +160,12 @@
     onwheel={wheel}
   >
     <canvas bind:this={canvas} class="absolute inset-0 block size-full"></canvas>
+    {#if $view === 'model' && gate && $scene}
+      <!-- Shade what the render won't include, like a camera's frame guides. -->
+      <div class="pointer-events-none absolute inset-y-0 left-0 bg-black/35" style:width="{((1 - gate) / 2) * 100}%"></div>
+      <div class="pointer-events-none absolute inset-y-0 right-0 bg-black/35" style:width="{((1 - gate) / 2) * 100}%"></div>
+      <div class="pointer-events-none absolute inset-y-0 border-x border-white/25" style:left="{((1 - gate) / 2) * 100}%" style:right="{((1 - gate) / 2) * 100}%" title="Render frame"></div>
+    {/if}
     {#each overlays as o, i (i)}
       <o.component {app} />
     {/each}

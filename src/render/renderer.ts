@@ -115,6 +115,9 @@ export class Renderer {
   private previewParams: GPUBuffer;
   private previewFocus: GPUBuffer;
   private previewBuf: GPUBuffer | null = null;
+  /** The model view's own size: it fills the viewport, whatever the render's resolution. */
+  modelWidth = 1;
+  modelHeight = 1;
   private previewGroup: GPUBindGroup | null = null;
   private presentPreview: GPUBindGroup | null = null;
   /** Bumped whenever the picture would change (camera, scene, size). */
@@ -292,8 +295,6 @@ export class Renderer {
     this.height = height;
     this.accum?.destroy();
     this.accum = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
-    this.previewBuf?.destroy();
-    this.previewBuf = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
     for (const b of [this.feat, this.pingA, this.pingB]) b?.destroy();
     this.feat = this.device.createBuffer({ size: width * height * 32, usage: GPUBufferUsage.STORAGE });
     this.pingA = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
@@ -324,6 +325,7 @@ export class Renderer {
   }
 
   private rebind() {
+    if (!this.previewBuf) this.resizeModel(this.width || 1, this.height || 1);
     if (!this.pool || !this.brickTex || !this.accum || !this.bloomA || !this.bloomB || !this.feat || !this.pingA || !this.pingB) return;
     const d = this.device;
     this.traceGroup = d.createBindGroup({
@@ -435,7 +437,7 @@ export class Renderer {
     ];
   }
 
-  private writeParams(target: GPUBuffer) {
+  private writeParams(target: GPUBuffer, size: [number, number] = [this.width, this.height]) {
     const f = this.frame!, g = this.grid!, c = f.camera, l = f.lighting;
     const buf = new ArrayBuffer(PARAMS_BYTES);
     const fv = new Float32Array(buf);
@@ -452,7 +454,7 @@ export class Renderer {
     put(8, l.ground ?? [0, 0, 0], l.ground ? 1 : 0);
     put(9, g.origin, l.groundHeight);
     uv.set([g.dims[0], g.dims[1], g.dims[2], this.samples], 40);
-    uv.set([this.width, this.height, f.maxBounces, this.seed], 44);
+    uv.set([size[0], size[1], f.maxBounces, this.seed], 44);
     put(12, l.rayleigh, l.mieDensity);
     put(13, l.mieColor, l.mieG);
     // HDR mode without an image loaded falls back to the atmosphere.
@@ -561,6 +563,19 @@ export class Renderer {
     pass.end();
   }
 
+  /** Size the model view (pixels). Its camera framing matches the render's: same vertical view. */
+  resizeModel(width: number, height: number) {
+    width = Math.max(1, Math.floor(width));
+    height = Math.max(1, Math.floor(height));
+    if (width === this.modelWidth && height === this.modelHeight && this.previewBuf) return;
+    this.modelWidth = width;
+    this.modelHeight = height;
+    this.previewBuf?.destroy();
+    this.previewBuf = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
+    this.version++;
+    this.rebind();
+  }
+
   /** Dim the model view outside a world-space voxel box (inclusive), or nothing with null. */
   setFocus(box: { lo: number[]; hi: number[] } | null) {
     const f = new Float32Array(8);
@@ -575,18 +590,19 @@ export class Renderer {
    */
   presentModel(encoder: GPUCommandEncoder, target: GPUTextureView) {
     if (!this.ready || !this.previewGroup || !this.presentPreview) return;
+    const w = this.modelWidth, h = this.modelHeight;
     if (this.previewVersion !== this.version) {
       this.previewVersion = this.version;
-      this.writeParams(this.previewParams);
+      this.writeParams(this.previewParams, [w, h]);
       const pass = encoder.beginComputePass({ label: 'preview' });
       pass.setPipeline(this.previewPipeline);
       pass.setBindGroup(0, this.previewGroup);
-      pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
       pass.end();
     }
     const buf = new ArrayBuffer(32);
     const fv = new Float32Array(buf), uv = new Uint32Array(buf);
-    uv.set([this.width, this.height], 0);
+    uv.set([w, h], 0);
     fv.set([1, 1], 2);
     uv[4] = 0;
     fv.set([2.2, 0, 0], 5);
