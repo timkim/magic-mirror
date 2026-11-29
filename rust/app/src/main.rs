@@ -24,6 +24,7 @@ mod schema;
 mod assistant;
 mod theme;
 mod tools;
+mod update;
 mod view;
 
 use eframe::egui;
@@ -45,7 +46,12 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options,
-        viewport: egui::ViewportBuilder::default().with_title("Magic Mirror").with_inner_size([1440.0, 900.0]).with_min_inner_size([800.0, 500.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Magic Mirror")
+            .with_app_id("magic-mirror")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default())
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([800.0, 500.0]),
         ..Default::default()
     };
     eframe::run_native("Magic Mirror", options, Box::new(move |cc| Ok(Box::new(app::MirrorApp::new(cc, path, render)?))))

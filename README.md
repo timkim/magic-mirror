@@ -199,7 +199,9 @@ cargo build --release          # → rust/target/release/prism (prism.exe on Win
 
 `render` takes the same options as `npm run render`: `--frame N` or `--frames A-B`, `--samples N`, `--hdr sky.hdr` and `--set key=value`. Build it on each platform you want to run it on (or cross-compile); the shaders are embedded, so the binary needs nothing else.
 
-## Native app (prototype)
+## Native app
+
+**Install on Windows:** download `MagicMirror-Setup-<version>.exe` from the [latest release](https://github.com/timkim/magic-mirror/releases/latest) and run it. It installs for you only (no admin rights), adds Magic Mirror to the Start menu, can open .vox files by double-click, and includes `prism.exe`. The app checks for a newer release when it starts and links to it from the status bar. To publish a release: set the version in `rust/app/Cargo.toml`, then `git tag v<version> && git push origin v<version>` (`.github/workflows/release.yml` builds and publishes it).
 
 `rust/app` is Magic Mirror as a native desktop app: the browser is the bottleneck on big scenes, so the viewer is moving to Rust. It uses [egui](https://github.com/emilk/egui) for the interface and draws on the window's own wgpu device, with the **same WGSL shaders** as the web app and `prism` (the Model view and the path tracer), so renders match.
 
@@ -231,7 +233,7 @@ What it does so far:
 
 - **Assistant** (chat button, top right): chat with Claude about the open scene. Like the web app, each message runs Claude Code (`claude -p`) on this PC with Magic Mirror's tools, so it uses your own Claude login and no API key: install Claude Code and run `claude` once to sign in. The tools (get_scene, list_objects, get_object, draw_shapes, set_voxels, add_model, set_object, duplicate, resize, layers, palette, settings, camera keyframes, render_preview, undo, save, the farm, …) have the web app's names and behaviour and are served over MCP on 127.0.0.1 only; other Claude apps on this PC can use them with `claude mcp add --transport http magic-mirror http://localhost:8791/mcp`. Every change is one undoable step.
 
-Not there yet: the web app's asset library (list_assets, place_asset, save_asset) and the cloud connector for the phone. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
+Not there yet: the web app's asset library (list_assets, place_asset, save_asset) and the cloud connector for the phone. CI builds the installer, `magic-mirror.exe` and `prism.exe` on every push (Actions → the latest run → **magic-mirror-windows**).
 
 ## How it's built
 

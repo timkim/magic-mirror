@@ -84,12 +84,21 @@ jobs:
         with:
           workspaces: rust
       - run: cargo build --release --locked --workspace
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        working-directory: .
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          $v = (Select-String -Path rust/app/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$v" rust\app\installer\magic-mirror.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: magic-mirror-windows
           path: |
             rust/target/release/magic-mirror.exe
             rust/target/release/prism.exe
+            rust/target/installer/*.exe
 
   deploy:
     name: Deploy to Cloudflare
