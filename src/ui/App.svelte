@@ -17,8 +17,6 @@
   import Panel from './components/Panel.svelte';
   import SettingControl from './components/SettingControl.svelte';
   import Viewport from './components/Viewport.svelte';
-  import { onMount } from 'svelte';
-  import { startLiveAccent } from './liveAccent';
 
   let { app }: { app: App } = $props();
   const status = app.status;
@@ -39,8 +37,6 @@
   const toolPanels = column('tools').filter((x) => x.ui?.title);
   const assistant = app.ui('assistant');
   const top = app.ui('top');
-
-  onMount(() => startLiveAccent(app));
 
   let railOpen = $state(localStorage.getItem('mm.rail') !== '0');
   $effect(() => localStorage.setItem('mm.rail', railOpen ? '1' : '0'));

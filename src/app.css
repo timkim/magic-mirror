@@ -8,8 +8,8 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * Magic Mirror's palette: a quiet graphite workbench. The chrome has no colour of its own; the
- * one accent (--primary) is the voxel colour you're holding, set live by src/ui/liveAccent.ts.
+ * Magic Mirror's palette: a quiet graphite workbench with one blue accent (--live), used only for
+ * active states: the current tool, mirror, sliders, switches, focus rings, the Model/Render switch.
  *   well   viewport surround (the render sits in it)
  *   bench  columns and bars
  *   slab   inputs, hovered and selected rows
@@ -23,7 +23,7 @@
 	--rule: #d3d6db;
 	--ink: #1e2024;
 	--dim: #626872;
-	--live: #2f6fd6;
+	--live: #0a7fb8;
 	--live-ink: #ffffff;
 
 	--background: var(--well);
@@ -54,7 +54,7 @@
 	--rule: #31343a;
 	--ink: #e6e7ea;
 	--dim: #8d929b;
-	--live: #8fb8ff;
+	--live: #10b7f0;
 	--live-ink: #141518;
 
 	--muted: #2a2c31;
