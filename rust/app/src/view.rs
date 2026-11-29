@@ -99,6 +99,7 @@ impl MirrorApp {
     pub fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.over_view = response.hovered() || response.dragged();
         ui.painter().rect_filled(rect, 0.0, theme::WELL);
         let center_text = |ui: &egui::Ui, t: String| {
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(13.0), theme::DIM);

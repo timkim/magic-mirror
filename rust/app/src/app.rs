@@ -133,6 +133,8 @@ pub struct MirrorApp {
     /// the grab point, and how far it has moved so far.
     pub moving: Option<Moving>,
     pub export: Option<crate::export::Export>,
+    /// The mouse is over the viewport (keyboard shortcuts for voxels apply).
+    pub over_view: bool,
     pub newer: std::sync::Arc<std::sync::Mutex<Option<crate::update::Newer>>>,
     /// The last export's file or folder, for "Show".
     pub exported: Option<PathBuf>,
@@ -202,6 +204,7 @@ impl MirrorApp {
             folded: Folded { assistant: cc.egui_ctx.input(|i| i.viewport().monitor_size).is_none_or(|m| m.x < 1800.0), ..Default::default() },
             moving: None,
             export: None,
+            over_view: false,
             newer: crate::update::check(),
             exported: None,
             export_scale: 1.0,
@@ -858,13 +861,15 @@ impl MirrorApp {
         if cmd && k(egui::Key::D) {
             self.duplicate_selected();
         }
-        if cmd && k(egui::Key::C) {
+        // Voxel copy and paste only when the mouse is over the view, so Ctrl+C on selected text
+        // (the assistant's replies, labels) copies the text.
+        if self.over_view && cmd && k(egui::Key::C) {
             self.copy();
         }
-        if cmd && k(egui::Key::X) {
+        if self.over_view && cmd && k(egui::Key::X) {
             self.cut();
         }
-        if cmd && k(egui::Key::V) {
+        if self.over_view && cmd && k(egui::Key::V) {
             self.paste();
         }
         if let (true, Some(s)) = (self.editor.editing.is_some(), &self.scene) {
