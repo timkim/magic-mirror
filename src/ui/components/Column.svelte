@@ -32,8 +32,8 @@
   </button>
 {:else}
   <aside class="flex min-h-0 flex-col {width} {border} border-border bg-card {area}" aria-label={label}>
-    <div class="flex h-8 shrink-0 items-center border-b border-border px-1.5 {side === 'left' ? 'flex-row' : 'flex-row-reverse'}">
-      <span class="flex-1 truncate px-1.5 text-xs font-medium text-muted-foreground {side === 'left' ? '' : 'text-right'}">{label}</span>
+    <div class="flex h-9 shrink-0 items-center border-b border-border px-2 {side === 'left' ? 'flex-row' : 'flex-row-reverse'}">
+      <span class="flex-1 truncate px-2 text-[10px] font-medium tracking-wide text-muted-foreground {side === 'left' ? '' : 'text-right'}">{label}</span>
       <button
         type="button"
         class="grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"

@@ -14,12 +14,12 @@
 
 <Collapsible.Root bind:open class="border-b border-border">
   <Collapsible.Trigger
-    class="group flex h-9 w-full items-center justify-between px-3 text-[13px] font-semibold text-foreground outline-none focus-visible:bg-muted"
+    class="group flex h-10 w-full items-center justify-between px-4 text-xs font-semibold text-foreground outline-none focus-visible:bg-muted"
   >
     {title}
     <ChevronRightIcon class="size-3.5 text-muted-foreground transition-transform group-hover:text-foreground {open ? 'rotate-90' : ''}" />
   </Collapsible.Trigger>
-  <Collapsible.Content class="flex flex-col gap-2 px-3 pb-3.5">
+  <Collapsible.Content class="flex flex-col gap-3 px-4 pt-0.5 pb-5">
     {@render children()}
   </Collapsible.Content>
 </Collapsible.Root>

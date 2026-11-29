@@ -123,7 +123,7 @@
 
 {#snippet rule()}<div class="col-span-3 my-1 h-px w-full bg-border"></div>{/snippet}
 
-<div class="grid grid-cols-3 justify-items-center gap-1 p-2">
+<div class="grid grid-cols-3 justify-items-center gap-x-1.5 gap-y-2 p-3">
   {#each modes as m (m.id)}
     {@render toolButton($mode === m.id, m.label, m.key, m.help, m.icon, () => pickMode(m.id))}
   {/each}

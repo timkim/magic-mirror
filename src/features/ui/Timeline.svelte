@@ -166,7 +166,7 @@
 <svelte:window onkeydown={keydown} />
 
 {#if $scene}
-  <div class="flex flex-wrap items-center gap-1.5 bg-card px-3 py-2">
+  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-2 bg-card px-4 py-2.5">
     <Button variant="ghost" size="icon-sm" title="First frame" aria-label="First frame" onclick={() => setFrame(0)}><SkipBackIcon /></Button>
     <Button variant="ghost" size="icon-sm" title="Previous frame (,)" aria-label="Previous frame" onclick={() => setFrame($frame - 1)}><StepBackIcon /></Button>
     <Button size="icon-sm" title="Play / pause (Space)" aria-label={playing ? 'Pause' : 'Play'} onclick={togglePlay} disabled={exporting}>

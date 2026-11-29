@@ -20,7 +20,7 @@
   let current = $derived.by(() => ({ v: $value, def }));
 </script>
 
-<div class="grid grid-cols-[92px_1fr] items-center gap-x-2" title={def.help}>
+<div class="grid grid-cols-[96px_1fr] items-center gap-x-3" title={def.help}>
   <label for={id} class="truncate text-xs text-muted-foreground">{def.label}</label>
   {#if current.def.type === 'number'}
     {@const d = current.def}
