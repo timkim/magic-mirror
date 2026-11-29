@@ -13,9 +13,28 @@ const scale = (v: Vec3, k: number): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
 /** Direction from the target towards the camera (Z up). */
 /** Scale that makes exposure 0 match MagicaVoxel's (with ACES), fitted against its renders. */
 export const MV_EXPOSURE = 0.756;
+/** Extinction per voxel for each unit of MagicaVoxel's fog density (fitted). */
+export const FOG_SCALE = 0.005;
 
 /** MagicaVoxel's sun yaw 0 points this many degrees from our +x (calibrated). */
 export const SUN_YAW_OFFSET = -90;
+
+/** How much the sun shines through the atmosphere per unit of its density (fitted). */
+export const SUN_AIR = 3.0;
+
+/**
+ * With the atmosphere sky, sunlight passes through more air when the sun is low and turns warm,
+ * as in MagicaVoxel (Kasten-Young air mass; Rayleigh scatters blue more than red).
+ */
+const mul = (a: Vec3, b: Vec3): Vec3 => [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
+
+export function sunThroughAir(s: Settings): Vec3 {
+  if (s.str('sky.mode') !== 'atmosphere') return [1, 1, 1];
+  const el = Math.max(0.5, s.num('sun.pitch'));
+  const air = 1 / (Math.sin(rad(el)) + 0.50572 * Math.pow(el + 6.07995, -1.6364));
+  const ray = s.vec('atm.rayleighColor'), rd = s.num('atm.rayleighDensity'), md = s.num('atm.mieDensity');
+  return [0, 1, 2].map((i) => Math.exp(-(ray[i] * rd + md * 0.2) * air * 0.1 * SUN_AIR)) as Vec3;
+}
 
 export function orbitDirection(yawDeg: number, pitchDeg: number): Vec3 {
   const y = rad(yawDeg), p = rad(pitchDeg);
@@ -54,7 +73,7 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
     lighting: {
       sunDirection: sunDir,
       sunCosRadius: Math.cos(rad(Math.max(0.01, s.num('sun.size')) / 2)),
-      sunColor: scale(s.vec('sun.color'), s.num('sun.intensity') * Math.PI),
+      sunColor: mul(scale(s.vec('sun.color'), s.num('sun.intensity') * Math.PI), sunThroughAir(s)),
       sunEnabled: s.bool('sun.enabled'),
       sunDisk: s.bool('sun.disk'),
       skyMode: s.str('sky.mode') as SkyMode,
@@ -69,7 +88,7 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
       horizonFade: s.num('ground.horizon'),
       // TODO(match): MagicaVoxel's fog density units.
       fogColor: s.vec('fog.color'),
-      fogDensity: s.num('fog.density') * 0.05,
+      fogDensity: s.num('fog.density') * FOG_SCALE,
       fogG: s.num('fog.g'),
       background: bgMode === 'color' ? s.vec('bg.color') : null,
       ground: s.bool('ground.enabled') ? s.vec('ground.color') : null,
