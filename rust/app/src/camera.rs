@@ -1,0 +1,66 @@
+//! Orbit camera on the settings snapshot (cam.target, cam.yaw, cam.pitch, cam.distance), with
+//! MagicaVoxel's mouse: right-drag rotates, middle-drag (or Shift + right-drag) pans, the wheel
+//! zooms. Same in the Model and Render views.
+
+use magic_prism::settings::{orbit_direction, Snapshot};
+use serde_json::json;
+
+fn norm(v: [f64; 3]) -> [f64; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+    [v[0] / l, v[1] / l, v[2] / l]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+pub fn orthographic(s: &Snapshot) -> bool {
+    s.string("cam.projection", "pers") == "orth"
+}
+
+/// Rotate by a mouse drag in points.
+pub fn rotate(s: &mut Snapshot, dx: f32, dy: f32) {
+    let yaw = s.num("cam.yaw", -135.0) - dx as f64 * 0.4;
+    let pitch = (s.num("cam.pitch", 30.0) + dy as f64 * 0.4).clamp(-89.0, 89.0);
+    s.set("cam.yaw", json!((((yaw + 180.0) % 360.0) + 360.0) % 360.0 - 180.0));
+    s.set("cam.pitch", json!(pitch));
+}
+
+/// Move the target so the scene follows the mouse; `height` is the view's height in points.
+pub fn pan(s: &mut Snapshot, dx: f32, dy: f32, height: f32) {
+    let back = orbit_direction(s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0));
+    let forward = [-back[0], -back[1], -back[2]];
+    let right = norm(cross(forward, [0.0, 0.0, 1.0]));
+    let up = norm(cross(right, forward));
+    // World units per point at the target.
+    let span = if orthographic(s) {
+        s.num("cam.orthoSize", 100.0)
+    } else {
+        2.0 * s.num("cam.distance", 100.0) * (s.num("cam.fov", 45.0).to_radians() / 2.0).tan()
+    };
+    let k = span / height.max(1.0) as f64;
+    let t = s.vec("cam.target", [0.0; 3]);
+    let moved = [0, 1, 2].map(|i| t[i] - right[i] * dx as f64 * k + up[i] * dy as f64 * k);
+    s.set("cam.target", json!(moved));
+}
+
+/// Zoom by wheel steps (positive = closer).
+pub fn zoom(s: &mut Snapshot, steps: f32) {
+    let f = (-steps as f64 * 0.0025).exp();
+    if orthographic(s) {
+        s.set("cam.orthoSize", json!((s.num("cam.orthoSize", 100.0) * f).clamp(1.0, 20000.0)));
+    } else {
+        s.set("cam.distance", json!((s.num("cam.distance", 100.0) * f).clamp(1.0, 50000.0)));
+    }
+}
+
+/// Look at a world box (inclusive voxel corners) so it fills most of the view.
+pub fn frame_box(s: &mut Snapshot, lo: [f64; 3], hi: [f64; 3]) {
+    let center = [0, 1, 2].map(|i| (lo[i] + hi[i] + 1.0) / 2.0);
+    let size = [0, 1, 2].map(|i| hi[i] - lo[i] + 1.0);
+    let radius = (size[0] * size[0] + size[1] * size[1] + size[2] * size[2]).sqrt() / 2.0;
+    let half = (s.num("cam.fov", 45.0).to_radians() / 2.0).tan();
+    s.set("cam.target", json!(center));
+    s.set("cam.distance", json!((radius / half * 1.15).max(8.0)));
+    s.set("cam.orthoSize", json!((radius * 2.3).max(8.0)));
+}

@@ -196,6 +196,26 @@ cargo build --release          # → rust/target/release/prism (prism.exe on Win
 
 `render` takes the same options as `npm run render`: `--frame N` or `--frames A-B`, `--samples N`, `--hdr sky.hdr` and `--set key=value`. Build it on each platform you want to run it on (or cross-compile); the shaders are embedded, so the binary needs nothing else.
 
+## Native app (prototype)
+
+`rust/app` is Magic Mirror as a native desktop app: the browser is the bottleneck on big scenes, so the viewer is moving to Rust. It uses [egui](https://github.com/emilk/egui) for the interface and draws on the window's own wgpu device, with the **same WGSL shaders** as the web app and `prism` (the Model view and the path tracer), so renders match.
+
+```bash
+cd rust
+cargo run --release -p magic-mirror -- city.vox      # or open / drop a file in the window
+```
+
+What the prototype does so far:
+- **Loading off the UI thread.** Parsing and baking run in the background, so the window never stalls; simcity_v2 (1.3 million voxels) loads in about 0.05 s.
+- **Model and Render views** (keys 1 and 2). The Model view is redrawn only when something changes; the Render view path-traces progressively through the camera's frame, adding as many samples per screen refresh as keeps the window smooth, and stops at the sample limit.
+- **MagicaVoxel's mouse:** right-drag rotates, middle-drag (or Shift + right-drag) pans, the wheel zooms. F frames the selection (or everything).
+- **Outliner:** click selects (the Model view dims everything else), double-click frames it. Esc deselects.
+- **Settings:** camera, sun and sky, the sampling settings (Bounce and Sample), output size, exposure, denoiser, sample limit.
+- **Animation:** the frame slider in the status bar, or `,` and `.`; only what moved is re-uploaded.
+- **Render farm,** built in (Render farm section): send the open scene as a job to a coordinator, watch its progress, and turn on **Work for the farm** to render frames on this PC. It speaks the same protocol as the web app and `prism`, so all three share one farm.
+
+Not there yet: voxel editing and the tool column, palette, camera slots and keyframes, the timeline, the assistant, HDR skies, reading MagicaVoxel's render settings from the `.vox`, and running the coordinator inside the app. CI builds a Windows `magic-mirror.exe` (and `prism.exe`) on every push: open the latest run under **Actions** and download **magic-mirror-windows**.
+
 ## How it's built
 
 ```

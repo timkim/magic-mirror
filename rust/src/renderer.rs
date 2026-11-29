@@ -10,6 +10,7 @@ const PATHTRACE: &str = include_str!(concat!(env!("OUT_DIR"), "/pathtrace.wgsl")
 const PRESENT: &str = include_str!(concat!(env!("OUT_DIR"), "/present.wgsl"));
 const BLOOM: &str = include_str!(concat!(env!("OUT_DIR"), "/bloom.wgsl"));
 const DENOISE: &str = include_str!(concat!(env!("OUT_DIR"), "/denoise.wgsl"));
+const PREVIEW: &str = include_str!(concat!(env!("OUT_DIR"), "/preview.wgsl"));
 const DENOISE_PASSES: usize = 5;
 const PARAMS_BYTES: u64 = 20 * 16;
 
@@ -45,6 +46,14 @@ pub struct Renderer {
     bloom_a: Option<wgpu::Texture>,
     bloom_b: Option<wgpu::Texture>,
     target: Option<wgpu::Texture>,
+    // Model view (preview.wgsl.ts): one flat-shaded pass at the window's size.
+    preview: wgpu::ComputePipeline,
+    preview_params: wgpu::Buffer,
+    focus: wgpu::Buffer,
+    preview_buf: Option<wgpu::Buffer>,
+    model_target: Option<wgpu::Texture>,
+    pub model_width: u32,
+    pub model_height: u32,
     pub width: u32,
     pub height: u32,
     pub samples: u32,
@@ -57,6 +66,7 @@ fn shader(device: &wgpu::Device, label: &str, code: &str) -> wgpu::ShaderModule 
 }
 
 impl Renderer {
+    /// Open the GPU on its own (the worker and the command-line renderer).
     pub fn new() -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -71,6 +81,12 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| format!("can't open GPU device: {e}"))?;
+        Ok(Self::with_device(device, queue, format!("{} ({:?})", info.name, info.backend)))
+    }
+
+    /// Use a device someone else opened (the app shares the window's device, so its renders
+    /// can be drawn straight into the UI).
+    pub fn with_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
 
         let pt = shader(&device, "pathtrace", PATHTRACE);
         let trace = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -110,6 +126,15 @@ impl Renderer {
             })
         };
         let bloom_prep = compute("prep");
+        let pv = shader(&device, "preview", PREVIEW);
+        let preview = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("preview"),
+            layout: None,
+            module: &pv,
+            entry_point: Some("preview"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let bloom_blur = compute("blur");
 
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
@@ -151,6 +176,8 @@ impl Renderer {
             device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
         };
         let params = uniform(PARAMS_BYTES);
+        let preview_params = uniform(PARAMS_BYTES);
+        let focus = uniform(32);
         let post = uniform(32);
         let bloom_uniforms = [uniform(48), uniform(48), uniform(48)];
         let dn_uniforms = (0..DENOISE_PASSES + 2).map(|_| uniform(32)).collect();
@@ -174,7 +201,7 @@ impl Renderer {
             }),
             device,
             queue,
-            adapter_name: format!("{} ({:?})", info.name, info.backend),
+            adapter_name,
             trace,
             present,
             bloom_prep,
@@ -199,6 +226,13 @@ impl Renderer {
             bloom_a: None,
             bloom_b: None,
             target: None,
+            preview,
+            preview_params,
+            focus,
+            preview_buf: None,
+            model_target: None,
+            model_width: 0,
+            model_height: 0,
             width: 0,
             height: 0,
             samples: 0,
@@ -206,7 +240,7 @@ impl Renderer {
             grid_dims: [1; 3],
         };
         r.samples = 0;
-        Ok(r)
+        r
     }
 
     fn make_env_texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, data: &[u16]) -> wgpu::Texture {
@@ -375,11 +409,11 @@ impl Renderer {
         let bloom_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
         self.bloom_a = Some(tex("bloom a", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
         self.bloom_b = Some(tex("bloom b", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
-        self.target = Some(tex("output", width, height, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC));
+        self.target = Some(output_texture(&self.device, "output", width, height));
         self.samples = 0;
     }
 
-    fn params_bytes(&self, f: &Frame) -> Vec<u8> {
+    fn params_bytes(&self, f: &Frame, size: [u32; 2]) -> Vec<u8> {
         let c = &f.camera;
         let l = &f.lighting;
         let mut fv = [0f32; 80];
@@ -410,7 +444,7 @@ impl Renderer {
         let u = |bytes: &mut Vec<u8>, at: usize, vals: [u32; 4]| bytes[at * 4..at * 4 + 16].copy_from_slice(bytemuck::cast_slice(&vals));
         let d = self.grid_dims;
         u(&mut bytes, 40, [d[0] as u32, d[1] as u32, d[2] as u32, self.samples]);
-        u(&mut bytes, 44, [self.width, self.height, f.max_bounces, 1]);
+        u(&mut bytes, 44, [size[0], size[1], f.max_bounces, 1]);
         u(&mut bytes, 64, [self.env_sample[0], self.env_sample[1], if self.env_sample[0] > 0 { 1 } else { 0 }, 0]);
         u(&mut bytes, 76, [sm.flags, 0, 0, 0]);
         bytes
@@ -437,7 +471,7 @@ impl Renderer {
     pub fn trace(&mut self, frame: &Frame, count: u32) {
         let group = self.trace_group();
         for _ in 0..count {
-            self.queue.write_buffer(&self.params, 0, &self.params_bytes(frame));
+            self.queue.write_buffer(&self.params, 0, &self.params_bytes(frame, [self.width, self.height]));
             let mut enc = self.device.create_command_encoder(&Default::default());
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
@@ -546,18 +580,23 @@ impl Renderer {
         pass.dispatch_workgroups(wg.0, wg.1, 1);
     }
 
-    /// Tone-map the current average and read it back as RGBA8 rows.
-    pub fn read_pixels(&self, p: &Post) -> Vec<u8> {
-        let target = self.target.as_ref().unwrap();
+    /// Tone-map the current average into the output texture (see `output_view`).
+    pub fn present(&self, p: &Post) {
         let mut enc = self.device.create_command_encoder(&Default::default());
+        self.encode_present(&mut enc, p);
+        self.queue.submit([enc.finish()]);
+    }
+
+    fn encode_present(&self, enc: &mut wgpu::CommandEncoder, p: &Post) {
+        let target = self.target.as_ref().unwrap();
         let denoise = p.denoise > 0.0 && self.samples > 0;
         if denoise {
-            self.encode_denoise(&mut enc, p.denoise);
+            self.encode_denoise(enc, p.denoise);
         }
         // The denoised image is already an average; the raw one is a sum of samples.
         let (source, samples) = if denoise { (self.ping_a.as_ref().unwrap(), 1.0) } else { (self.accum.as_ref().unwrap(), self.samples.max(1) as f32) };
         if p.bloom_mix > 0.0 {
-            self.encode_bloom(&mut enc, p, source, samples);
+            self.encode_bloom(enc, p, source, samples);
         }
         let mut buf = [0u8; 32];
         buf[0..8].copy_from_slice(bytemuck::cast_slice(&[self.width, self.height]));
@@ -591,6 +630,13 @@ impl Renderer {
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// Tone-map the current average and read it back as RGBA8 rows.
+    pub fn read_pixels(&self, p: &Post) -> Vec<u8> {
+        let target = self.target.as_ref().unwrap();
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.encode_present(&mut enc, p);
         let row = (self.width * 4).div_ceil(256) * 256;
         let read = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -615,10 +661,127 @@ impl Renderer {
         out
     }
 
+    /// The rendered image, as an sRGB view the UI can draw (None before the first resize).
+    pub fn output_view(&self) -> Option<wgpu::TextureView> {
+        self.target.as_ref().map(srgb_view)
+    }
+
+    /// The Model view image, as an sRGB view the UI can draw.
+    pub fn model_view(&self) -> Option<wgpu::TextureView> {
+        self.model_target.as_ref().map(srgb_view)
+    }
+
+    pub fn resize_model(&mut self, width: u32, height: u32) {
+        let (width, height) = (width.max(1), height.max(1));
+        if width == self.model_width && height == self.model_height && self.preview_buf.is_some() {
+            return;
+        }
+        self.model_width = width;
+        self.model_height = height;
+        self.preview_buf = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("model view"),
+            size: width as u64 * height as u64 * 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }));
+        self.model_target = Some(output_texture(&self.device, "model view output", width, height));
+    }
+
+    /// Draw the Model view (flat shading, edges, ground grid). `focus` dims everything
+    /// outside a world-voxel box (the open group or the model being edited).
+    pub fn draw_model(&mut self, frame: &Frame, focus: Option<([f32; 3], [f32; 3])>) {
+        if self.brick_tex.is_none() || self.accum.is_none() {
+            return;
+        }
+        if self.preview_buf.is_none() {
+            self.resize_model(self.width.max(1), self.height.max(1));
+        }
+        let (w, h) = (self.model_width, self.model_height);
+        self.queue.write_buffer(&self.preview_params, 0, &self.params_bytes(frame, [w, h]));
+        let mut f = [0f32; 8];
+        if let Some((lo, hi)) = focus {
+            f[..3].copy_from_slice(&lo);
+            f[4..7].copy_from_slice(&hi);
+            f[7] = 1.0;
+        }
+        self.queue.write_buffer(&self.focus, 0, bytemuck::cast_slice(&f));
+        let buf = self.preview_buf.as_ref().unwrap();
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("preview"),
+            layout: &self.preview.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.preview_params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.pool.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.brick_tex.as_ref().unwrap().create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.materials.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: self.focus.as_entire_binding() },
+            ],
+        });
+        // Present it as-is: one "sample", no tone mapping, gamma 2.2.
+        let mut post = [0u8; 32];
+        post[0..8].copy_from_slice(bytemuck::cast_slice(&[w, h]));
+        post[8..16].copy_from_slice(bytemuck::cast_slice(&[1f32, 1.0]));
+        post[20..32].copy_from_slice(bytemuck::cast_slice(&[2.2f32, 0.0, 0.0]));
+        self.queue.write_buffer(&self.post, 0, &post);
+        let present = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present model"),
+            layout: &self.present.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.post.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.bloom_a.as_ref().unwrap().create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.preview);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        let view = self.model_target.as_ref().unwrap().create_view(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("present model"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.present);
+            pass.set_bind_group(0, &present, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+    }
+
     /// Block until queued GPU work is done (keeps progress reporting honest).
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
     }
+}
+
+/// An RGBA8 texture the present pass draws into; it can be read back, or viewed as sRGB by the UI.
+fn output_texture(device: &wgpu::Device, label: &str, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+    })
+}
+
+fn srgb_view(t: &wgpu::Texture) -> wgpu::TextureView {
+    t.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8UnormSrgb), ..Default::default() })
 }
 
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {

@@ -6,6 +6,9 @@ description = "Magic Prism: the native renderer and render farm worker behind Ma
 license = "MIT"
 build = "build.rs"
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "prism"
 path = "src/main.rs"
@@ -22,3 +25,6 @@ half = "2"
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+[workspace]
+members = [".", "app"]
