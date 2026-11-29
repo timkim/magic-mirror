@@ -57,6 +57,7 @@ const EPS = 1e-3;
 // Density scale for media inside voxels. TODO(match): calibrate against MagicaVoxel's _d.
 const ABSORB_SCALE = 4.0;
 const MEDIA_SCALE = 40.0;
+const CLOUD_SCALE = 1.0;
 
 // ---------- random numbers ----------
 var<private> rngState: u32;
@@ -206,7 +207,9 @@ fn absorption(m: Material) -> vec3f {
 }
 
 fn isMedium(m: Material) -> bool { return m.c.y > 0.5; }
-fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-4) * MEDIA_SCALE; }
+// Clouds and smoke (_media) are thinner per unit of density than subsurface blends: fitted so
+// a _scatter cloud looks soft and see-through, as in MagicaVoxel.
+fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-4) * select(MEDIA_SCALE, CLOUD_SCALE, m.a.x > 4.5); }
 
 // Light lost per voxel along a shadow ray inside a material (absorption or scattering out).
 fn shadowExtinction(m: Material) -> vec3f {
