@@ -1089,6 +1089,20 @@ impl MirrorApp {
         if k(egui::Key::Num2) {
             self.view = View::Render;
         }
+        // 7 stores the view in the current camera slot (0 if none picked yet); 8 loads it back.
+        if k(egui::Key::Num7) && self.scene.is_some() {
+            self.store_slot(self.slot.unwrap_or(0));
+        }
+        if k(egui::Key::Num8) {
+            let id = self.slot.unwrap_or(0);
+            let stored = self.scene.as_ref().is_some_and(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file).contains(&id));
+            if stored {
+                self.load_slot(id);
+                self.say(format!("Loaded camera slot {id}"));
+            } else {
+                self.say(format!("Camera slot {id} is empty: 7 stores the view there"));
+            }
+        }
         // F frames the selection; while editing it picks Face mode (MagicaVoxel's key).
         if k(egui::Key::F) && self.editor.editing.is_none() {
             self.frame_selected();

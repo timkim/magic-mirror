@@ -132,6 +132,12 @@ pub static DISPLAY: Group = Group {
     ],
 };
 
+/// How the Render view is shown (not part of the render).
+pub static RENDER_DISPLAY: Group = Group {
+    title: "Display",
+    fields: &[view(flag("view.ruler", "Ruler", || json!(false), "Pixel rulers along the top and left of the render, in output pixels, with the pointer's position"))],
+};
+
 /// A Model view setting: it only redraws the Model view.
 const fn view(mut f: Field) -> Field {
     f.resets = false;
