@@ -73,11 +73,17 @@ pub struct State {
     scroll_to: Option<i32>,
     /// The selection was made in the timeline itself: its rows are on screen, so don't scroll.
     selected_here: bool,
+    /// A row just opened: scroll so what it holds is in view.
+    reveal: Option<RowKey>,
+    /// The rows' scroll offset last frame.
+    scroll_y: f32,
+    /// The model being edited last frame (its Voxels row is scrolled into view when it starts).
+    last_editing: Option<i32>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: true, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: true, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, last_editing: None }
     }
 }
 
@@ -392,11 +398,31 @@ impl MirrorApp {
                     area_scroll = area_scroll.vertical_scroll_offset((i as f32 * pitch - (body.height() - ROW) / 2.0).max(0.0));
                 }
             }
-            area_scroll.show_rows(ui, ROW, rows.len(), |ui, range| {
+            let editing = self.editor.editing.as_ref().map(|e| e.node);
+            if editing != self.tl.last_editing {
+                self.tl.last_editing = editing;
+                if let Some(n) = editing {
+                    self.tl.reveal = Some(RowKey::Node(n));
+                }
+            }
+            // A row just opened near the bottom: scroll its contents into view, keeping the
+            // row itself on screen.
+            if let Some(k) = self.tl.reveal.take() {
+                if let Some(i) = rows.iter().position(|r| r.key == k) {
+                    let n = rows[i + 1..].iter().take_while(|r| r.depth > rows[i].depth).count();
+                    let pitch = ROW + ui.spacing().item_spacing.y;
+                    let bottom = (i + 1 + n) as f32 * pitch;
+                    if bottom > self.tl.scroll_y + body.height() {
+                        area_scroll = area_scroll.vertical_scroll_offset((bottom - body.height()).min(i as f32 * pitch).max(0.0));
+                    }
+                }
+            }
+            let out = area_scroll.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for row in &rows[range] {
                     self.row_ui(ui, row, &geo, &selected, &mut actions);
                 }
             });
+            self.tl.scroll_y = out.state.clamped_offset().y;
         });
         // Playhead over the ruler and rows.
         let x = x_of(time as f32);
@@ -412,6 +438,7 @@ impl MirrorApp {
                 Action::Toggle(k) => {
                     if !self.tl.open.remove(&k) {
                         self.tl.open.insert(k);
+                        self.tl.reveal = Some(k);
                     }
                 }
                 Action::Hide(id, h) => {
@@ -419,6 +446,15 @@ impl MirrorApp {
                     self.tl.generation += 1;
                 }
                 Action::Seek(f) => self.set_time(f),
+                Action::Enter(n) => {
+                    if let Some(s) = &self.scene {
+                        self.editor.focus = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
+                        self.editor.enter(&s.baker, n);
+                        let what = if self.editor.editing.as_ref().is_some_and(|e| e.node == n) { "Editing the voxels of" } else { "Opened" };
+                        self.log.add("edit", format!("{what} object {n} (double-click on the timeline)"));
+                        self.model_dirty = true;
+                    }
+                }
                 Action::CameraBack => self.camera_back_to_keys(),
                 Action::KeyPick(r, f, add) => {
                     if add {
@@ -693,6 +729,12 @@ impl MirrorApp {
                     RowKey::Layer(id) => actions.push(Action::SelectLayer(id)),
                     RowKey::Voxels(n) => actions.push(Action::Select(n)),
                 }
+                // Double-click an object's name: go into it (edit a model, open a group).
+                if resp.double_clicked() && p.x <= track.left() {
+                    if let RowKey::Node(n) | RowKey::Voxels(n) = row.key {
+                        actions.push(Action::Enter(n));
+                    }
+                }
             }
         }
     }
@@ -703,6 +745,8 @@ enum Action {
     Hide(i32, bool),
     Seek(i32),
     Select(i32),
+    /// Double-click on an object's name: edit its voxels, or open it if it's a group.
+    Enter(i32),
     /// The Camera row: the bar's + and − then key the camera.
     SelectCamera,
     /// A layer row: select all its objects.
