@@ -155,6 +155,7 @@ impl MirrorApp {
                     if cam {
                         self.delete_camera_key();
                     } else {
+                        self.log.add("key", format!("Removed the keys of objects {objs:?} at frame {}", self.time));
                         self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::delete_key(file, n, t)));
                     }
                 }
@@ -162,7 +163,11 @@ impl MirrorApp {
                     if cam {
                         self.key_camera();
                     } else {
+                        self.log.add("key", format!("Keyed objects {objs:?} at frame {}", self.time));
                         self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::add_key(file, n, t)));
+                        let names: Vec<String> = self.scene.as_ref().map(|s| objs.iter().map(|&n| crate::edit::name_of(&s.baker.file, n)).collect()).unwrap_or_default();
+                        let what = if names.len() <= 3 { names.join(", ") } else { format!("{} objects", names.len()) };
+                        self.say(format!("Keyed {what} at frame {}", self.time));
                     }
                 }
             });

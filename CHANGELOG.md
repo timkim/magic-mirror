@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.6
+
+- Selecting an object (in the view, the outliner, anywhere) opens its layer and the groups it's
+  in on the timeline, shows its row even before it has keys, and scrolls the row into view. Its
+  key appears there when you press +, and the status bar says "Keyed <name> at frame N".
+  Selections made in the timeline itself don't scroll it.
+- The log now has a line when objects are keyed or their keys removed with + and − (meant for
+  0.5.3, but it hadn't gone in).
+
 ## 0.5.5
 
 - + and − key the camera whenever no object is selected (the Camera row no longer needs
