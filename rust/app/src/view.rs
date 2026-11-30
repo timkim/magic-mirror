@@ -208,6 +208,19 @@ impl MirrorApp {
                     ui.painter().image(id, image, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
                 ui.painter().rect_stroke(image, 0.0, Stroke::new(1.0, theme::RULE), egui::StrokeKind::Outside);
+                if self.settings.boolean("view.thirds", false) {
+                    // 3 × 3 rectangles filling the render, with a dark line under a light one so
+                    // it shows on any image.
+                    let p = ui.painter().with_clip_rect(image);
+                    for i in 1..3 {
+                        let x = image.left() + image.width() * i as f32 / 3.0;
+                        let y = image.top() + image.height() * i as f32 / 3.0;
+                        for (w, c) in [(3.0, Color32::from_black_alpha(90)), (1.0, Color32::from_white_alpha(170))] {
+                            p.line_segment([Pos2::new(x, image.top()), Pos2::new(x, image.bottom())], Stroke::new(w, c));
+                            p.line_segment([Pos2::new(image.left(), y), Pos2::new(image.right(), y)], Stroke::new(w, c));
+                        }
+                    }
+                }
                 if ruler {
                     // In the final image's pixels, not the preview's.
                     let k = self.settings.num("out.previewScale", 0.5).max(1e-3);

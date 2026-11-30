@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.7
+
+- Render view: a Thirds grid option (Display, next to Ruler) lays a 3 × 3 grid of equal
+  rectangles over the render to help with layout. It's only on screen, never in saved images.
+
 ## 0.4.6
 
 - 7 stores the view in the current camera slot (the one last loaded or stored; 0 at first),
