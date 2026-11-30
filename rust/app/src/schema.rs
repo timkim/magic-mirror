@@ -135,7 +135,10 @@ pub static DISPLAY: Group = Group {
 /// How the Render view is shown (not part of the render).
 pub static RENDER_DISPLAY: Group = Group {
     title: "Display",
-    fields: &[view(flag("view.ruler", "Ruler", || json!(false), "Pixel rulers along the top and left of the render, in output pixels, with the pointer's position"))],
+    fields: &[
+        view(flag("view.ruler", "Ruler", || json!(false), "Pixel rulers along the top and left of the render, in output pixels, with the pointer's position")),
+        view(flag("view.thirds", "Thirds grid", || json!(false), "A 3 × 3 grid over the render, to help with layout (not part of the image)")),
+    ],
 };
 
 /// A Model view setting: it only redraws the Model view.
