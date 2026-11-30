@@ -237,7 +237,7 @@ impl MirrorApp {
         }
     }
 
-    fn object_path(&self, id: i32) -> Result<Vec<i32>, String> {
+    pub(crate) fn object_path(&self, id: i32) -> Result<Vec<i32>, String> {
         let file = &self.scene.as_ref().unwrap().baker.file;
         // Walk down from the root to find the chain of transforms to this one.
         fn find(file: &magic_prism::vox::VoxFile, node: i32, target: i32, path: &mut Vec<i32>, depth: u32) -> bool {

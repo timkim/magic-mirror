@@ -63,11 +63,17 @@ pub struct State {
     pub view_start: f32,
     /// The frame the playhead was on last time, to follow it when it moves.
     last_time: i32,
+    /// The selection last seen (its rows are opened and shown when it changes).
+    last_selection: Vec<i32>,
+    /// A row to scroll into view.
+    scroll_to: Option<i32>,
+    /// The selection was made in the timeline itself: its rows are on screen, so don't scroll.
+    selected_here: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1 }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false }
     }
 }
 
@@ -186,6 +192,9 @@ impl MirrorApp {
         rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None });
         let Some(s) = &self.scene else { return rows };
         let file = &s.baker.file;
+        // The groups a selected object sits in show even without keys, so its row can be reached.
+        let selected = self.editor.objects();
+        let reveal: HashSet<i32> = selected.iter().flat_map(|&o| self.object_path(o).unwrap_or_default()).collect();
         for (id, name, objects) in &c.layers {
             let open = st.open.contains(&RowKey::Layer(*id));
             rows.push(Row {
@@ -204,7 +213,7 @@ impl MirrorApp {
             let mut stack: Vec<(i32, usize)> = objects.iter().rev().map(|&o| (o, 1)).collect();
             while let Some((id, depth)) = stack.pop() {
                 let all = c.all.get(&id).cloned().unwrap_or_default();
-                if !st.all_objects && all.is_empty() && !self.editor.objects().contains(&id) {
+                if !st.all_objects && all.is_empty() && !selected.contains(&id) && !reveal.contains(&id) {
                     continue;
                 }
                 let kids = c.children.get(&id).cloned().unwrap_or_default();
@@ -234,6 +243,25 @@ impl MirrorApp {
                 self.tl.cache.build(&s.baker.file);
             }
             self.tl.cache.generation = self.tl.generation;
+        }
+        // A new selection opens its layer and groups and scrolls its row into view, so keys added
+        // to it show where they land.
+        let sel = self.editor.objects();
+        if sel != self.tl.last_selection {
+            if let Some(s) = &self.scene {
+                for &o in &sel {
+                    let path = self.object_path(o).unwrap_or_default();
+                    if let Some(Node::Transform { layer, .. }) = path.first().and_then(|t| s.baker.file.nodes.get(t)) {
+                        self.tl.open.insert(RowKey::Layer(*layer));
+                    }
+                    for &g in path.iter().filter(|&&t| t != o) {
+                        self.tl.open.insert(RowKey::Node(g));
+                    }
+                }
+            }
+            self.tl.scroll_to = if self.tl.selected_here { None } else { sel.last().copied() };
+            self.tl.selected_here = false;
+            self.tl.last_selection = sel;
         }
         let end = self.timeline_end().max(1);
         let area = ui.available_rect_before_wrap();
@@ -345,7 +373,14 @@ impl MirrorApp {
         });
         let body = Rect::from_min_max(Pos2::new(area.left(), ruler.bottom() + ROW), area.right_bottom());
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+            let mut area_scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            // Bring a newly selected object's row into view (only once, so scrolling stays free).
+            if let Some(t) = self.tl.scroll_to.take() {
+                if let Some(i) = rows.iter().position(|r| r.key == RowKey::Node(t)) {
+                    area_scroll = area_scroll.vertical_scroll_offset((i as f32 * ROW - body.height() / 2.0).max(0.0));
+                }
+            }
+            area_scroll.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for row in &rows[range] {
                     self.row_ui(ui, row, &geo, &selected, &mut actions);
                 }
@@ -357,6 +392,9 @@ impl MirrorApp {
         ph.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(1.5, Color32::from_rgb(0xff, 0x5a, 0x4a)));
         ph.add(egui::Shape::convex_polygon(vec![Pos2::new(x - 5.0, area.top()), Pos2::new(x + 5.0, area.top()), Pos2::new(x, area.top() + 7.0)], Color32::from_rgb(0xff, 0x5a, 0x4a), Stroke::NONE));
 
+        if actions.iter().any(|a| matches!(a, Action::Select(_) | Action::SelectLayer(_) | Action::SelectCamera)) {
+            self.tl.selected_here = true;
+        }
         for a in actions {
             match a {
                 Action::Toggle(k) => {
