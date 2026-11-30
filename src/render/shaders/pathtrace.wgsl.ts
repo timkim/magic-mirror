@@ -455,11 +455,18 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
 
 // ---------- lamps ----------
 fn lampCount() -> u32 { return u32(lamps[0].x); }
-fn lampPower(m: Material) -> f32 { return dot(m.color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * m.a.w * exp2(m.b.y); }
+fn lampPower(m: Material) -> f32 { return dot(m.color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * m.a.w * fluxScale(m.b.y); }
 // Light leaving a glowing voxel (fitted against MagicaVoxel: how much nearby surfaces receive).
 // TODO(match): _ldr is not used yet.
-const EMIT_SCALE = 12.0;
-fn lampRadiance(m: Material) -> vec3f { return m.color.rgb * m.a.w * exp2(m.b.y) * EMIT_SCALE; }
+// How bright a glowing voxel is per unit of _emit, by its Power (_flux), measured from MagicaVoxel
+// renders of the same grey lamp at Power 0-3 (lamp-flux.vox): roughly ×10 per step, less from 0 to 1.
+fn fluxScale(flux: f32) -> f32 {
+  let t = array<f32, 5>(0.556, 1.362, 2.337, 3.342, 4.342); // log10 of the scale at Power 0..4
+  let f = clamp(flux, 0.0, 4.0);
+  let i = min(u32(f), 3u);
+  return pow(10.0, mix(t[i], t[i + 1u], f - f32(i)));
+}
+fn lampRadiance(m: Material) -> vec3f { return m.color.rgb * m.a.w * fluxScale(m.b.y); }
 // Faces of the voxel at cell centre c that face p, as a bit mask (x-, x+, y-, y+, z-, z+), and their count.
 fn facingFaces(c: vec3f, p: vec3f) -> vec2u {
   let d = p - c;
