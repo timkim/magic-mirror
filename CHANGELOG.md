@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.5
+
+- + and − key the camera whenever no object is selected (the Camera row no longer needs
+  selecting; it shows highlighted while it's what + keys). With objects selected they key those.
+- Camera slots: click any slot to go there. An empty slot is MagicaVoxel's all-zero camera
+  (target 0, 0, 0, pitch and yaw 0; the distance or zoom stays). 8 does the same for the current
+  slot.
+- The Store button is gone: Shift+click or right-click a slot (or 7 for the current one) stores
+  the view.
+- Slots show stored (bright) or empty (dim) in every state; the current slot has an outline
+  instead of a fill, so an empty current slot, e.g. after undoing a store, still looks empty.
+
 ## 0.5.4
 
 - Camera keys and camera slots are part of undo: adding, updating or removing a camera key

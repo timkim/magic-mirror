@@ -485,7 +485,7 @@ impl MirrorApp {
         let p = ui.painter();
         let sel = match row.key {
             RowKey::Node(n) => selected.contains(&n),
-            RowKey::Camera => self.tl.camera_selected && selected.is_empty(),
+            RowKey::Camera => selected.is_empty(), // what + and − key when no object is selected
             RowKey::Layer(_) => false,
         };
         if sel {
