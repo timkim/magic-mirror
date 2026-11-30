@@ -296,6 +296,8 @@ enum Step {
     CameraKeys(Box<(String, String)>),
     /// MagicaVoxel's camera slots in the file: before, after.
     CameraSlots(Box<(CameraSlots, CameraSlots)>),
+    /// Several steps made by one action, undone and redone together.
+    Multi(Vec<Step>),
 }
 
 /// MagicaVoxel's camera slots as the file holds them.
@@ -328,6 +330,8 @@ pub enum Undone {
     /// Put the `cam.keys` setting back to this.
     CameraKeys(String),
     CameraSlots,
+    /// What each step of a combined action did.
+    Multi(Vec<Undone>),
 }
 
 struct Active {
@@ -1739,6 +1743,19 @@ impl Editor {
     }
 
     /// Record a change of the camera keys as an undo step (no step when nothing changed).
+    /// How many steps there are to undo (to join the ones an action makes, with `join_since`).
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Make the steps pushed since the undo list was `len` long one step.
+    pub fn join_since(&mut self, len: usize) {
+        if self.undo.len() > len + 1 {
+            let steps: Vec<Step> = self.undo.drain(len..).collect();
+            self.undo.push(Step::Multi(steps));
+        }
+    }
+
     pub fn push_camera_keys(&mut self, before: String, after: String) {
         if before != after {
             self.undo.push(Step::CameraKeys(Box::new((before, after))));
@@ -1757,6 +1774,10 @@ impl Editor {
     fn step(&mut self, baker: &mut SceneBaker, s: &Step, forward: bool) -> Undone {
         match s {
             Step::CameraKeys(b) => Undone::CameraKeys(if forward { b.1.clone() } else { b.0.clone() }),
+            Step::Multi(steps) => {
+                let order: Vec<&Step> = if forward { steps.iter().collect() } else { steps.iter().rev().collect() };
+                Undone::Multi(order.into_iter().map(|st| self.step(baker, st, forward)).collect())
+            }
             Step::CameraSlots(b) => {
                 baker.file.cameras = if forward { b.1.clone() } else { b.0.clone() };
                 Undone::CameraSlots
@@ -2257,5 +2278,36 @@ mod multi_select_tests {
         assert_eq!(e.objects(), vec![5, 2]);
         e.select_only(Some(7));
         assert_eq!(e.objects(), vec![7]);
+    }
+}
+
+#[cfg(test)]
+mod multi_tests {
+    use super::*;
+    use magic_prism::scene::SceneBaker;
+
+    /// Steps joined with join_since undo and redo together, in the right order.
+    #[test]
+    fn joined_steps_undo_together() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let node = crate::objects::children_at(&baker.file, &[]).into_iter().find(|&n| crate::objects::shape_of(&baker.file, n).is_some()).unwrap();
+        let mut ed = Editor::new();
+        crate::objects::set_animation(&mut baker.file, node, &[(0, [0, 0, 0], None), (10, [9, 0, 0], None)]);
+        ed.push_camera_keys("[]".into(), "[{\"frame\":0}]".into());
+        let len = ed.undo_len();
+        ed.push_camera_keys("[{\"frame\":0}]".into(), "[{\"frame\":0,\"ease\":\"out\"}]".into());
+        let snap = ed.snapshot(&baker.file);
+        crate::objects::set_key_ease(&mut baker.file, node, 0, "out");
+        ed.commit_graph(snap, &baker.file);
+        ed.join_since(len);
+        assert_eq!(ed.undo_len(), len + 1);
+        match ed.undo(&mut baker) {
+            Undone::Multi(v) => assert!(matches!(v.as_slice(), [Undone::Graph, Undone::CameraKeys(t)] if t == "[{\"frame\":0}]")),
+            _ => panic!("expected one combined step"),
+        }
+        assert_eq!(crate::objects::key_ease(&baker.file, node, 0).as_deref(), Some("linear"));
+        assert!(matches!(ed.redo(&mut baker), Undone::Multi(_)));
+        assert_eq!(crate::objects::key_ease(&baker.file, node, 0).as_deref(), Some("out"));
     }
 }

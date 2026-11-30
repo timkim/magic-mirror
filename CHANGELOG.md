@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.1
+
+- The Model view's tool column is narrower, with its buttons three to a row (objects, modes,
+  tools, options, mirror, clipboard, model commands, undo). The Render view's settings column
+  keeps its own, wider width.
+- A link on the timeline's Camera row turns following the camera keys on and off. Unlinked
+  (amber), the view stays where you put it as the frame changes, so you can look around while
+  editing; renders and exports still use the keys. Linking again puts the view back on the keys.
+  The assistant sees which it is (get_scene).
+- Changing the ease of camera and object keys together is one undo step (it was two, so one
+  Ctrl+Z only put the object keys back). The same for deleting, pasting and moving keys.
+
 ## 0.7.0
 
 Eases and groups.

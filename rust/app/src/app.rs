@@ -449,7 +449,8 @@ impl MirrorApp {
         s.bounds = node_bounds(&s.baker.file, t);
         // With keys, the camera always goes where they put it: a move that wasn't keyed (with +)
         // is dropped when the frame changes, as in Blender.
-        let follow = !self.camera_keys().is_empty();
+        // (Unless the camera row's link is off: then the view stays put while editing.)
+        let follow = self.tl.camera_follow && !self.camera_keys().is_empty();
         self.log.detail("frame", format!("Frame {t}{}", if follow { " (camera follows keys)" } else { "" }));
         self.time = t;
         self.upload(&boxes);
@@ -666,7 +667,7 @@ impl MirrorApp {
             crate::edit::Undone::CameraKeys(text) => {
                 self.settings.set("cam.keys", serde_json::json!(text));
                 self.keys_dirty = true;
-                if !self.camera_keys().is_empty() {
+                if self.tl.camera_follow && !self.camera_keys().is_empty() {
                     settings::apply_camera_keys(&mut self.settings, self.time as f64);
                 }
                 self.changed();
@@ -677,6 +678,11 @@ impl MirrorApp {
             crate::edit::Undone::Selection => {
                 self.tl.camera_selected = false;
                 self.model_dirty = true;
+            }
+            crate::edit::Undone::Multi(all) => {
+                for r in all {
+                    self.undone(r);
+                }
             }
         }
     }
@@ -1443,7 +1449,14 @@ impl eframe::App for MirrorApp {
         let mut open = !self.folded.left;
         egui::Panel::left("palette").default_size(250.0).size_range(190.0..=460.0).frame(side).show_collapsible(ui, &mut open, |ui| self.left_column(ui));
         let mut open = !self.folded.tools;
-        egui::Panel::left("tools").default_size(290.0).size_range(220.0..=480.0).resizable(true).frame(side).show_collapsible(ui, &mut open, |ui| self.tool_column(ui));
+        // Model view: a narrow column of tools, three to a row. Render view: the render settings,
+        // which need room for their sliders (each keeps its own width).
+        let tools = if self.view == View::Render {
+            egui::Panel::left("render-settings").default_size(290.0).size_range(220.0..=480.0)
+        } else {
+            egui::Panel::left("tool-column").default_size(156.0).size_range(140.0..=320.0)
+        };
+        tools.resizable(true).frame(side).show_collapsible(ui, &mut open, |ui| self.tool_column(ui));
         let mut open = !self.folded.right;
         egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| self.right_column(ui));
         let mut open = !self.folded.assistant;
@@ -1552,5 +1565,6 @@ fn undone_name(r: &crate::edit::Undone) -> &'static str {
         crate::edit::Undone::Selection => "selection",
         crate::edit::Undone::CameraKeys(_) => "camera keys",
         crate::edit::Undone::CameraSlots => "camera slots",
+        crate::edit::Undone::Multi(_) => "change",
     }
 }

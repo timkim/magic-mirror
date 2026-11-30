@@ -75,13 +75,16 @@ pub struct State {
     reveal: Option<RowKey>,
     /// The rows' scroll offset last frame.
     scroll_y: f32,
+    /// The view follows the camera keys when the frame changes. Off: move the view freely while
+    /// editing (renders and exports still use the keys).
+    pub camera_follow: bool,
     /// The model being edited last frame (its Voxels row is scrolled into view when it starts).
     last_editing: Option<i32>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, last_editing: None }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, camera_follow: true, last_editing: None }
     }
 }
 
@@ -440,6 +443,14 @@ impl MirrorApp {
                     }
                 }
                 Action::CameraBack => self.camera_back_to_keys(),
+                Action::CameraFollow(on) => {
+                    self.tl.camera_follow = on;
+                    if on && !self.camera_keys().is_empty() {
+                        self.camera_back_to_keys();
+                    }
+                    self.log.add("camera", if on { "The view follows the camera keys again" } else { "Unlinked the view from the camera keys" });
+                    self.say(if on { "The view follows the camera keys" } else { "Camera unlinked: move the view freely; renders still use the keys" });
+                }
                 Action::KeyPick(r, f, add) => {
                     if add {
                         if !self.tl.keys.remove(&(r, f)) {
@@ -587,6 +598,22 @@ impl MirrorApp {
             }
             x += 20.0;
         }
+        if row.key == RowKey::Camera {
+            // Follow the camera keys, or let the view move freely while editing.
+            let on = self.tl.camera_follow;
+            let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
+            let col = if row.keys.is_empty() { theme::DIM.gamma_multiply(0.5) } else if on { theme::INK } else { Color32::from_rgb(0xff, 0xb8, 0x3a) };
+            p.text(r.center(), egui::Align2::CENTER_CENTER, if on { icons::LINK_SIMPLE } else { icons::LINK_SIMPLE_BREAK }, egui::FontId::proportional(13.0), col);
+            let tip = if on {
+                "The view follows the camera keys as the frame changes. Click to unlink it and move the view freely while you edit (renders and exports still use the keys)"
+            } else {
+                "Unlinked: the view stays where you put it when the frame changes. Click to follow the camera keys again"
+            };
+            if ui.interact(r, ui.make_persistent_id("timeline").with("cam-follow"), Sense::click()).on_hover_text(tip).clicked() {
+                actions.push(Action::CameraFollow(!on));
+            }
+            x += 20.0;
+        }
         let (glyph, colour) = match row.key {
             RowKey::Camera => (icons::CAMERA, theme::LIVE),
             RowKey::Layer(_) => (icons::STACK, theme::INK),
@@ -600,7 +627,7 @@ impl MirrorApp {
         let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_) | RowKey::Voxels(_)) && !row.keys.is_empty());
         // When the view has moved away from the camera keys, the camera row shows a button to go
         // back to them (+ keys the new view; changing frame drops it).
-        let cam_off = row.key == RowKey::Camera && !row.keys.is_empty() && self.camera_off_keys();
+        let cam_off = row.key == RowKey::Camera && !row.keys.is_empty() && self.tl.camera_follow && self.camera_off_keys();
         let amber = Color32::from_rgb(0xff, 0xb8, 0x3a);
         let mut name_end = if nav { rect.left() + NAMES - 38.0 } else { rect.left() + NAMES - 4.0 };
         if cam_off {
@@ -778,6 +805,8 @@ enum Action {
     /// A layer row: select all its objects.
     SelectLayer(i32),
     CameraBack,
+    /// Turn following the camera keys on or off.
+    CameraFollow(bool),
     /// Select a key (adding to the selection with Shift/Ctrl).
     KeyPick(RowKey, i32, bool),
     KeysClear,
@@ -822,6 +851,7 @@ impl MirrorApp {
         if !keys.contains(&(row, f)) {
             keys.push((row, f));
         }
+        let undo_len = self.editor.undo_len();
         let cam: Vec<i32> = keys.iter().filter(|k| k.0 == RowKey::Camera).map(|k| k.1).collect();
         if !cam.is_empty() {
             let mut ck = self.camera_keys();
@@ -840,6 +870,8 @@ impl MirrorApp {
                 }
             });
         }
+        // Camera and object keys change in one undo step.
+        self.editor.join_since(undo_len);
         let n = cam.len() + obj.len();
         self.log.add("key", format!("Set the ease of {n} key{} to {ease} ({})", if n == 1 { "" } else { "s" }, keys.iter().map(|(r, f)| format!("{r:?}@{f}")).collect::<Vec<_>>().join(", ")));
         self.say(format!("{} for {n} key{}", ease_label(ease), if n == 1 { "" } else { "s" }));
@@ -847,6 +879,7 @@ impl MirrorApp {
 
     /// Delete the selected keys (objects and camera).
     pub fn delete_selected_keys(&mut self) {
+        let undo_len = self.editor.undo_len();
         let keys: Vec<(RowKey, i32)> = self.tl.keys.drain().collect();
         let cam: Vec<i32> = keys.iter().filter(|k| k.0 == RowKey::Camera).map(|k| k.1).collect();
         if !cam.is_empty() {
@@ -866,6 +899,7 @@ impl MirrorApp {
                 }
             });
         }
+        self.editor.join_since(undo_len);
         self.say(format!("Deleted {} key{}", keys.len(), if keys.len() == 1 { "" } else { "s" }));
     }
 
@@ -898,6 +932,7 @@ impl MirrorApp {
             return;
         }
         let t = self.time;
+        let undo_len = self.editor.undo_len();
         let sources: HashSet<RowKey> = self.tl.clip.iter().map(|c| c.0).collect();
         let object_sources: Vec<i32> = sources.iter().filter_map(|r| if let RowKey::Node(n) = r { Some(*n) } else { None }).collect();
         let selected = self.editor.objects();
@@ -935,6 +970,7 @@ impl MirrorApp {
                 }
             });
         }
+        self.editor.join_since(undo_len);
         let n = pasted.len();
         self.tl.keys = pasted;
         self.say(format!("Pasted {n} key{} at frame {t}", if n == 1 { "" } else { "s" }));
@@ -949,6 +985,7 @@ impl MirrorApp {
         let delta = delta.max(-lowest);
         let keys: Vec<(RowKey, i32)> = self.tl.keys.iter().copied().collect();
         let cam: Vec<i32> = keys.iter().filter(|k| k.0 == RowKey::Camera).map(|k| k.1).collect();
+        let undo_len = self.editor.undo_len();
         if !cam.is_empty() {
             let mut ck = self.camera_keys();
             let moved: Vec<i32> = cam.iter().map(|f| f + delta).collect();
@@ -983,6 +1020,7 @@ impl MirrorApp {
                 }
             });
         }
+        self.editor.join_since(undo_len);
         self.tl.keys = keys.into_iter().map(|(r, f)| (r, f + delta)).collect();
     }
 }

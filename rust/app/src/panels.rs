@@ -21,6 +21,59 @@ pub fn icon(ui: &mut egui::Ui, glyph: &str, tip: &str, on: bool) -> egui::Respon
     ui.add(b).on_hover_text(tip)
 }
 
+/// One button of a `button_rows` grid: label (an icon glyph or a short word), tip, enabled, on.
+pub struct Btn {
+    pub label: String,
+    pub tip: String,
+    pub ok: bool,
+    pub on: bool,
+}
+
+pub fn btn(label: impl Into<String>, tip: impl Into<String>) -> Btn {
+    Btn { label: label.into(), tip: tip.into(), ok: true, on: false }
+}
+
+impl Btn {
+    pub fn ok(mut self, ok: bool) -> Self {
+        self.ok = ok;
+        self
+    }
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+}
+
+/// The tool column's buttons: three to a row, each a third of the column wide. Returns the
+/// index of the one clicked.
+pub fn button_rows(ui: &mut egui::Ui, items: Vec<Btn>) -> Option<usize> {
+    let gap = ui.spacing().item_spacing.x;
+    let w = ((ui.available_width() - 2.0 * gap) / 3.0).floor().max(24.0);
+    let mut clicked = None;
+    for (r, row) in items.chunks(3).enumerate() {
+        ui.horizontal(|ui| {
+            for (i, b) in row.iter().enumerate() {
+                let icon = !b.label.is_ascii();
+                let text = RichText::new(&b.label).size(if icon { 16.0 } else { 12.5 }).color(if b.on { theme::WELL } else { theme::INK });
+                let mut button = egui::Button::new(text).min_size(egui::vec2(w, 28.0));
+                if b.on {
+                    button = button.fill(theme::LIVE);
+                }
+                if ui.add_enabled(b.ok, button).on_hover_text(&b.tip).clicked() {
+                    clicked = Some(r * 3 + i);
+                }
+            }
+        });
+    }
+    clicked
+}
+
+/// The brush size, fitted to the narrow tool column.
+fn size_slider(ui: &mut egui::Ui, size: &mut i32) {
+    ui.spacing_mut().slider_width = (ui.available_width() - 52.0).max(40.0);
+    ui.add(egui::Slider::new(size, 1..=64)).on_hover_text("Brush size: how many voxels across (- and +)");
+}
+
 fn section(ui: &mut egui::Ui, title: &str, open: bool, body: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(RichText::new(title).text_style(egui::TextStyle::Heading)).default_open(open).show(ui, body);
 }
@@ -418,32 +471,29 @@ impl MirrorApp {
             let has = self.scene.is_some();
             let sel = self.editor.selected.is_some();
             let mut enter = false;
-            ui.horizontal_wrapped(|ui| {
-                let button = |ui: &mut egui::Ui, ok: bool, g: &str, tip: &str| ui.add_enabled(ok, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked();
-                if button(ui, has, icons::PLUS, "New model, at the camera's target") {
-                    self.new_model();
-                }
-                if button(ui, sel, icons::PENCIL_SIMPLE, "Edit the selected model's voxels, or open the selected group (double-click)") {
-                    enter = true;
-                }
-                if button(ui, sel, icons::CARDS, "Duplicate (Ctrl+D)") {
-                    self.duplicate_selected();
-                }
-                if button(ui, sel, icons::FOLDER_PLUS, "Group the selected objects (Ctrl+G)") {
-                    self.group_selected();
-                }
-                let group = self.editor.objects().iter().any(|&n| self.scene.as_ref().is_some_and(|s| crate::edit::is_group(&s.baker.file, n)));
-                if button(ui, group, icons::FOLDER_MINUS, "Ungroup: take the objects out of the selected group (Ctrl+Shift+G)") {
-                    self.ungroup_selected();
-                }
-                let hidden = self.editor.selected.zip(self.scene.as_ref()).is_some_and(|(n, s)| crate::objects::is_hidden(&s.baker.file, n));
-                if button(ui, sel, if hidden { icons::EYE_SLASH } else { icons::EYE }, "Hide or show (H)") {
-                    self.toggle_hidden();
-                }
-                if button(ui, sel, icons::TRASH, "Delete (Del)") {
-                    self.delete_selected();
-                }
-            });
+            let group = self.editor.objects().iter().any(|&n| self.scene.as_ref().is_some_and(|s| crate::edit::is_group(&s.baker.file, n)));
+            let hidden = self.editor.selected.zip(self.scene.as_ref()).is_some_and(|(n, s)| crate::objects::is_hidden(&s.baker.file, n));
+            match button_rows(
+                ui,
+                vec![
+                    btn(icons::PLUS, "New model, at the camera's target").ok(has),
+                    btn(icons::PENCIL_SIMPLE, "Edit the selected model's voxels, or open the selected group (double-click)").ok(sel),
+                    btn(icons::CARDS, "Duplicate (Ctrl+D)").ok(sel),
+                    btn(icons::FOLDER_PLUS, "Group the selected objects (Ctrl+G)").ok(sel),
+                    btn(icons::FOLDER_MINUS, "Ungroup: take the objects out of the selected group (Ctrl+Shift+G)").ok(group),
+                    btn(if hidden { icons::EYE_SLASH } else { icons::EYE }, "Hide or show (H)").ok(sel),
+                    btn(icons::TRASH, "Delete (Del)").ok(sel),
+                ],
+            ) {
+                Some(0) => self.new_model(),
+                Some(1) => enter = true,
+                Some(2) => self.duplicate_selected(),
+                Some(3) => self.group_selected(),
+                Some(4) => self.ungroup_selected(),
+                Some(5) => self.toggle_hidden(),
+                Some(6) => self.delete_selected(),
+                _ => {}
+            }
             if enter {
                 if let (Some(n), Some(s)) = (self.editor.selected, &self.scene) {
                     self.editor.enter(&s.baker, n);
@@ -458,46 +508,36 @@ impl MirrorApp {
             ui.label(theme::dim("Model"));
             let square = self.editor.editing.as_ref().is_some_and(|e| e.size[0] == e.size[1]);
             let mut run = None;
-            ui.horizontal_wrapped(|ui| {
+            {
                 use crate::edit::Command;
-                for (cmd, g, tip, ok) in [
+                let cmds = [
                     (Command::Fill, icons::PAINT_BUCKET, "Fill: every empty cell gets the brush colour", true),
                     (Command::PaintAll, icons::PAINT_ROLLER, "Paint all: every voxel gets the brush colour", true),
                     (Command::Clear, icons::TRASH, "Clear: remove every voxel", true),
                     (Command::Hollow, icons::CUBE_TRANSPARENT, "Hollow: keep only the outer shell", true),
                     (Command::RotateZ, icons::ARROW_CLOCKWISE, "Turn 90° around Z (square models)", square),
-                ] {
-                    if ui.add_enabled(ok, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
-                        run = Some(cmd);
-                    }
+                ];
+                if let Some(i) = button_rows(ui, cmds.iter().map(|(_, g, tip, ok)| btn(*g, *tip).ok(*ok)).collect()) {
+                    run = Some(cmds[i].0);
                 }
-            });
-            ui.horizontal_wrapped(|ui| {
-                use crate::edit::Command;
-                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
-                    if ui.add(egui::Button::new(format!("Flip {name}")).min_size(egui::vec2(0.0, 28.0))).on_hover_text(format!("Mirror the model along {name}")).clicked() {
-                        run = Some(Command::Flip(axis));
-                    }
+                let axes = ["X", "Y", "Z"];
+                if let Some(i) = button_rows(ui, axes.iter().map(|n| btn(format!("Flip {n}"), format!("Mirror the model along {n}"))).collect()) {
+                    run = Some(Command::Flip(i));
                 }
-                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
-                    if ui.add(egui::Button::new(format!("Loop {name}")).min_size(egui::vec2(0.0, 28.0))).on_hover_text(format!("Shift everything one voxel along {name}, wrapping around")).clicked() {
-                        run = Some(Command::Loop(axis));
-                    }
+                if let Some(i) = button_rows(ui, axes.iter().map(|n| btn(format!("Loop {n}"), format!("Shift everything one voxel along {n}, wrapping around"))).collect()) {
+                    run = Some(Command::Loop(i));
                 }
-            });
+            }
             if let Some(cmd) = run {
                 self.run_command(cmd);
             }
         }
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(self.editor.can_undo(), egui::Button::new(RichText::new(icons::ARROW_U_UP_LEFT).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Undo (Ctrl+Z)").clicked() {
-                self.undo();
-            }
-            if ui.add_enabled(self.editor.can_redo(), egui::Button::new(RichText::new(icons::ARROW_U_UP_RIGHT).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Redo (Ctrl+Y)").clicked() {
-                self.redo();
-            }
-        });
+        match button_rows(ui, vec![btn(icons::ARROW_U_UP_LEFT, "Undo (Ctrl+Z)").ok(self.editor.can_undo()), btn(icons::ARROW_U_UP_RIGHT, "Redo (Ctrl+Y)").ok(self.editor.can_redo())]) {
+            Some(0) => self.undo(),
+            Some(1) => self.redo(),
+            _ => {}
+        }
         if editing {
             ui.separator();
             if ui.button("Done").on_hover_text("Stop editing (Esc)").clicked() {
@@ -512,9 +552,8 @@ impl MirrorApp {
     fn edit_panel(&mut self, ui: &mut egui::Ui) {
         use crate::edit::{Brush, MarqueeKind, Shape, TransformKind};
         let draws = self.editor.tool.draws();
-        let choice = |ui: &mut egui::Ui, g: &str, tip: &str, on: bool| icon(ui, g, tip, on).clicked();
         ui.label(RichText::new("Mode").text_style(egui::TextStyle::Heading));
-        ui.horizontal_wrapped(|ui| {
+        {
             let mut modes = vec![
                 (Brush::Geometry, icons::LINE_SEGMENT, "Geometry (L): lines, rectangles and circles"),
                 (Brush::Voxel, icons::SQUARE, "Voxel (V): a brush of any size, square or round, flat or solid. - and + change its size"),
@@ -524,43 +563,34 @@ impl MirrorApp {
             if self.editor.clip.is_some() {
                 modes.push((Brush::Pattern, icons::STAMP, "Pattern (T): stamp the copied voxels (Ctrl+C, then Ctrl+V)"));
             }
-            for (b, g, tip) in modes {
-                if choice(ui, g, tip, draws && self.editor.brush == b) {
-                    self.editor.brush = b;
-                    if !self.editor.tool.draws() {
-                        self.editor.tool = Tool::Attach;
-                    }
+            if let Some(i) = button_rows(ui, modes.iter().map(|(b, g, tip)| btn(*g, *tip).on(draws && self.editor.brush == *b)).collect()) {
+                self.editor.brush = modes[i].0;
+                if !self.editor.tool.draws() {
+                    self.editor.tool = Tool::Attach;
                 }
             }
-        });
-        ui.horizontal(|ui| {
-            for (t, name, tip) in [(Tool::Attach, "Attach", "Attach (A): add voxels"), (Tool::Erase, "Erase", "Erase (E): remove voxels"), (Tool::Paint, "Paint", "Paint (P): recolour voxels")] {
-                let on = self.editor.tool == t;
-                let mut b = egui::Button::new(RichText::new(name).color(if on { theme::WELL } else { theme::INK })).min_size(egui::vec2(64.0, 28.0));
-                if on {
-                    b = b.fill(theme::LIVE);
-                }
-                if ui.add(b).on_hover_text(tip).clicked() {
-                    self.editor.tool = t;
-                }
+        }
+        {
+            let tools = [(Tool::Attach, "Attach", "Attach (A): add voxels"), (Tool::Erase, "Erase", "Erase (E): remove voxels"), (Tool::Paint, "Paint", "Paint (P): recolour voxels")];
+            if let Some(i) = button_rows(ui, tools.iter().map(|(t, n, tip)| btn(*n, *tip).on(self.editor.tool == *t)).collect()) {
+                self.editor.tool = tools[i].0;
             }
-        });
+        }
         ui.add_space(4.0);
         ui.label(RichText::new("Tools").text_style(egui::TextStyle::Heading));
-        ui.horizontal_wrapped(|ui| {
-            for (t, g, tip) in [
+        {
+            let tools = [
                 (Tool::Transform, icons::ARROWS_OUT_CARDINAL, "Transform: move / loop, scale, wrap or rotate the selection (or the whole model)"),
                 (Tool::Marquee, icons::SELECTION, "Marquee select (M): a rectangle, the voxel brush, or a box through the model. Shift adds, Shift + Alt takes away"),
                 (Tool::RegionSelect, icons::MAGIC_WAND, "Region select (N): a colour's voxels, or the connected voxels of one colour. Shift adds, Shift + Alt takes away"),
                 (Tool::Pick, icons::EYEDROPPER, "Pick a voxel's colour (Alt + click, with any tool)"),
                 (Tool::RegionRemove, icons::TRASH, "Region remove: delete a colour's voxels, or the connected voxels of one colour"),
                 (Tool::RegionReplace, icons::PAINT_BUCKET, "Region replace: recolour a colour's voxels, or the connected voxels of one colour, with the brush colour"),
-            ] {
-                if choice(ui, g, tip, self.editor.tool == t) {
-                    self.editor.tool = t;
-                }
+            ];
+            if let Some(i) = button_rows(ui, tools.iter().map(|(t, g, tip)| btn(*g, *tip).on(self.editor.tool == *t)).collect()) {
+                self.editor.tool = tools[i].0;
             }
-        });
+        }
         ui.add_space(4.0);
         // The options of what's in use.
         let o = &mut self.editor.opts;
@@ -569,48 +599,38 @@ impl MirrorApp {
             Tool::Attach | Tool::Erase | Tool::Paint => match self.editor.brush {
                 Brush::Geometry => {
                     ui.label(theme::dim("Geometry"));
-                    ui.horizontal(|ui| {
-                        for (s, g, tip) in [(Shape::Line, icons::LINE_SEGMENT, "Line"), (Shape::Rect, icons::SQUARE, "Rectangle"), (Shape::Circle, icons::CIRCLE, "Circle, from its middle")] {
-                            if choice(ui, g, tip, o.shape == s) {
-                                o.shape = s;
-                            }
-                        }
-                    });
+                    let shapes = [(Shape::Line, icons::LINE_SEGMENT, "Line"), (Shape::Rect, icons::SQUARE, "Rectangle"), (Shape::Circle, icons::CIRCLE, "Circle, from its middle")];
+                    if let Some(i) = button_rows(ui, shapes.iter().map(|(sh, g, tip)| btn(*g, *tip).on(o.shape == *sh)).collect()) {
+                        o.shape = shapes[i].0;
+                    }
                     ui.checkbox(&mut o.project, "Project onto the model").on_hover_text("Draw on the model's surface as you see it, instead of flat on the face you started on");
                 }
                 Brush::Voxel => {
                     ui.label(theme::dim("Voxel"));
-                    ui.add(egui::Slider::new(&mut o.size, 1..=64).text("size")).on_hover_text("How many voxels across (- and +)");
-                    ui.horizontal(|ui| {
-                        if choice(ui, icons::SQUARE, "Square", !o.round) {
-                            o.round = false;
-                        }
-                        if choice(ui, icons::CIRCLE, "Round", o.round) {
-                            o.round = true;
-                        }
-                        ui.add_space(8.0);
-                        for (solid, name, tip) in [(false, "2D", "Flat on the face"), (true, "3D", "A solid ball or cube")] {
-                            if ui.selectable_label(o.solid == solid, name).on_hover_text(tip).clicked() {
-                                o.solid = solid;
-                            }
-                        }
-                    });
+                    size_slider(ui, &mut o.size);
+                    match button_rows(ui, vec![btn(icons::SQUARE, "Square").on(!o.round), btn(icons::CIRCLE, "Round").on(o.round)]) {
+                        Some(0) => o.round = false,
+                        Some(1) => o.round = true,
+                        _ => {}
+                    }
+                    match button_rows(ui, vec![btn("2D", "Flat on the face").on(!o.solid), btn("3D", "A solid ball or cube").on(o.solid)]) {
+                        Some(0) => o.solid = false,
+                        Some(1) => o.solid = true,
+                        _ => {}
+                    }
                 }
                 Brush::Face => {
                     ui.label(theme::dim("Face"));
-                    ui.horizontal(|ui| {
-                        for (c, name, tip) in [(true, "Colour", "Only the face's colour joins the region"), (false, "Geo", "Any colour joins: the face's shape alone")] {
-                            if ui.selectable_label(o.face_colour == c, name).on_hover_text(tip).clicked() {
-                                o.face_colour = c;
-                            }
-                        }
-                        ui.add_space(8.0);
-                        for (e, name, tip) in [(false, "4", "Joined through edges"), (true, "8", "Joined through corners too")] {
-                            if ui.selectable_label(o.face_eight == e, name).on_hover_text(tip).clicked() {
-                                o.face_eight = e;
-                            }
-                        }
-                    });
+                    match button_rows(ui, vec![btn("Colour", "Only the face's colour joins the region").on(o.face_colour), btn("Geo", "Any colour joins: the face's shape alone").on(!o.face_colour)]) {
+                        Some(0) => o.face_colour = true,
+                        Some(1) => o.face_colour = false,
+                        _ => {}
+                    }
+                    match button_rows(ui, vec![btn("4", "Joined through edges").on(!o.face_eight), btn("8", "Joined through corners too").on(o.face_eight)]) {
+                        Some(0) => o.face_eight = false,
+                        Some(1) => o.face_eight = true,
+                        _ => {}
+                    }
                 }
                 Brush::Box => {
                     ui.label(theme::dim("Drag from corner to corner on a face"));
@@ -619,43 +639,36 @@ impl MirrorApp {
             },
             Tool::Transform => {
                 ui.label(theme::dim("Transform"));
-                ui.horizontal(|ui| {
-                    for (k, g, tip) in [
+                {
+                    let kinds = [
                         (TransformKind::Move, icons::ARROWS_OUT_CARDINAL, "Move: drag across the face (Shift: along it; Ctrl: loop round the model's edges)"),
                         (TransformKind::Scale, icons::ARROWS_OUT, "Scale: drag to stretch (Shift: from both sides)"),
                         (TransformKind::Wrap, icons::REPEAT, "Wrap: drag to shift, wrapping round the model's edges (Shift: along the face)"),
                         (TransformKind::Rotate, icons::ARROW_CLOCKWISE, "Rotate: drag round to turn a quarter at a time about the face's axis"),
-                    ] {
-                        if choice(ui, g, tip, o.transform == k) {
-                            o.transform = k;
-                        }
+                    ];
+                    if let Some(i) = button_rows(ui, kinds.iter().map(|(k, g, tip)| btn(*g, *tip).on(o.transform == *k)).collect()) {
+                        o.transform = kinds[i].0;
                     }
-                });
+                }
                 ui.label(theme::dim("Works on the selection, or the whole model. Drag from a face; Ctrl+Z undoes."));
             }
             Tool::Marquee => {
                 ui.label(theme::dim("Marquee"));
-                ui.horizontal(|ui| {
-                    for (k, g, tip) in [(MarqueeKind::Rect, icons::RECTANGLE_DASHED, "Rectangle (R): everything inside it on screen, front to back"), (MarqueeKind::Brush, icons::PAINT_BRUSH, "Brush: paint the selection with the voxel brush"), (MarqueeKind::Box, icons::CUBE_TRANSPARENT, "Box: a rectangle on a face, all the way through the model")] {
-                        if choice(ui, g, tip, o.marquee == k) {
-                            o.marquee = k;
-                        }
-                    }
-                });
+                let kinds = [(MarqueeKind::Rect, icons::RECTANGLE_DASHED, "Rectangle (R): everything inside it on screen, front to back"), (MarqueeKind::Brush, icons::PAINT_BRUSH, "Brush: paint the selection with the voxel brush"), (MarqueeKind::Box, icons::CUBE_TRANSPARENT, "Box: a rectangle on a face, all the way through the model")];
+                if let Some(i) = button_rows(ui, kinds.iter().map(|(k, g, tip)| btn(*g, *tip).on(o.marquee == *k)).collect()) {
+                    o.marquee = kinds[i].0;
+                }
                 if o.marquee == MarqueeKind::Brush {
-                    ui.add(egui::Slider::new(&mut o.size, 1..=64).text("size"));
+                    size_slider(ui, &mut o.size);
                 }
             }
             Tool::RegionSelect | Tool::RegionRemove | Tool::RegionReplace => {
                 ui.label(theme::dim("Region"));
-                ui.horizontal(|ui| {
-                    if choice(ui, icons::PALETTE, "Same palette colour: every voxel of that colour", o.same_colour) {
-                        o.same_colour = true;
-                    }
-                    if choice(ui, icons::SHARE_NETWORK, "Connected region: the voxels of that colour joined to the one clicked", !o.same_colour) {
-                        o.same_colour = false;
-                    }
-                });
+                match button_rows(ui, vec![btn(icons::PALETTE, "Same palette colour: every voxel of that colour").on(o.same_colour), btn(icons::SHARE_NETWORK, "Connected region: the voxels of that colour joined to the one clicked").on(!o.same_colour)]) {
+                    Some(0) => o.same_colour = true,
+                    Some(1) => o.same_colour = false,
+                    _ => {}
+                }
             }
             Tool::Pick => {
                 ui.label(theme::dim("Click a voxel to take its colour (Alt + click does it with any tool)"));
@@ -671,27 +684,16 @@ impl MirrorApp {
                     ui.label(theme::dim("Copy voxels first (select, then Ctrl+C)"));
                 }
             }
-            ui.horizontal_wrapped(|ui| {
-                for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
-                    if ui.add(egui::Button::new(format!("{} {name}", icons::ARROW_CLOCKWISE)).min_size(egui::vec2(0.0, 28.0))).on_hover_text(format!("Turn the pattern a quarter turn about {name}")).clicked() {
-                        self.editor.pattern_rot[axis] = (self.editor.pattern_rot[axis] + 1) % 4;
-                    }
-                }
-            });
+            if let Some(axis) = button_rows(ui, ["X", "Y", "Z"].iter().map(|n| btn(format!("{} {n}", icons::ARROW_CLOCKWISE), format!("Turn the pattern a quarter turn about {n}"))).collect()) {
+                self.editor.pattern_rot[axis] = (self.editor.pattern_rot[axis] + 1) % 4;
+            }
             ui.checkbox(&mut self.editor.pattern_brush_colour, "Brush colour").on_hover_text("Stamp in the brush colour instead of the copied colours");
         }
         // The selection's commands, when there is one or a selecting tool is in use.
         if !self.editor.selection.is_empty() || matches!(self.editor.tool, Tool::Marquee | Tool::RegionSelect) {
             ui.add_space(4.0);
             ui.label(theme::dim(format!("Selection: {}", self.editor.selection.len())));
-            let mut act = None;
-            ui.horizontal_wrapped(|ui| {
-                for (name, tip, k) in [("All", "Select every voxel (Ctrl+A)", 0), ("None", "Deselect (Ctrl+Shift+A, Esc)", 1), ("Invert", "Swap selected and unselected (Ctrl+I)", 2), ("Delete", "Delete the selected voxels (Del)", 3)] {
-                    if ui.add(egui::Button::new(name).min_size(egui::vec2(0.0, 26.0))).on_hover_text(tip).clicked() {
-                        act = Some(k);
-                    }
-                }
-            });
+            let act = button_rows(ui, vec![btn("All", "Select every voxel (Ctrl+A)"), btn("None", "Deselect (Ctrl+Shift+A, Esc)"), btn("Invert", "Swap selected and unselected (Ctrl+I)"), btn("Delete", "Delete the selected voxels (Del)")]);
             match act {
                 Some(0) => {
                     if let Some(s) = &self.scene {
@@ -713,18 +715,9 @@ impl MirrorApp {
         }
         ui.add_space(4.0);
         ui.label(theme::dim("Mirror"));
-        ui.horizontal_wrapped(|ui| {
-            for (axis, name) in ["X", "Y", "Z"].iter().enumerate() {
-                let on = self.editor.mirror[axis];
-                let mut b = egui::Button::new(RichText::new(*name).color(if on { theme::WELL } else { theme::INK })).min_size(egui::vec2(30.0, 28.0));
-                if on {
-                    b = b.fill(theme::LIVE);
-                }
-                if ui.add(b).on_hover_text(format!("Mirror across the model's middle along {name}")).clicked() {
-                    self.editor.mirror[axis] = !on;
-                }
-            }
-        });
+        if let Some(axis) = button_rows(ui, ["X", "Y", "Z"].iter().enumerate().map(|(i, n)| btn(*n, format!("Mirror across the model's middle along {n}")).on(self.editor.mirror[i])).collect()) {
+            self.editor.mirror[axis] = !self.editor.mirror[axis];
+        }
         self.clip_buttons(ui, crate::clip::Area::View, true, self.editor.clip.is_some(), "voxels (the selection, or the whole model)");
     }
 
@@ -732,14 +725,8 @@ impl MirrorApp {
     /// Cut, Copy and Paste buttons for `area` (what they act on is named in the tips).
     fn clip_buttons(&mut self, ui: &mut egui::Ui, area: crate::clip::Area, can_copy: bool, can_paste: bool, what: &str) {
         use crate::clip::Cmd;
-        let mut cmd = None;
-        ui.horizontal_wrapped(|ui| {
-            for (c, g, name, key, ok) in [(Cmd::Cut, icons::SCISSORS, "Cut", "X", can_copy), (Cmd::Copy, icons::COPY, "Copy", "C", can_copy), (Cmd::Paste, icons::CLIPBOARD, "Paste", "V", can_paste)] {
-                if ui.add_enabled(ok, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(format!("{name} {what} (Ctrl+{key})")).clicked() {
-                    cmd = Some(c);
-                }
-            }
-        });
+        let cmds = [(Cmd::Cut, icons::SCISSORS, "Cut", "X", can_copy), (Cmd::Copy, icons::COPY, "Copy", "C", can_copy), (Cmd::Paste, icons::CLIPBOARD, "Paste", "V", can_paste)];
+        let cmd = button_rows(ui, cmds.iter().map(|(_, g, name, key, ok)| btn(*g, format!("{name} {what} (Ctrl+{key})")).ok(*ok)).collect()).map(|i| cmds[i].0);
         if let Some(c) = cmd {
             self.clipboard(area, c, None);
         }
