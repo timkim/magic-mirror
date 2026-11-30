@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.8
+
+- Camera keys: the camera now always goes where its keys put it when the frame changes. Before,
+  once the view was moved without keying it, the camera stayed put while scrubbing or playing
+  (and the row said "Camera · moved"), so keys looked like they did nothing. A move that isn't
+  keyed with + is now dropped on the next frame change, as in Blender.
+- The "· moved" text is gone. While the view differs from the keys, the Camera row shows only
+  the small back-to-keys arrow.
+- Clicking a layer row whose objects are all selected deselects them (Shift/Ctrl + click takes
+  just that layer's objects out).
+
 ## 0.4.7
 
 - Render view: a Thirds grid option (Display, next to Ruler) lays a 3 × 3 grid of equal

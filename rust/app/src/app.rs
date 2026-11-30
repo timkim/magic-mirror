@@ -443,9 +443,9 @@ impl MirrorApp {
         }
         let boxes = s.baker.set_time(t);
         s.bounds = node_bounds(&s.baker.file, t);
-        // The camera follows its keys, unless it has been moved away from them: then it stays
-        // where it is until the move is keyed or dropped (camera_key_bar in view.rs).
-        let follow = !self.camera_keys().is_empty() && !self.camera_off_keys_at(self.time);
+        // With keys, the camera always goes where they put it: a move that wasn't keyed (with +)
+        // is dropped when the frame changes, as in Blender.
+        let follow = !self.camera_keys().is_empty();
         self.log.detail("frame", format!("Frame {t}{}", if follow { " (camera follows keys)" } else { "" }));
         self.time = t;
         self.upload(&boxes);
