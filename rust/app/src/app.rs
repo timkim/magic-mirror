@@ -124,6 +124,8 @@ pub struct MirrorApp {
     /// The camera slot last loaded or stored (None = auto framed).
     pub slot: Option<i32>,
     pub storing: bool,
+    /// The Output panel under its toolbar button is open.
+    pub output_open: bool,
     pub palette_dirty: bool,
     pub materials_dirty: bool,
     pub cameras_dirty: bool,
@@ -208,6 +210,7 @@ impl MirrorApp {
             hdr_loading: None,
             slot: None,
             storing: false,
+            output_open: false,
             palette_dirty: false,
             materials_dirty: false,
             cameras_dirty: false,
