@@ -1315,12 +1315,10 @@ impl eframe::App for MirrorApp {
         self.handle_close(&ctx);
         self.keys(&ctx);
         // Selection changes become undo steps once the pointer is let go (a marquee drag is one).
-        if !ctx.input(|i| i.pointer.any_down()) {
-            if self.editor.record_selection() {
-                let objs = self.editor.objects();
-                let voxels = self.editor.selection.len();
-                self.log.detail("select", if self.editor.editing.is_some() { format!("Selected {voxels} voxels") } else { format!("Selected objects {objs:?}") });
-            }
+        if !ctx.input(|i| i.pointer.any_down()) && self.editor.record_selection() {
+            let objs = self.editor.objects();
+            let voxels = self.editor.selection.len();
+            self.log.detail("select", if self.editor.editing.is_some() { format!("Selected {voxels} voxels") } else { format!("Selected objects {objs:?}") });
         }
         // Tool calls from the assistant run here, between frames.
         for call in self.assistant.pending() {
