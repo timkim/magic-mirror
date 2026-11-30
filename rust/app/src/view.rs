@@ -278,13 +278,19 @@ impl MirrorApp {
 
     fn edit_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
         let arrows = if response.drag_started_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
-        // A model with voxel keys gets a key at this frame before its first change here, so the
-        // frames before keep their voxels.
+        // Every model has a voxel key at frame 0. A change at a frame without a key adds one there
+        // first, so the frames before keep their voxels; a change at a keyed frame says which key
+        // it changes.
         if self.editor.tool.changes_voxels() && !ui.input(|i| i.modifiers.alt) && (response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging())) {
             if let (Some(e), Some(s)) = (&self.editor.editing, &self.scene) {
                 let keys = crate::objects::voxel_keys(&s.baker.file, e.node);
-                if !keys.is_empty() && !keys.contains(&self.time) {
+                let t = self.time;
+                if keys.contains(&t) {
+                    self.say(format!("Changing the voxel key at frame {t}"));
+                } else if !keys.is_empty() || t != 0 {
                     self.voxel_key(true);
+                } else {
+                    self.say("Changing the voxels at frame 0 (the model's first voxel key)");
                 }
             }
         }

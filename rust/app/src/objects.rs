@@ -498,6 +498,27 @@ pub fn set_layer_hidden(file: &mut VoxFile, layer: i32, hidden: bool) {
 
 #[cfg(test)]
 mod tests {
+    /// Writes /tmp/voxel_keys_demo.vox (for checking in MagicaVoxel): the tallest model of
+    /// 01-diffuse.vox loses its top third at frame 10 and its top two thirds at frame 20.
+    #[test]
+    #[ignore]
+    fn make_voxel_key_demo() {
+        let bytes = std::fs::read("../../test-scenes/01-diffuse.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = children_at(&file, &[]).into_iter().filter(|&n| shape_of(&file, n).is_some()).max_by_key(|&n| file.models[voxel_model_at(&file, n, 0).unwrap()].size[2]).unwrap();
+        for (f, keep) in [(10, 2.0 / 3.0), (20, 1.0 / 3.0)] {
+            assert!(add_voxel_key(&mut file, node, f));
+            let m = voxel_model_at(&file, node, f).unwrap();
+            let h = file.models[m].size[2] as f64;
+            file.models[m].voxels.retain(|v| (v[2] as f64) < h * keep);
+        }
+        let changes = magic_prism::vox_write::Changes { graph: true, ..Default::default() };
+        std::fs::write("/tmp/voxel_keys_demo.vox", magic_prism::vox_write::save(&bytes, &file, &changes)).unwrap();
+        let back = magic_prism::vox::parse(&std::fs::read("/tmp/voxel_keys_demo.vox").unwrap()).unwrap();
+        assert_eq!(voxel_keys(&back, node), vec![0, 10, 20]);
+        println!("node {node}, models {:?}", (0..3).map(|i| back.models[voxel_model_at(&back, node, i * 10).unwrap()].voxels.len()).collect::<Vec<_>>());
+    }
+
     /// Voxel keys: the first key makes the model frame 0 and copies it at the new frame; edits
     /// to one frame's model leave the others; removing keys goes back to one still model.
     #[test]
