@@ -35,7 +35,8 @@ impl Grid {
 
     /// The lamp list for the path tracer (`lamps` in pathtrace.wgsl.ts): glowing voxels with at
     /// least one face open to air or a see-through voxel, picked in proportion to their power.
-    /// Entry 0 is (count, total power, 0, 0), then (cell x, y, z, cumulative power fraction).
+    /// Entry 0 is (count, total power, lamp tree start, 0), then (cell x, y, z, cumulative power
+    /// fraction), then the lamp tree (see `add_lamp_tree`).
     pub fn lamps(&self, materials: &[f32]) -> Vec<f32> {
         let mat = |i: u8| &materials[i as usize * 16..i as usize * 16 + 16];
         let mut power = [0f32; 256];
@@ -49,6 +50,7 @@ impl Grid {
         }
         let mut out = vec![0f32; 4];
         let mut total = 0f64;
+        let mut powers = vec![];
         const MAX: usize = 2_000_000;
         let [bx, by, bz] = self.bdims;
         'all: for k in 0..bz {
@@ -77,6 +79,7 @@ impl Grid {
                             continue;
                         }
                         total += power[id as usize] as f64;
+                        powers.push(power[id as usize]);
                         out.extend_from_slice(&[x as f32, y as f32, z as f32, total as f32]);
                         if out.len() / 4 > MAX {
                             break 'all;
@@ -95,6 +98,7 @@ impl Grid {
         }
         out[0] = n as f32;
         out[1] = total as f32;
+        add_lamp_tree(&mut out, &powers);
         out
     }
 
@@ -735,8 +739,111 @@ impl SceneBaker {
     }
 }
 
+/// A tree over the lamps of a lamp list, appended to it, so the tracer can pick lamps by how much
+/// they could light a point rather than by power alone. With thousands of small lamps, power alone
+/// rarely picks the few next to a surface, which then lights it in bright specks.
+///
+/// Each node is 3 entries: (box min cell, power), (box max cell, entry of the right child), (first
+/// cell of the right child, split axis), with the left child right after it. The lamps of a node
+/// are sorted by (cell[axis], cell[axis+1], cell[axis+2]) and split in half, so the tracer can find
+/// the way down to a given lamp by comparing its cell with the split cell. A leaf (one lamp) has
+/// axis -1 and its cell as the box. `out[2]` is the root's entry, left 0 when there are too many
+/// lamps (then the tracer picks by power).
+pub fn add_lamp_tree(out: &mut Vec<f32>, powers: &[f32]) {
+    let n = out[0] as usize;
+    if n == 0 || n > 1 << 20 || powers.len() != n {
+        return;
+    }
+    let cells: Vec<[i32; 3]> = (1..=n).map(|e| [0, 1, 2].map(|a| out[e * 4 + a] as i32)).collect();
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    let mut nodes: Vec<[f32; 12]> = Vec::with_capacity(2 * n);
+    let start = out.len() / 4;
+    build_lamp_node(&mut order, &cells, powers, &mut nodes, start);
+    out.reserve(nodes.len() * 12);
+    for nd in &nodes {
+        out.extend_from_slice(nd);
+    }
+    out[2] = start as f32;
+}
+
+fn build_lamp_node(r: &mut [u32], cells: &[[i32; 3]], powers: &[f32], nodes: &mut Vec<[f32; 12]>, start: usize) -> usize {
+    let me = nodes.len();
+    nodes.push([0.0; 12]);
+    let (mut lo, mut hi, mut power) = ([i32::MAX; 3], [i32::MIN; 3], 0f64);
+    for &i in r.iter() {
+        let c = cells[i as usize];
+        for a in 0..3 {
+            lo[a] = lo[a].min(c[a]);
+            hi[a] = hi[a].max(c[a]);
+        }
+        power += powers[i as usize] as f64;
+    }
+    let (lo, hi) = (lo.map(|v| v as f32), hi.map(|v| v as f32));
+    if r.len() == 1 {
+        nodes[me] = [lo[0], lo[1], lo[2], power as f32, hi[0], hi[1], hi[2], 0.0, lo[0], lo[1], lo[2], -1.0];
+        return start + me * 3;
+    }
+    let ext = [0, 1, 2].map(|a| hi[a] - lo[a]);
+    let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] { 0 } else if ext[1] >= ext[2] { 1 } else { 2 };
+    let key = |i: &u32| {
+        let c = cells[*i as usize];
+        (c[axis], c[(axis + 1) % 3], c[(axis + 2) % 3])
+    };
+    r.sort_unstable_by_key(key);
+    let mid = r.len() / 2;
+    let split = cells[r[mid] as usize].map(|v| v as f32);
+    let (left, right) = r.split_at_mut(mid);
+    build_lamp_node(left, cells, powers, nodes, start);
+    let right_entry = build_lamp_node(right, cells, powers, nodes, start);
+    nodes[me] = [lo[0], lo[1], lo[2], power as f32, hi[0], hi[1], hi[2], right_entry as f32, split[0], split[1], split[2], axis as f32];
+    start + me * 3
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lamp_tree_reaches_every_lamp() {
+        // A lamp list by hand: cells and powers, then the tree.
+        let mut out = vec![0f32; 4];
+        let mut powers = vec![];
+        let mut total = 0f64;
+        for z in (0..30).step_by(3) {
+            for y in (0..30).step_by(7) {
+                for x in (0..30).step_by(5) {
+                    let p = 1.0 + ((x + y + z) % 4) as f32;
+                    total += p as f64;
+                    powers.push(p);
+                    out.extend_from_slice(&[x as f32, y as f32, z as f32, total as f32]);
+                }
+            }
+        }
+        let n = powers.len();
+        out[0] = n as f32;
+        out[1] = total as f32;
+        super::add_lamp_tree(&mut out, &powers);
+        let root = out[2] as usize;
+        assert_eq!(root, n + 1);
+        assert!((out[root * 4 + 3] as f64 - total).abs() < 1e-3);
+        // The shader's walk (lampPick): right when the cell sorts at or after the split cell.
+        for e in 1..=n {
+            let c = [out[e * 4], out[e * 4 + 1], out[e * 4 + 2]];
+            let mut node = root;
+            while out[(node + 2) * 4 + 3] >= 0.0 {
+                let s = &out[(node + 2) * 4..(node + 2) * 4 + 3];
+                let a = out[(node + 2) * 4 + 3] as usize;
+                let key = |v: &[f32]| (v[a], v[(a + 1) % 3], v[(a + 2) % 3]);
+                node = if key(&c) >= key(s) { out[(node + 1) * 4 + 3] as usize } else { node + 3 };
+            }
+            assert_eq!(&out[node * 4..node * 4 + 3], &c);
+        }
+        for node in (root..out.len() / 4).step_by(3) {
+            if out[(node + 2) * 4 + 3] >= 0.0 {
+                let (l, r) = (node + 3, out[(node + 1) * 4 + 3] as usize);
+                assert!((out[node * 4 + 3] - out[l * 4 + 3] - out[r * 4 + 3]).abs() < 1e-3);
+            }
+        }
+    }
+
     use super::*;
 
     fn load(name: &str) -> VoxFile {

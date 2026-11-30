@@ -125,7 +125,8 @@ export class SparseGrid {
   /**
    * The lamp list for the path tracer (\`lamps\` in pathtrace.wgsl.ts): glowing voxels with at least
    * one face open to air or a see-through voxel, picked in proportion to their power. Entry 0 is
-   * (count, total power, 0, 0), then (cell x, y, z, cumulative power fraction). Same as Grid::lamps in Rust.
+   * (count, total power, lamp tree start, 0), then (cell x, y, z, cumulative power fraction), then
+   * the lamp tree (addLampTree). Same as Grid::lamps in Rust.
    */
   lamps(materials: Float32Array): Float32Array {
     const power = new Float32Array(256);
@@ -139,6 +140,7 @@ export class SparseGrid {
     }
     const out: number[] = [0, 0, 0, 0];
     let total = 0;
+    const powers: number[] = [];
     const MAX = 2_000_000;
     const [bx, by, bz] = this.bdims;
     const open = (x: number, y: number, z: number) => {
@@ -158,6 +160,7 @@ export class SparseGrid {
             const x = i * 8 + (v & 7), y = j * 8 + ((v >> 3) & 7), z = k * 8 + (v >> 6);
             if (!(open(x - 1, y, z) || open(x + 1, y, z) || open(x, y - 1, z) || open(x, y + 1, z) || open(x, y, z - 1) || open(x, y, z + 1))) continue;
             total += power[id];
+            powers.push(power[id]);
             out.push(x, y, z, total);
             if (out.length / 4 > MAX) break outer;
           }
@@ -167,6 +170,7 @@ export class SparseGrid {
     if (n > 0) out[out.length - 1] = 1;
     out[0] = n;
     out[1] = total;
+    addLampTree(out, Float32Array.from(powers));
     return new Float32Array(out);
   }
 
@@ -205,4 +209,55 @@ function fluxScale(flux: number): number {
   const f = Math.min(4, Math.max(0, flux));
   const i = Math.min(3, Math.floor(f));
   return 10 ** (t[i] + (t[i + 1] - t[i]) * (f - i));
+}
+
+/**
+ * A tree over the lamps of a lamp list, appended to it, so the tracer can pick lamps by how much
+ * they could light a point rather than by power alone (thousands of small lamps otherwise light
+ * nearby surfaces in bright specks). Each node is 3 entries: (box min cell, power), (box max cell,
+ * entry of the right child), (first cell of the right child, split axis), with the left child
+ * right after it. A node's lamps are sorted by (cell[axis], cell[axis+1], cell[axis+2]) and split
+ * in half; a leaf has axis -1. Sets out[2] to the root's entry (left 0 with too many lamps).
+ * Same as add_lamp_tree in Rust.
+ */
+export function addLampTree(out: number[], powers: Float32Array) {
+  const n = out[0];
+  if (n === 0 || n > 1 << 20 || powers.length !== n) return;
+  const cells: number[][] = [];
+  for (let e = 1; e <= n; e++) cells.push([out[e * 4], out[e * 4 + 1], out[e * 4 + 2]]);
+  const order = Array.from({ length: n }, (_, i) => i);
+  const nodes: number[][] = [];
+  const start = out.length / 4;
+  const build = (lo0: number, hi0: number): number => {
+    const me = nodes.length;
+    nodes.push([]);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    let power = 0;
+    for (let i = lo0; i < hi0; i++) {
+      const c = cells[order[i]];
+      for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], c[a]); hi[a] = Math.max(hi[a], c[a]); }
+      power += powers[order[i]];
+    }
+    if (hi0 - lo0 === 1) {
+      nodes[me] = [lo[0], lo[1], lo[2], power, hi[0], hi[1], hi[2], 0, lo[0], lo[1], lo[2], -1];
+      return start + me * 3;
+    }
+    const ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    const axis = ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : ext[1] >= ext[2] ? 1 : 2;
+    const [i, j, k] = [axis, (axis + 1) % 3, (axis + 2) % 3];
+    const part = order.slice(lo0, hi0).sort((p, q) => {
+      const a = cells[p], b = cells[q];
+      return a[i] - b[i] || a[j] - b[j] || a[k] - b[k];
+    });
+    for (let t = 0; t < part.length; t++) order[lo0 + t] = part[t];
+    const mid = lo0 + ((hi0 - lo0) >> 1);
+    const split = cells[order[mid]];
+    build(lo0, mid);
+    const right = build(mid, hi0);
+    nodes[me] = [lo[0], lo[1], lo[2], power, hi[0], hi[1], hi[2], right, split[0], split[1], split[2], axis];
+    return start + me * 3;
+  };
+  build(0, n);
+  for (const nd of nodes) for (const v of nd) out.push(v);
+  out[2] = start;
 }

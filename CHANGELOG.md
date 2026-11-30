@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.1
+
+- Fewer bright specks on surfaces lit by many small glowing voxels (fireworks, sparks). The
+  renderer used to pick which glowing voxel to aim at by brightness alone, so with thousands of
+  them it seldom picked the few right next to a surface. It now keeps them in a tree and picks
+  by how much each group could light the point, skipping groups behind the surface. In the
+  fireworks scene (about 14,000 glowing voxels) noise on the teeth and the box below fell by
+  about a third at the same sample count, at about 10% more render time.
+- Surfaces near glowing voxels come out slightly brighter (a few percent): the per-sample
+  firefly limit cuts less light now that those samples are less extreme.
+
 ## 0.4.0
 
 Voxel editing rebuilt to work like MagicaVoxel's brush panel.

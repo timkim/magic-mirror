@@ -495,22 +495,87 @@ fn facingFaces(c: vec3f, p: vec3f) -> vec2u {
   return vec2u(mask, countOneBits(mask));
 }
 // Solid-angle pdf of picking a point on lamp voxel id (centre c) seen from p across face normal n at distance t.
-fn lampPdf(id: u32, c: vec3f, p: vec3f, n: vec3f, l: vec3f, t: f32) -> f32 {
-  let k = facingFaces(c, p).y;
+fn lampPdf(id: u32, cell: vec3f, p: vec3f, sn: vec3f, n: vec3f, l: vec3f, t: f32) -> f32 {
+  let k = facingFaces(P.gridOrigin.xyz + cell + vec3f(0.5), p).y;
   let cosL = abs(dot(l, n));
   if (k == 0u || cosL < 1e-4) { return 0.0; }
-  return lampPower(mats[id]) / max(lamps[0].y, 1e-20) / f32(k) * t * t / cosL;
+  return lampPick(cell, id, p, sn) / f32(k) * t * t / cosL;
+}
+
+// The lamp tree (Grid::lamps / add_lamp_tree): picks lamps by how much they could light a point p
+// on a surface facing sn. Without one (too many lamps), lamps are picked by power.
+fn lampTree() -> u32 { return u32(lamps[0].z); }
+// How much the lamps of a tree node could light p: none if they are all behind the surface.
+fn lampImportance(node: u32, p: vec3f, sn: vec3f) -> f32 {
+  let a = lamps[node];
+  let lo = P.gridOrigin.xyz + a.xyz;
+  let hi = P.gridOrigin.xyz + lamps[node + 1u].xyz + vec3f(1.0);
+  if (dot(select(lo, hi, sn > vec3f(0.0)) - p, sn) <= 0.0) { return 0.0; }
+  let d = 0.5 * (lo + hi) - p;
+  let r2 = 0.25 * dot(hi - lo, hi - lo);
+  let d2 = dot(d, d);
+  // The most the surface's cosine can be towards any point of the box.
+  var cosBound = 1.0;
+  if (d2 > r2) {
+    let cosT = clamp(dot(d, sn) * inverseSqrt(d2), -1.0, 1.0);
+    let sinT = sqrt(1.0 - cosT * cosT);
+    let sinA = sqrt(r2 / d2); let cosA = sqrt(1.0 - r2 / d2);
+    // cos(max(θ - α, 0))
+    cosBound = select(cosT * cosA + sinT * sinA, 1.0, cosT > cosA);
+  }
+  return a.w * max(cosBound, 0.0) / max(d2, r2);
+}
+// Whether cell c sorts at or after the split cell s along axis a (see add_lamp_tree).
+fn lampGoesRight(c: vec3f, s: vec3f, a: u32) -> bool {
+  let i = a; let j = (a + 1u) % 3u; let k = (a + 2u) % 3u;
+  if (c[i] != s[i]) { return c[i] > s[i]; }
+  if (c[j] != s[j]) { return c[j] > s[j]; }
+  return c[k] >= s[k];
+}
+// The chance that sampleLamp(p, sn) picks the lamp in grid cell \`cell\` (material id).
+fn lampPick(cell: vec3f, id: u32, p: vec3f, sn: vec3f) -> f32 {
+  var node = lampTree();
+  if (node == 0u) { return lampPower(mats[id]) / max(lamps[0].y, 1e-20); }
+  var pick = 1.0;
+  for (var depth = 0; depth < 64; depth++) {
+    let s = lamps[node + 2u];
+    if (s.w < 0.0) { return select(0.0, pick, all(lamps[node].xyz == cell)); }
+    let left = node + 3u;
+    let right = u32(lamps[node + 1u].w);
+    let il = lampImportance(left, p, sn);
+    let ir = lampImportance(right, p, sn);
+    if (il + ir <= 0.0) { return 0.0; }
+    if (lampGoesRight(cell, s.xyz, u32(s.w))) { pick *= ir / (il + ir); node = right; } else { pick *= il / (il + ir); node = left; }
+  }
+  return 0.0;
 }
 // Pick a lamp by power and a point on one of its faces that faces p: (direction, distance), id and pdf.
 struct LampSample { dir: vec3f, dist: f32, id: u32, pdf: f32, radiance: vec3f };
-fn sampleLamp(p: vec3f) -> LampSample {
+fn sampleLamp(p: vec3f, sn: vec3f) -> LampSample {
   var out: LampSample;
   out.pdf = 0.0;
-  let n = lampCount();
-  let u = rand();
-  var lo = 1u; var hi = n;
-  while (lo < hi) { let mid = (lo + hi) >> 1u; if (lamps[mid].w < u) { lo = mid + 1u; } else { hi = mid; } }
-  let cell = lamps[min(lo, n)].xyz;
+  var cell: vec3f;
+  var node = lampTree();
+  if (node != 0u) {
+    for (var depth = 0; depth < 64; depth++) {
+      let s = lamps[node + 2u];
+      if (s.w < 0.0) { break; }
+      let left = node + 3u;
+      let right = u32(lamps[node + 1u].w);
+      let il = lampImportance(left, p, sn);
+      let ir = lampImportance(right, p, sn);
+      if (il + ir <= 0.0) { return out; }
+      node = select(left, right, rand() * (il + ir) >= il);
+    }
+    if (lamps[node + 2u].w >= 0.0) { return out; }
+    cell = lamps[node].xyz;
+  } else {
+    let n = lampCount();
+    let u = rand();
+    var lo = 1u; var hi = n;
+    while (lo < hi) { let mid = (lo + hi) >> 1u; if (lamps[mid].w < u) { lo = mid + 1u; } else { hi = mid; } }
+    cell = lamps[min(lo, n)].xyz;
+  }
   let c = P.gridOrigin.xyz + cell + vec3f(0.5);
   let f = facingFaces(c, p);
   if (f.y == 0u) { return out; }
@@ -531,7 +596,7 @@ fn sampleLamp(p: vec3f) -> LampSample {
   let id = brickVoxelAt(vec3i(cell));
   if (id == 0u) { return out; }
   out.dir = l; out.dist = t; out.id = id;
-  out.pdf = lampPdf(id, c, p, nrm, l, t);
+  out.pdf = lampPdf(id, cell, p, sn, nrm, l, t);
   out.radiance = lampRadiance(mats[id]);
   return out;
 }
@@ -605,6 +670,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var neeLamp = false;      // light from a lamp voxel (blocked by any voxel)
   var neeMax = BIG;         // how far the shadow ray goes
   var diffuseOrigin = vec3f(BIG); // where the last diffuse bounce left from (lamp MIS)
+  var diffuseNormal = vec3f(0.0, 0.0, 1.0);
   var lampChance = 0.0;     // chance that bounce sampled a lamp directly (0 = it didn't)
   var done = false;
   var bounce = 0u;
@@ -755,7 +821,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       // weigh the two (power heuristic).
       var w = 1.0;
       if (lampChance > 0.0 && inside == 0u && all(ro == diffuseOrigin) && lastDiffusePdf > 0.0) {
-        let lp = lampChance * lampPdf(h.id, P.gridOrigin.xyz + floor(hp - h.n * 0.5 - P.gridOrigin.xyz) + vec3f(0.5), ro, h.n, rd, h.t);
+        let lp = lampChance * lampPdf(h.id, floor(hp - h.n * 0.5 - P.gridOrigin.xyz), ro, diffuseNormal, h.n, rd, h.t);
         w = lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + lp * lp);
       }
       // Light from a lamp reaching a surface is direct light there, like the sun's: the energy
@@ -826,7 +892,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       let pickLamp = useLamps && pick == kinds - 1u;
       lampChance = select(0.0, 1.0 / weight, useLamps && !done);
       if (pickLamp) {
-        let ls = sampleLamp(p);
+        let ls = sampleLamp(p, h.n);
         let ndl = dot(h.n, ls.dir);
         if (ls.pdf > 0.0 && ndl > 0.0) {
           let bsdfPdf = ndl / PI;
@@ -857,6 +923,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       throughput *= albedo;
       ro = p; rd = cosineHemisphere(h.n);
       diffuseOrigin = p;
+      diffuseNormal = h.n;
       lastDiffusePdf = max(dot(rd, h.n), 0.0) / PI;
     }
 
