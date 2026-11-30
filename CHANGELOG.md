@@ -1,9 +1,15 @@
 # Changelog
 
+## 0.3.3
+
+- HDR skies were mirrored left to right compared with MagicaVoxel; now they line up exactly
+  (checked against its render from the same camera).
+- The sky behind the scene is shown at the HDR's own brightness again: 0.3.2's 1/π came from a
+  comparison where the mirrored sky put a different part of it in view.
+
 ## 0.3.2
 
-- HDR skies: full resolution up to 4096 wide and filtered (they showed as blocks), shown behind the
-  scene at 1/π of the light they give, as MagicaVoxel does.
+- HDR skies: full resolution up to 4096 wide and filtered (they showed as blocks).
 - Colours picked in MagicaVoxel for the sun, sky, ground, fog and background are read as linear
   light (a pink sun on a lavender ground came out pale and green).
 - Bloom stretch read from MagicaVoxel: its 0 is a round glow (the sun was smeared into a streak).

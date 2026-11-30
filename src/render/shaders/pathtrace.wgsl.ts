@@ -317,13 +317,11 @@ fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
 }
 
 // ---------- sky ----------
-// An HDR sky lights the scene at its pixel values × intensity, but MagicaVoxel shows it behind the
-// scene at about 1/π of that (fitted against its render of one scene). TODO(match): more scenes.
-const HDR_SCALE = 0.318309886;
-const HDR_LIGHT = 1.0;
+// An HDR sky lights the scene, and shows behind it, at its pixel values × intensity: matched
+// against MagicaVoxel's render of vhs.vox with PaintedSky_Day.hdr from the same camera.
 fn envLookup(rd: vec3f) -> vec3f {
   let size = vec2i(textureDimensions(envTex));
-  let u = fract(atan2(rd.y, rd.x) / (2.0 * PI) + 0.5 + P.env.z / (2.0 * PI));
+  let u = fract(atan2(-rd.y, rd.x) / (2.0 * PI) + 0.5 + P.env.z / (2.0 * PI));
   let v = acos(clamp(rd.z, -1.0, 1.0)) / PI;
   // Bilinear, wrapping around in u (a nearest lookup showed the pixels as blocks).
   let p = vec2f(u, v) * vec2f(size) - 0.5;
@@ -335,7 +333,7 @@ fn envLookup(rd: vec3f) -> vec3f {
   let y1 = clamp(i.y + 1, 0, size.y - 1);
   let c = mix(mix(textureLoad(envTex, vec2i(x0, y0), 0).rgb, textureLoad(envTex, vec2i(x1, y0), 0).rgb, f.x),
               mix(textureLoad(envTex, vec2i(x0, y1), 0).rgb, textureLoad(envTex, vec2i(x1, y1), 0).rgb, f.x), f.y);
-  return c * P.env.y * HDR_LIGHT;
+  return c * P.env.y;
 }
 
 // Single-scattering sky: Rayleigh + Mie, thicker towards the horizon.
@@ -374,12 +372,13 @@ fn searchCdf(start: u32, count: u32, u: f32) -> u32 {
 fn envDir(u: f32, v: f32) -> vec3f {
   let phi = (u - 0.5 - P.env.z / (2.0 * PI)) * 2.0 * PI;
   let theta = v * PI;
-  return vec3f(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
+  // y is negated: MagicaVoxel's HDR skies wrap the other way round (compared with its renders).
+  return vec3f(sin(theta) * cos(phi), -sin(theta) * sin(phi), cos(theta));
 }
 
 fn envPdf(rd: vec3f) -> f32 {
   let w = P.envSample.x; let h = P.envSample.y;
-  let u = fract(atan2(rd.y, rd.x) / (2.0 * PI) + 0.5 + P.env.z / (2.0 * PI));
+  let u = fract(atan2(-rd.y, rd.x) / (2.0 * PI) + 0.5 + P.env.z / (2.0 * PI));
   let v = acos(clamp(rd.z, -1.0, 1.0)) / PI;
   let x = min(u32(u * f32(w)), w - 1u);
   let y = min(u32(v * f32(h)), h - 1u);
@@ -410,7 +409,6 @@ fn skyRadiance(rd: vec3f) -> vec3f {
 fn backgroundRadiance(rd: vec3f) -> vec3f {
   if (P.bgColor.w > 0.5) { return P.bgColor.rgb; }
   var c = skyRadiance(rd);
-  if (P.env.x > 1.5) { c *= HDR_SCALE / HDR_LIGHT; }
   // MagicaVoxel shows a uniform sky a little darker than the light it gives (fitted).
   if (P.env.x < 0.5) { c *= 0.83; }
   if (P.extra.z > 0.5 && dot(rd, P.sunDir.xyz) > P.sunDir.w) {
