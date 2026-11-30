@@ -1,5 +1,7 @@
-// Bloom: downsample the averaged image to quarter resolution (keeping only light above the
-// threshold), then blur it horizontally and vertically. The present pass mixes it back in.
+// Bloom, fitted against MagicaVoxel (lamp-test.vox with and without bloom): downsample the averaged
+// image to quarter resolution, keeping the light above the threshold (by brightness, in its own
+// colour), then add up seven blurs of it, each twice as wide as the last, equally weighted. That
+// gives MagicaVoxel's glow: bright near the light with a long, faint tail. The present pass adds it.
 
 export const BLOOM_WGSL = /* wgsl */ `
 struct Bloom {
@@ -16,6 +18,7 @@ struct Bloom {
 @group(0) @binding(1) var<storage, read> accum: array<vec4f>;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var src: texture_2d<f32>;
+@group(0) @binding(4) var prev: texture_2d<f32>;
 
 @compute @workgroup_size(8, 8)
 fn prep(@builtin(global_invocation_id) gid: vec3u) {
@@ -35,7 +38,8 @@ fn prep(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   c = c / (n * max(B.samples, 1.0)) * B.exposure;
-  c = max(c - vec3f(B.threshold), vec3f(0.0));
+  let lum = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+  c = c * max(lum - B.threshold, 0.0) / max(lum, 1e-6);
   textureStore(dst, gid.xy, vec4f(min(c, vec3f(64.0)), 1.0));
 }
 
@@ -54,5 +58,15 @@ fn blur(@builtin(global_invocation_id) gid: vec3u) {
     wsum += w;
   }
   textureStore(dst, gid.xy, vec4f(c / wsum, 1.0));
+}
+
+// One level of the sum: dst = prev + src × weight (radius holds the weight; a negative weight
+// starts the sum, ignoring prev).
+@compute @workgroup_size(8, 8)
+fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= B.dstSize.x || gid.y >= B.dstSize.y) { return; }
+  let c = textureLoad(src, vec2i(gid.xy), 0).rgb * abs(B.radius);
+  let p = select(textureLoad(prev, vec2i(gid.xy), 0).rgb, vec3f(0.0), B.radius < 0.0);
+  textureStore(dst, gid.xy, vec4f(c + p, 1.0));
 }
 `;

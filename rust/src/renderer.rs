@@ -24,7 +24,9 @@ pub struct Renderer {
     bloom_blur: wgpu::ComputePipeline,
     params: wgpu::Buffer,
     post: wgpu::Buffer,
-    bloom_uniforms: [wgpu::Buffer; 3],
+    /// One per bloom pass: prep, then (blur across, blur down, add) per level.
+    bloom_uniforms: Vec<wgpu::Buffer>,
+    bloom_acc: wgpu::ComputePipeline,
     materials: wgpu::Buffer,
     sampler: wgpu::Sampler,
     /// Voxel bricks and the brick map pointing into them (see scene::Grid).
@@ -48,6 +50,9 @@ pub struct Renderer {
     dn_uniforms: Vec<wgpu::Buffer>,
     bloom_a: Option<wgpu::Texture>,
     bloom_b: Option<wgpu::Texture>,
+    /// The bloom sum, ping-ponged; the last level always lands in `bloom_d`.
+    bloom_c: Option<wgpu::Texture>,
+    bloom_d: Option<wgpu::Texture>,
     target: Option<wgpu::Texture>,
     // Model view (preview.wgsl.ts): one flat-shaded pass at the window's size.
     preview: wgpu::ComputePipeline,
@@ -182,7 +187,8 @@ impl Renderer {
         let preview_params = uniform(PARAMS_BYTES);
         let focus = uniform(32);
         let post = uniform(32);
-        let bloom_uniforms = [uniform(48), uniform(48), uniform(48)];
+        let bloom_uniforms: Vec<wgpu::Buffer> = (0..1 + 3 * BLOOM_LEVELS).map(|_| uniform(48)).collect();
+        let bloom_acc = compute("accumulate");
         let dn_uniforms = (0..DENOISE_PASSES + 2).map(|_| uniform(32)).collect();
         let materials = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("materials"),
@@ -218,6 +224,7 @@ impl Renderer {
             params,
             post,
             bloom_uniforms,
+            bloom_acc,
             materials,
             sampler,
             pool: None,
@@ -234,6 +241,8 @@ impl Renderer {
             dn_uniforms,
             bloom_a: None,
             bloom_b: None,
+            bloom_c: None,
+            bloom_d: None,
             target: None,
             preview,
             preview_params,
@@ -448,6 +457,8 @@ impl Renderer {
         let bloom_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
         self.bloom_a = Some(tex("bloom a", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
         self.bloom_b = Some(tex("bloom b", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
+        self.bloom_c = Some(tex("bloom c", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
+        self.bloom_d = Some(tex("bloom d", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
         self.target = Some(output_texture(&self.device, "output", width, height));
         self.samples = 0;
     }
@@ -571,21 +582,21 @@ impl Renderer {
         pass.dispatch_workgroups(wg.0, wg.1, 1);
     }
 
+    /// Bloom (see bloom.wgsl.ts): threshold to quarter resolution in `a`, then for each level
+    /// blur `a` a little wider (across into `b`, down back into `a`) and add it to the sum, which
+    /// ping-pongs between `c` and `d` and ends in `d`.
     fn encode_bloom(&self, enc: &mut wgpu::CommandEncoder, p: &Post, source: &wgpu::Buffer, samples: f32) {
         let (a, b) = (self.bloom_a.as_ref().unwrap(), self.bloom_b.as_ref().unwrap());
+        let (c, d) = (self.bloom_c.as_ref().unwrap(), self.bloom_d.as_ref().unwrap());
         let (bw, bh) = (a.width(), a.height());
-        let r = p.bloom_scale * bh as f64 * 0.25;
-        let (rx, ry) = (r * 2.0 * p.bloom_aspect, r * 2.0 * (1.0 - p.bloom_aspect));
         let write = |i: usize, radius: f64, dir: [f32; 2]| {
             let mut buf = [0u8; 48];
             buf[0..16].copy_from_slice(bytemuck::cast_slice(&[self.width, self.height, bw, bh]));
             buf[16..40].copy_from_slice(bytemuck::cast_slice(&[samples, p.exposure as f32, p.bloom_threshold as f32, radius as f32, dir[0], dir[1]]));
             self.queue.write_buffer(&self.bloom_uniforms[i], 0, &buf);
         };
-        write(0, 0.0, [0.0, 0.0]);
-        write(1, rx, [1.0, 0.0]);
-        write(2, ry, [0.0, 1.0]);
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        write(0, 0.0, [0.0, 0.0]);
         let prep = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.bloom_prep.get_bind_group_layout(0),
@@ -606,18 +617,46 @@ impl Renderer {
                 ],
             })
         };
-        let h = blur(&self.bloom_uniforms[1], b, a);
-        let v = blur(&self.bloom_uniforms[2], a, b);
+        let add = |u: &wgpu::Buffer, dst: &wgpu::Texture, prev: &wgpu::Texture| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.bloom_acc.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view(dst)) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view(a)) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view(prev)) },
+                ],
+            })
+        };
+        let mut groups = vec![];
+        for (k, (sx, sy)) in bloom_steps(p.bloom_scale, p.bloom_aspect, bh).into_iter().enumerate() {
+            let (rx, sxs) = stride(sx);
+            let (ry, sys) = stride(sy);
+            let u = 1 + 3 * k;
+            write(u, rx, [sxs, 0.0]);
+            write(u + 1, ry, [0.0, sys]);
+            // The first level starts the sum (negative weight); the last one ends in d.
+            let w = BLOOM_WEIGHT * BLOOM_GAIN[k];
+            write(u + 2, if k == 0 { -w } else { w }, [0.0, 0.0]);
+            let (dst, prev) = if (BLOOM_LEVELS - 1 - k) % 2 == 0 { (d, c) } else { (c, d) };
+            groups.push((blur(&self.bloom_uniforms[u], b, a), blur(&self.bloom_uniforms[u + 1], a, b), add(&self.bloom_uniforms[u + 2], dst, prev)));
+        }
         let mut pass = enc.begin_compute_pass(&Default::default());
         let wg = (bw.div_ceil(8), bh.div_ceil(8));
         pass.set_pipeline(&self.bloom_prep);
         pass.set_bind_group(0, &prep, &[]);
         pass.dispatch_workgroups(wg.0, wg.1, 1);
-        pass.set_pipeline(&self.bloom_blur);
-        pass.set_bind_group(0, &h, &[]);
-        pass.dispatch_workgroups(wg.0, wg.1, 1);
-        pass.set_bind_group(0, &v, &[]);
-        pass.dispatch_workgroups(wg.0, wg.1, 1);
+        for (h, v, acc) in &groups {
+            pass.set_pipeline(&self.bloom_blur);
+            pass.set_bind_group(0, h, &[]);
+            pass.dispatch_workgroups(wg.0, wg.1, 1);
+            pass.set_bind_group(0, v, &[]);
+            pass.dispatch_workgroups(wg.0, wg.1, 1);
+            pass.set_pipeline(&self.bloom_acc);
+            pass.set_bind_group(0, acc, &[]);
+            pass.dispatch_workgroups(wg.0, wg.1, 1);
+        }
     }
 
     /// Tone-map the current average into the output texture (see `output_view`).
@@ -650,7 +689,7 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.post.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: source.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.bloom_a.as_ref().unwrap().create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.bloom_d.as_ref().unwrap().create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
@@ -773,7 +812,7 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.post.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.bloom_a.as_ref().unwrap().create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.bloom_d.as_ref().unwrap().create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
@@ -833,4 +872,61 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
         w.write_image_data(rgba).map_err(|e| e.to_string())?;
     }
     Ok(out)
+}
+
+/// Bloom levels and their weights, fitted against MagicaVoxel renders with and without bloom:
+/// the shape (more in the wide levels than the tight ones) from lamp-test.vox and vhs.vox, the
+/// strength from vhs.vox, whose bloom settings are known.
+const BLOOM_LEVELS: usize = 7;
+const BLOOM_WEIGHT: f64 = 0.005;
+const BLOOM_GAIN: [f64; BLOOM_LEVELS] = [1.0, 1.0, 1.5, 2.5, 3.5, 3.5, 2.0];
+
+/// For each bloom level, the extra blur (Gaussian sigma across and down, in quarter-res pixels)
+/// that takes the previous level to this one: sigmas double per level from scale × 0.107 × height.
+/// Aspect 0.5 is round; higher is wider.
+fn bloom_steps(scale: f64, aspect: f64, height: u32) -> Vec<(f64, f64)> {
+    let base = (scale * 0.107 * height as f64).max(0.5);
+    let mut prev = 0.0f64;
+    (0..BLOOM_LEVELS)
+        .map(|k| {
+            let s = base * 2f64.powi(k as i32);
+            let inc = (s * s - prev * prev).max(0.0).sqrt();
+            prev = s;
+            (inc * 2.0 * aspect, inc * 2.0 * (1.0 - aspect))
+        })
+        .collect()
+}
+
+/// The blur shader takes a radius (2 × sigma) of at most 48 taps: wider blurs step over pixels.
+fn stride(sigma: f64) -> (f64, f32) {
+    let r = sigma * 2.0;
+    let step = (r / 48.0).ceil().max(1.0);
+    (r / step, step as f32)
+}
+
+#[cfg(test)]
+mod bloom_tests {
+    use super::*;
+
+    #[test]
+    fn bloom_levels_double_and_round_glows_are_round() {
+        let steps = bloom_steps(0.03, 0.5, 480);
+        assert_eq!(steps.len(), BLOOM_LEVELS);
+        // Adding the extra blurs gives sigmas that double per level.
+        let mut total = 0.0;
+        for (k, (sx, sy)) in steps.iter().enumerate() {
+            assert!((sx - sy).abs() < 1e-9);
+            total += sx * sx;
+            let want = 0.03 * 0.107 * 480.0 * 2f64.powi(k as i32);
+            assert!((total.sqrt() - want).abs() < 1e-6, "level {k}");
+        }
+    }
+
+    #[test]
+    fn wide_blurs_step_over_pixels() {
+        assert_eq!(stride(10.0), (20.0, 1.0));
+        let (r, step) = stride(96.0);
+        assert_eq!(step, 4.0);
+        assert!((r * step as f64 - 192.0).abs() < 1e-9 && r <= 48.0);
+    }
 }

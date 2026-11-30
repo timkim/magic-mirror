@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.5
+
+- Bloom is closer to MagicaVoxel's: a wide, soft glow built from seven blurs, each twice as wide
+  as the last, instead of one blur. The shape was fitted to MagicaVoxel's renders of lamp-test.vox
+  and vhs.vox with and without bloom, the strength to vhs.vox. Only light brighter than the
+  threshold glows, measured by brightness rather than per colour channel, so saturated lamps
+  (like the pink one in lamp-test.vox) glow less, as in MagicaVoxel.
+- Fixed the web app's import of MagicaVoxel's bloom aspect (it failed on files with bloom).
+
 ## 0.3.4
 
 - Glowing voxels follow MagicaVoxel's Power (_flux) curve, measured from its renders of the same

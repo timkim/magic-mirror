@@ -95,6 +95,7 @@ export class Renderer {
   private presentPipeline: GPURenderPipeline;
   private bloomPrep: GPUComputePipeline;
   private bloomBlur: GPUComputePipeline;
+  private bloomAcc: GPUComputePipeline;
   private params: GPUBuffer;
   private post: GPUBuffer;
   private bloomUniforms: GPUBuffer[];
@@ -112,9 +113,14 @@ export class Renderer {
   private accum: GPUBuffer | null = null;
   private bloomA: GPUTexture | null = null;
   private bloomB: GPUTexture | null = null;
+  /** The bloom sum, ping-ponged; the last level always lands in bloomD. */
+  private bloomC: GPUTexture | null = null;
+  private bloomD: GPUTexture | null = null;
   private traceGroup: GPUBindGroup | null = null;
   private presentGroup: GPUBindGroup | null = null;
   private bloomGroups: GPUBindGroup[] = [];
+  /** Per bloom level: blur across, blur down, add to the sum. */
+  private bloomLevels: [GPUBindGroup, GPUBindGroup, GPUBindGroup][] = [];
   // Denoiser: first-hit guides, two ping-pong buffers, one uniform buffer per pass.
   private feat: GPUBuffer | null = null;
   private pingA: GPUBuffer | null = null;
@@ -172,6 +178,7 @@ export class Renderer {
     const bloomShader = device.createShaderModule({ label: 'bloom', code: BLOOM_WGSL });
     this.bloomPrep = device.createComputePipeline({ label: 'bloom-prep', layout: 'auto', compute: { module: bloomShader, entryPoint: 'prep' } });
     this.bloomBlur = device.createComputePipeline({ label: 'bloom-blur', layout: 'auto', compute: { module: bloomShader, entryPoint: 'blur' } });
+    this.bloomAcc = device.createComputePipeline({ label: 'bloom-acc', layout: 'auto', compute: { module: bloomShader, entryPoint: 'accumulate' } });
     const dn = device.createShaderModule({ label: 'denoise', code: DENOISE_WGSL });
     const S = GPUShaderStage.COMPUTE;
     this.denoiseLayout = device.createBindGroupLayout({
@@ -194,7 +201,7 @@ export class Renderer {
     this.previewParams = device.createBuffer({ size: PARAMS_BYTES, usage: U.UNIFORM | U.COPY_DST });
     this.previewFocus = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
     this.post = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
-    this.bloomUniforms = [0, 1, 2].map(() => device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST }));
+    this.bloomUniforms = Array.from({ length: 1 + 3 * BLOOM_LEVELS }, () => device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST }));
     this.materials = device.createBuffer({ size: 256 * 64, usage: U.STORAGE | U.COPY_DST });
     this.lamps = device.createBuffer({ label: 'lamps', size: 16, usage: U.STORAGE | U.COPY_DST });
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
@@ -339,10 +346,14 @@ export class Renderer {
     this.pingB = this.device.createBuffer({ size: width * height * 16, usage: GPUBufferUsage.STORAGE });
     this.bloomA?.destroy();
     this.bloomB?.destroy();
+    this.bloomC?.destroy();
+    this.bloomD?.destroy();
     const bw = Math.max(1, Math.ceil(width / 4)), bh = Math.max(1, Math.ceil(height / 4));
     const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
     this.bloomA = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
     this.bloomB = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
+    this.bloomC = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
+    this.bloomD = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
     this.rebind();
     this.reset();
   }
@@ -364,7 +375,7 @@ export class Renderer {
 
   private rebind() {
     if (!this.previewBuf) this.resizeModel(this.width || 1, this.height || 1);
-    if (!this.pool || !this.brickTex || !this.accum || !this.bloomA || !this.bloomB || !this.feat || !this.pingA || !this.pingB) return;
+    if (!this.pool || !this.brickTex || !this.accum || !this.bloomA || !this.bloomB || !this.bloomC || !this.bloomD || !this.feat || !this.pingA || !this.pingB) return;
     const d = this.device;
     this.traceGroup = d.createBindGroup({
       layout: this.tracePipeline.getBindGroupLayout(0),
@@ -407,7 +418,7 @@ export class Renderer {
       entries: [
         { binding: 0, resource: { buffer: this.post } },
         { binding: 1, resource: { buffer: this.accum } },
-        { binding: 2, resource: this.bloomA.createView() },
+        { binding: 2, resource: this.bloomD.createView() },
         { binding: 3, resource: this.sampler },
       ],
     });
@@ -427,7 +438,7 @@ export class Renderer {
       entries: [
         { binding: 0, resource: { buffer: this.post } },
         { binding: 1, resource: { buffer: this.previewBuf! } },
-        { binding: 2, resource: this.bloomA.createView() },
+        { binding: 2, resource: this.bloomD.createView() },
         { binding: 3, resource: this.sampler },
       ],
     });
@@ -436,7 +447,7 @@ export class Renderer {
       entries: [
         { binding: 0, resource: { buffer: this.post } },
         { binding: 1, resource: { buffer: this.denoised } },
-        { binding: 2, resource: this.bloomA.createView() },
+        { binding: 2, resource: this.bloomD.createView() },
         { binding: 3, resource: this.sampler },
       ],
     });
@@ -457,23 +468,31 @@ export class Renderer {
           { binding: 2, resource: this.bloomA.createView() },
         ],
       }),
-      d.createBindGroup({
-        layout: this.bloomBlur.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: this.bloomUniforms[1] } },
-          { binding: 2, resource: this.bloomB.createView() },
-          { binding: 3, resource: this.bloomA.createView() },
-        ],
-      }),
-      d.createBindGroup({
-        layout: this.bloomBlur.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: this.bloomUniforms[2] } },
-          { binding: 2, resource: this.bloomA.createView() },
-          { binding: 3, resource: this.bloomB.createView() },
-        ],
-      }),
     ];
+    const BA = this.bloomA, BB = this.bloomB, C = this.bloomC, D = this.bloomD;
+    const blur = (i: number, dst: GPUTexture, src: GPUTexture) => d.createBindGroup({
+      layout: this.bloomBlur.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.bloomUniforms[i] } },
+        { binding: 2, resource: dst.createView() },
+        { binding: 3, resource: src.createView() },
+      ],
+    });
+    this.bloomLevels = [];
+    for (let k = 0; k < BLOOM_LEVELS; k++) {
+      const u = 1 + 3 * k;
+      // The sum ping-pongs so that the last level ends in D.
+      const [dst, prev] = (BLOOM_LEVELS - 1 - k) % 2 === 0 ? [D, C] : [C, D];
+      this.bloomLevels.push([blur(u, BB, BA), blur(u + 1, BA, BB), d.createBindGroup({
+        layout: this.bloomAcc.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.bloomUniforms[u + 2] } },
+          { binding: 2, resource: dst.createView() },
+          { binding: 3, resource: BA.createView() },
+          { binding: 4, resource: prev.createView() },
+        ],
+      })]);
+    }
   }
 
   private writeParams(target: GPUBuffer, size: [number, number] = [this.width, this.height]) {
@@ -552,10 +571,10 @@ export class Renderer {
     pass.end();
   }
 
+  /** Bloom (see bloom.wgsl.ts): threshold to quarter resolution, then for each level blur a
+   *  little wider and add it to the sum. Mirrors encode_bloom in rust/src/renderer.rs. */
   private encodeBloom(encoder: GPUCommandEncoder, post: PostParams, samples: number) {
     const bw = this.bloomA!.width, bh = this.bloomA!.height;
-    const r = post.bloomScale * bh * 0.25;
-    const rx = r * 2 * post.bloomAspect, ry = r * 2 * (1 - post.bloomAspect);
     const write = (i: number, radius: number, dir: [number, number]) => {
       const buf = new ArrayBuffer(48);
       const u = new Uint32Array(buf), f = new Float32Array(buf);
@@ -564,18 +583,28 @@ export class Renderer {
       this.device.queue.writeBuffer(this.bloomUniforms[i], 0, buf);
     };
     write(0, 0, [0, 0]);
-    write(1, rx, [1, 0]);
-    write(2, ry, [0, 1]);
+    bloomSteps(post.bloomScale, post.bloomAspect, bh).forEach(([sx, sy], k) => {
+      const [rx, stepX] = bloomStride(sx), [ry, stepY] = bloomStride(sy);
+      write(1 + 3 * k, rx, [stepX, 0]);
+      write(2 + 3 * k, ry, [0, stepY]);
+      const w = BLOOM_WEIGHT * BLOOM_GAIN[k];
+      write(3 + 3 * k, k === 0 ? -w : w, [0, 0]);
+    });
     const pass = encoder.beginComputePass();
     const wg: [number, number] = [Math.ceil(bw / 8), Math.ceil(bh / 8)];
     pass.setPipeline(this.bloomPrep);
     pass.setBindGroup(0, post.denoise > 0 ? this.bloomPrepDenoised! : this.bloomGroups[0]);
     pass.dispatchWorkgroups(...wg);
-    pass.setPipeline(this.bloomBlur);
-    pass.setBindGroup(0, this.bloomGroups[1]); // A → B horizontally
-    pass.dispatchWorkgroups(...wg);
-    pass.setBindGroup(0, this.bloomGroups[2]); // B → A vertically
-    pass.dispatchWorkgroups(...wg);
+    for (const [h, v, acc] of this.bloomLevels) {
+      pass.setPipeline(this.bloomBlur);
+      pass.setBindGroup(0, h);
+      pass.dispatchWorkgroups(...wg);
+      pass.setBindGroup(0, v);
+      pass.dispatchWorkgroups(...wg);
+      pass.setPipeline(this.bloomAcc);
+      pass.setBindGroup(0, acc);
+      pass.dispatchWorkgroups(...wg);
+    }
     pass.end();
   }
 
@@ -660,4 +689,29 @@ export class Renderer {
   get outputFormat() {
     return this.format;
   }
+}
+
+/** Bloom levels and their weights, fitted against MagicaVoxel renders with and without bloom:
+ *  the shape from lamp-test.vox and vhs.vox, the strength from vhs.vox (known settings). */
+const BLOOM_LEVELS = 7;
+const BLOOM_WEIGHT = 0.005;
+const BLOOM_GAIN = [1, 1, 1.5, 2.5, 3.5, 3.5, 2];
+
+/** Per level, the extra Gaussian sigma (across, down; quarter-res pixels) taking the previous
+ *  level to this one. Sigmas double per level from scale × 0.107 × height; aspect 0.5 is round. */
+function bloomSteps(scale: number, aspect: number, height: number): [number, number][] {
+  const base = Math.max(scale * 0.107 * height, 0.5);
+  let prev = 0;
+  return Array.from({ length: BLOOM_LEVELS }, (_, k) => {
+    const s = base * 2 ** k;
+    const inc = Math.sqrt(Math.max(s * s - prev * prev, 0));
+    prev = s;
+    return [inc * 2 * aspect, inc * 2 * (1 - aspect)] as [number, number];
+  });
+}
+
+/** The blur shader takes a radius (2 × sigma) of at most 48 taps: wider blurs step over pixels. */
+function bloomStride(sigma: number): [number, number] {
+  const r = sigma * 2, step = Math.max(1, Math.ceil(r / 48));
+  return [r / step, step];
 }

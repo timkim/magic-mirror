@@ -84,7 +84,7 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
     setNum('bloom.mix', bloom._mix);
     setNum('bloom.scale', bloom._scale);
     // MagicaVoxel's _aspect 0 is a round glow; ours is 0.5 (higher = wider).
-    if (bloom._aspect !== undefined && Number.isFinite(Number(bloom._aspect))) settings.set('bloom.aspect', Math.min(1, Math.max(0, 0.5 + Number(bloom._aspect) * 0.5)));
+    setNum('bloom.aspect', bloom._aspect, (v) => Math.min(1, Math.max(0, 0.5 + v * 0.5)));
     setNum('bloom.threshold', bloom._threshold);
   }
   const lens = renderObject(file, '_lens');
