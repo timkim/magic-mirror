@@ -290,8 +290,11 @@ enum Step {
     /// The camera keys (the `cam.keys` setting, as JSON text): before, after.
     CameraKeys(Box<(String, String)>),
     /// MagicaVoxel's camera slots in the file: before, after.
-    CameraSlots(Box<(Vec<(i32, magic_prism::vox::Dict)>, Vec<(i32, magic_prism::vox::Dict)>)>),
+    CameraSlots(Box<(CameraSlots, CameraSlots)>),
 }
+
+/// MagicaVoxel's camera slots as the file holds them.
+type CameraSlots = Vec<(i32, magic_prism::vox::Dict)>;
 
 /// What is selected: the open group, the objects, and (while editing `editing`) its voxels.
 #[derive(Clone, PartialEq, Default)]
