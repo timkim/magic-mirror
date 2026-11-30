@@ -809,11 +809,12 @@ impl MirrorApp {
         }
     }
 
-    /// Save image: the path-traced render of this frame at the export size, as a PNG (in either
-    /// view; the Model view's drawing isn't what's saved).
+    /// Save image: in the Model view, the view as it's drawn; in the Render view, the
+    /// path-traced frame at the export size.
     fn save_image_button(&mut self, ui: &mut egui::Ui) {
         let can = self.scene.is_some() && self.export.is_none();
-        if ui.add_enabled(can, egui::Button::new(RichText::new(icons::CAMERA).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save image: render this frame through the camera at the export size (Output, in the Render view) and save a PNG").clicked() {
+        let tip = if self.view == View::Model { "Save image: the Model view as it is now, at its size on screen, as a PNG" } else { "Save image: render this frame through the camera at the export size (Output) and save a PNG" };
+        if ui.add_enabled(can, egui::Button::new(RichText::new(icons::CAMERA).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
             self.save_image();
         }
     }

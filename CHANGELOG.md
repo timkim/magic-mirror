@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2
+
+- Save image in the Model view saves the Model view itself, as it's drawn, at its size on screen
+  (without the UI drawn over it), named `<file>_model.png` by default. In the Render view it
+  still renders the frame at the export size.
+
 ## 0.5.1
 
 - Save image (the camera button) is on the Model view's toolbar too. In either view it saves the
