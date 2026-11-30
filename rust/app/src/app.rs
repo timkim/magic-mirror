@@ -829,6 +829,67 @@ impl MirrorApp {
         self.say(if n > 1 { "Duplicated: drag the copies, or use the arrow keys, to move them" } else { "Duplicated: drag it, or use the arrow keys, to move it" });
     }
 
+    /// Ctrl+G: put the selected objects into a new group (selected afterwards).
+    pub fn group_selected(&mut self) {
+        if self.editor.editing.is_some() {
+            return;
+        }
+        let objs = self.editor.objects();
+        if objs.is_empty() {
+            self.say("Select the objects to group first");
+            return;
+        }
+        let Some(s) = &mut self.scene else { return };
+        let snap = self.editor.snapshot(&s.baker.file);
+        let focus = self.editor.focus.clone();
+        let Some(g) = crate::objects::group(&mut s.baker.file, &focus, &objs) else { return };
+        self.editor.commit_graph(snap, &s.baker.file);
+        self.editor.select_only(Some(g));
+        self.graph_changed(true);
+        self.log.add("edit", format!("Grouped objects {objs:?} into group {g}"));
+        self.say(format!("Grouped {} object{} (Ctrl+Shift+G ungroups)", objs.len(), if objs.len() == 1 { "" } else { "s" }));
+    }
+
+    /// Ctrl+Shift+G: take the objects out of the selected groups (they stay selected).
+    pub fn ungroup_selected(&mut self) {
+        if self.editor.editing.is_some() {
+            return;
+        }
+        let objs = self.editor.objects();
+        let Some(s) = &mut self.scene else { return };
+        let snap = self.editor.snapshot(&s.baker.file);
+        let focus = self.editor.focus.clone();
+        let (mut freed, mut errors, mut groups) = (vec![], vec![], 0);
+        for o in &objs {
+            if !crate::edit::is_group(&s.baker.file, *o) {
+                continue;
+            }
+            let mut path = focus.clone();
+            path.push(*o);
+            match crate::objects::ungroup(&mut s.baker.file, &path) {
+                Ok(k) => {
+                    groups += 1;
+                    freed.extend(k);
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if groups == 0 {
+            self.say(errors.pop().unwrap_or_else(|| "Select a group to ungroup".into()));
+            return;
+        }
+        self.editor.commit_graph(snap, &s.baker.file);
+        let mut it = freed.clone().into_iter();
+        self.editor.select_only(it.next());
+        self.editor.also = it.collect();
+        self.graph_changed(true);
+        self.log.add("edit", format!("Ungrouped {groups} group(s) of {objs:?}; objects {freed:?} moved up"));
+        self.say(match errors.pop() {
+            Some(e) => format!("Ungrouped {groups}; {e}"),
+            None => format!("Ungrouped {} object{}", freed.len(), if freed.len() == 1 { "" } else { "s" }),
+        });
+    }
+
     pub fn delete_selected(&mut self) {
         if self.editor.selected.is_none() || self.editor.editing.is_some() {
             return;
@@ -1106,6 +1167,13 @@ impl MirrorApp {
         }
         if cmd && k(egui::Key::D) {
             self.duplicate_selected();
+        }
+        if cmd && k(egui::Key::G) {
+            if shift {
+                self.ungroup_selected();
+            } else {
+                self.group_selected();
+            }
         }
         // Voxel copy and paste only when the mouse is over the view, so Ctrl+C on selected text
         // (the assistant's replies, labels) copies the text.

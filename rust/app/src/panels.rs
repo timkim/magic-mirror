@@ -429,6 +429,13 @@ impl MirrorApp {
                 if button(ui, sel, icons::CARDS, "Duplicate (Ctrl+D)") {
                     self.duplicate_selected();
                 }
+                if button(ui, sel, icons::FOLDER_PLUS, "Group the selected objects (Ctrl+G)") {
+                    self.group_selected();
+                }
+                let group = self.editor.objects().iter().any(|&n| self.scene.as_ref().is_some_and(|s| crate::edit::is_group(&s.baker.file, n)));
+                if button(ui, group, icons::FOLDER_MINUS, "Ungroup: take the objects out of the selected group (Ctrl+Shift+G)") {
+                    self.ungroup_selected();
+                }
                 let hidden = self.editor.selected.zip(self.scene.as_ref()).is_some_and(|(n, s)| crate::objects::is_hidden(&s.baker.file, n));
                 if button(ui, sel, if hidden { icons::EYE_SLASH } else { icons::EYE }, "Hide or show (H)") {
                     self.toggle_hidden();
@@ -888,8 +895,18 @@ impl MirrorApp {
         match action {
             outliner::Action::Select(path) => {
                 self.editor.editing = None;
-                self.editor.focus = path[..path.len() - 1].to_vec();
-                self.editor.select_only(path.last().copied());
+                let focus = path[..path.len() - 1].to_vec();
+                let node = *path.last().unwrap();
+                // Shift + click adds, Ctrl + click adds or takes out (within one group, as in the view).
+                let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                if focus == self.editor.focus && ctrl {
+                    self.editor.select_toggle(node);
+                } else if focus == self.editor.focus && shift {
+                    self.editor.select_add(node);
+                } else {
+                    self.editor.focus = focus;
+                    self.editor.select_only(Some(node));
+                }
             }
             outliner::Action::Command(path, c) => {
                 self.editor.editing = None;

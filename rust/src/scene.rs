@@ -242,6 +242,29 @@ pub fn animation_length(file: &VoxFile) -> i32 {
     max
 }
 
+/// The ways a value can move from one key to the next.
+pub const EASES: [(&str, &str); 5] = [("linear", "Linear"), ("smooth", "Ease in and out"), ("in", "Ease in"), ("out", "Ease out"), ("hold", "Hold")];
+
+/// Progress `t` (0..1) between two keys, shaped by the earlier key's ease: "linear", "smooth"
+/// (smoothstep: slow, fast, slow), "in" (starts slow), "out" (ends slow) or "hold" (stays at the
+/// earlier key until the next one). Unknown names are linear. Mirrors `ease` in src/anim/ease.ts.
+pub fn ease(name: &str, t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    match name {
+        "smooth" => t * t * (3.0 - 2.0 * t),
+        "in" => t * t,
+        "out" => 1.0 - (1.0 - t) * (1.0 - t),
+        "hold" => 0.0,
+        _ => t,
+    }
+}
+
+/// An object key's ease (stored as `_ease` in the nTRN frame, which MagicaVoxel ignores: it
+/// always moves objects linearly).
+pub fn frame_ease(f: &crate::vox::TransformFrame) -> &str {
+    f.raw.get("_ease").map(String::as_str).unwrap_or("linear")
+}
+
 pub fn pose_at(frames: &[crate::vox::TransformFrame], time: i32) -> (Rot3, [i32; 3]) {
     if frames.len() == 1 || frames[0].frame.is_none() {
         return (frames[0].rotation, frames[0].translation);
@@ -255,7 +278,7 @@ pub fn pose_at(frames: &[crate::vox::TransformFrame], time: i32) -> (Rot3, [i32;
         let (a, b) = (&w[0], &w[1]);
         let (fa, fb) = (a.frame.unwrap_or(0), b.frame.unwrap_or(0));
         if time >= fa && time < fb {
-            let k = (time - fa) as f64 / (fb - fa) as f64;
+            let k = ease(frame_ease(a), (time - fa) as f64 / (fb - fa) as f64);
             // Round like JavaScript's Math.round (halves go up).
             let t = [0, 1, 2].map(|j| (a.translation[j] as f64 + (b.translation[j] - a.translation[j]) as f64 * k + 0.5).floor() as i32);
             return (a.rotation, t);

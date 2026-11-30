@@ -1,5 +1,6 @@
 // Flattens a .vox scene graph into one world-space voxel grid at a given animation frame.
 
+import { ease } from '../anim/ease';
 import type { Rot3, SceneNode, VoxFile } from './types';
 import { IDENTITY_ROT } from './parser';
 import { SparseGrid } from './grid';
@@ -33,7 +34,7 @@ function applyRot(m: Rot3, v: [number, number, number]): [number, number, number
   ];
 }
 
-/** Pose of a transform node at `time`: translation interpolates linearly, rotation steps. */
+/** Pose of a transform node at `time`: translation follows the earlier key's ease, rotation steps. */
 function poseAt(node: Extract<SceneNode, { kind: 'transform' }>, time: number) {
   const frames = node.frames;
   if (frames.length === 1 || frames[0].frame === undefined) return frames[0];
@@ -43,7 +44,8 @@ function poseAt(node: Extract<SceneNode, { kind: 'transform' }>, time: number) {
     const a = sorted[i], b = sorted[i + 1];
     const fa = a.frame ?? 0, fb = b.frame ?? 0;
     if (time >= fa && time < fb) {
-      const k = (time - fa) / (fb - fa);
+      // The earlier key's ease (`_ease`, which MagicaVoxel ignores: it always moves linearly).
+      const k = ease(a.attrs?._ease ?? 'linear', (time - fa) / (fb - fa));
       return {
         rotation: a.rotation,
         translation: [0, 1, 2].map((j) => Math.round(a.translation[j] + (b.translation[j] - a.translation[j]) * k)) as [number, number, number],

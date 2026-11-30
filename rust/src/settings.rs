@@ -217,8 +217,8 @@ pub fn output_size(s: &Snapshot) -> (u32, u32) {
 }
 
 /// Camera keyframes (the `cam.keys` setting, JSON). Mirrors src/anim/camera.ts: holds before
-/// the first and after the last key; between keys position and angles interpolate linearly (or
-/// smoothstep when the earlier key's ease is "smooth", the default), distance and ortho size
+/// the first and after the last key; between keys position and angles move as the earlier key's
+/// ease says ("smooth" by default; see `scene::ease`), distance and ortho size
 /// geometrically. Writes the result into the camera settings for `frame`.
 pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
     let keys: Vec<Value> = match s.0.get("cam.keys").and_then(|v| v.as_str()).and_then(|t| serde_json::from_str::<Value>(t).ok()) {
@@ -246,9 +246,7 @@ pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
         }
     }
     let mut t = if std::ptr::eq(a, b) { 0.0 } else { (frame - fr(a)) / (fr(b) - fr(a)) };
-    if a.get("ease").and_then(|e| e.as_str()).unwrap_or("smooth") == "smooth" {
-        t = t * t * (3.0 - 2.0 * t);
-    }
+    t = crate::scene::ease(a.get("ease").and_then(|e| e.as_str()).unwrap_or("smooth"), t);
     let n = |k: &Value, f: &str| k.get(f).and_then(|v| v.as_f64()).unwrap_or(0.0);
     let lerp = |x: f64, y: f64| x + (y - x) * t;
     let glerp = |x: f64, y: f64| (x.max(1e-3).ln() + (y.max(1e-3).ln() - x.max(1e-3).ln()) * t).exp();

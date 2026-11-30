@@ -5,6 +5,7 @@
 
 import type { Settings } from '../core/settings';
 import type { VoxDict, VoxFile } from '../vox/types';
+import { ease, type Ease } from './ease';
 
 type V3 = [number, number, number];
 
@@ -18,7 +19,7 @@ export interface CameraKey {
   fov: number;
   orthoSize: number;
   /** How the camera moves from this key to the next: 'smooth' eases in and out (default). */
-  ease?: 'smooth' | 'linear';
+  ease?: Ease;
 }
 
 export type CameraPose = Omit<CameraKey, 'frame' | 'ease'>;
@@ -45,7 +46,7 @@ export function cameraAt(keys: CameraKey[], frame: number): CameraPose | null {
   else if (frame >= keys[keys.length - 1].frame) a = b = keys[keys.length - 1];
   else for (let i = 0; i < keys.length - 1; i++) if (frame >= keys[i].frame && frame < keys[i + 1].frame) { a = keys[i]; b = keys[i + 1]; break; }
   let t = a === b ? 0 : (frame - a.frame) / (b.frame - a.frame);
-  if ((a.ease ?? 'smooth') === 'smooth') t = t * t * (3 - 2 * t);
+  t = ease(a.ease ?? 'smooth', t);
   return {
     target: [0, 1, 2].map((i) => lerp(a.target[i], b.target[i], t)) as V3,
     yaw: lerp(a.yaw, b.yaw, t),

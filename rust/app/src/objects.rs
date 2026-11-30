@@ -103,6 +103,27 @@ pub fn add_key(file: &mut VoxFile, node: i32, time: i32) {
     }
 }
 
+/// How the object moves from its key at `frame` to the next ("linear" unless set).
+pub fn key_ease(file: &VoxFile, node: i32, frame: i32) -> Option<String> {
+    match file.nodes.get(&node) {
+        Some(Node::Transform { frames, .. }) => frames.iter().find(|f| f.frame == Some(frame)).map(|f| magic_prism::scene::frame_ease(f).to_string()),
+        _ => None,
+    }
+}
+
+/// Set how the object moves from its key at `frame` to the next (`_ease` in the frame; linear
+/// is the default and isn't written). Returns whether there was a key there.
+pub fn set_key_ease(file: &mut VoxFile, node: i32, frame: i32, ease: &str) -> bool {
+    let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) else { return false };
+    let Some(f) = frames.iter_mut().find(|f| f.frame == Some(frame)) else { return false };
+    if ease == "linear" {
+        f.raw.remove("_ease");
+    } else {
+        f.raw.insert("_ease".into(), ease.into());
+    }
+    true
+}
+
 /// Remove the key at `time`. Removing the last key leaves the object still, where it was.
 pub fn delete_key(file: &mut VoxFile, node: i32, time: i32) {
     let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) else { return };
@@ -324,6 +345,77 @@ pub fn duplicate(file: &mut VoxFile, path: &[i32]) -> Option<i32> {
         children.insert(at, copy);
     }
     Some(copy)
+}
+
+/// Put `nodes` (objects directly in the group at the end of `focus`) into a new group, in the
+/// place of the first of them. The group sits at the origin, so nothing moves. Returns the new
+/// group's transform node.
+pub fn group(file: &mut VoxFile, focus: &[i32], nodes: &[i32]) -> Option<i32> {
+    let mut probe = focus.to_vec();
+    probe.push(-1);
+    let parent = parent_group(file, &probe)?;
+    let Some(Node::Group { children, .. }) = file.nodes.get(&parent) else { return None };
+    let picked: Vec<i32> = children.iter().copied().filter(|c| nodes.contains(c)).collect();
+    if picked.is_empty() {
+        return None;
+    }
+    let at = children.iter().position(|c| picked.contains(c)).unwrap();
+    let layer = match file.nodes.get(&picked[0]) {
+        Some(Node::Transform { layer, .. }) => *layer,
+        _ => 0,
+    };
+    let grp = next_id(file);
+    file.nodes.insert(grp, Node::Group { attrs: Dict::new(), children: picked.clone() });
+    let trn = next_id(file);
+    let groups = file.nodes.values().filter(|n| matches!(n, Node::Group { .. })).count();
+    let mut attrs = Dict::new();
+    attrs.insert("_name".into(), format!("group {}", groups - 1));
+    file.nodes.insert(trn, Node::Transform { attrs, child: grp, layer, frames: vec![TransformFrame { rotation: IDENTITY, translation: [0; 3], frame: None, raw: Dict::new() }] });
+    if let Some(Node::Group { children, .. }) = file.nodes.get_mut(&parent) {
+        children.retain(|c| !picked.contains(c));
+        children.insert(at.min(children.len()), trn);
+    }
+    Some(trn)
+}
+
+/// Take the objects out of the group at the end of `path` and drop the group, keeping them where
+/// they are: the group's position and rotation go into each object's keys. A group with its own
+/// keys can't be ungrouped this way (its motion would have to be merged into every object's).
+/// Returns the objects that were in it.
+pub fn ungroup(file: &mut VoxFile, path: &[i32]) -> Result<Vec<i32>, String> {
+    let node = *path.last().ok_or("nothing selected")?;
+    let parent = parent_group(file, path).ok_or("no parent group")?;
+    let (grp, frame) = match file.nodes.get(&node) {
+        Some(Node::Transform { child, frames, .. }) if matches!(file.nodes.get(child), Some(Node::Group { .. })) => {
+            if frames.iter().any(|f| f.frame.is_some()) {
+                return Err("This group has keys of its own: remove them (or move the keys onto its objects) before ungrouping".into());
+            }
+            (*child, frames[0].clone())
+        }
+        _ => return Err("Not a group".into()),
+    };
+    let kids = match file.nodes.get(&grp) {
+        Some(Node::Group { children, .. }) => children.clone(),
+        _ => vec![],
+    };
+    for &k in &kids {
+        if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&k) {
+            for f in frames.iter_mut() {
+                let t = apply(&frame.rotation, f.translation);
+                f.translation = [t[0] + frame.translation[0], t[1] + frame.translation[1], t[2] + frame.translation[2]];
+                f.rotation = mul_rot(&frame.rotation, &f.rotation);
+                if f.translation != [0; 3] {
+                    f.raw.insert("_t".into(), format!("{} {} {}", f.translation[0], f.translation[1], f.translation[2]));
+                }
+            }
+        }
+    }
+    if let Some(Node::Group { children, .. }) = file.nodes.get_mut(&parent) {
+        if let Some(at) = children.iter().position(|&c| c == node) {
+            children.splice(at..=at, kids.iter().copied());
+        }
+    }
+    Ok(kids)
 }
 
 /// The objects directly in the group at the end of `focus` (or the top level).
@@ -778,5 +870,90 @@ mod nest_demo {
         std::fs::write("/tmp/nest.vox", magic_prism::vox_write::save(&bytes, &file, &changes)).unwrap();
         let back = magic_prism::vox::parse(&std::fs::read("/tmp/nest.vox").unwrap()).unwrap();
         assert_eq!(back.models[m].size[2], new);
+    }
+}
+
+#[cfg(test)]
+mod ease_tests {
+    use super::*;
+
+    /// An object key's ease shapes the move to the next key and survives a save.
+    #[test]
+    fn object_key_ease() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = children_at(&file, &[]).into_iter().find(|&n| shape_of(&file, n).is_some()).unwrap();
+        set_animation(&mut file, node, &[(0, [0, 0, 0], None), (10, [100, 0, 0], None)]);
+        assert_eq!(pose(&file, node, 5).unwrap().1[0], 50);
+        assert!(set_key_ease(&mut file, node, 0, "in"));
+        assert_eq!(pose(&file, node, 5).unwrap().1[0], 25);
+        set_key_ease(&mut file, node, 0, "out");
+        assert_eq!(pose(&file, node, 5).unwrap().1[0], 75);
+        set_key_ease(&mut file, node, 0, "hold");
+        assert_eq!(pose(&file, node, 9).unwrap().1[0], 0);
+        assert_eq!(pose(&file, node, 10).unwrap().1[0], 100);
+        let changes = magic_prism::vox_write::Changes { graph: true, ..Default::default() };
+        let back = magic_prism::vox::parse(&magic_prism::vox_write::save(&bytes, &file, &changes)).unwrap();
+        assert_eq!(key_ease(&back, node, 0).as_deref(), Some("hold"));
+        set_key_ease(&mut file, node, 0, "linear");
+        assert_eq!(key_ease(&file, node, 0).as_deref(), Some("linear"));
+    }
+}
+
+#[cfg(test)]
+mod ease_demo {
+    use super::*;
+
+    /// Writes /tmp/ease.vox: nest.vox's green bar sliding 40 voxels over frames 0-30.
+    #[test]
+    #[ignore]
+    fn make_ease_demo() {
+        let bytes = std::fs::read("/tmp/nest.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = children_at(&file, &[]).into_iter().find(|&n| file.nodes[&n].attrs().get("_name").map(String::as_str) == Some("green")).unwrap();
+        let (_, t) = pose(&file, node, 0).unwrap();
+        set_animation(&mut file, node, &[(0, t, None), (30, [t[0] - 40, t[1], t[2]], None)]);
+        let changes = magic_prism::vox_write::Changes { graph: true, ..Default::default() };
+        std::fs::write("/tmp/ease.vox", magic_prism::vox_write::save(&bytes, &file, &changes)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    use magic_prism::scene::placements;
+
+    fn world(file: &VoxFile) -> Vec<[i32; 3]> {
+        let mut v = vec![];
+        for (_, p) in placements(file, 0) {
+            for vx in &file.models[p.model].voxels {
+                v.push(magic_prism::scene::transform_voxel(file, &p, vx[0] as i32, vx[1] as i32, vx[2] as i32));
+            }
+        }
+        v.sort();
+        v
+    }
+
+    /// Grouping and ungrouping keep every voxel in place, even with a moved and turned group.
+    #[test]
+    fn group_and_ungroup_keep_voxels() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let before = world(&file);
+        let top = children_at(&file, &[]);
+        let picked = vec![top[0], top[top.len() - 1]];
+        let g = group(&mut file, &[], &picked).unwrap();
+        assert_eq!(children_at(&file, &[g]), picked);
+        assert_eq!(world(&file), before);
+        // Move and turn the group, then ungroup: the objects keep the group's placement.
+        set_position(&mut file, g, [5, -3, 2], None);
+        rotate_z(&mut file, g, 1);
+        let moved = world(&file);
+        assert_ne!(moved, before);
+        let kids = ungroup(&mut file, &[g]).unwrap();
+        assert_eq!(kids, picked);
+        assert!(!children_at(&file, &[]).contains(&g));
+        assert_eq!(world(&file), moved);
+        let _ = placements(&file, 0);
     }
 }

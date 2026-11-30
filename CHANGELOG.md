@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0
+
+Eases and groups.
+
+- Every camera and object key has an ease for the move to the next key: Linear, Ease in and
+  out, Ease in, Ease out or Hold. Right-click a key on the timeline to set it (for every
+  selected key at once); keys with a non-default ease show a tiny curve after them, and the
+  key's tooltip names it. Camera keys default to Ease in and out (as before), object keys to
+  Linear. Undoable.
+- Object eases are saved in the .vox (`_ease` on the key), which MagicaVoxel ignores: it still
+  moves objects linearly. The camera eases live with the camera keys as before.
+- The assistant can set eases too: `ease` on set_camera_keyframes and set_object_animation
+  keys, a new set_key_ease tool for existing keys, and get_object lists them. For exact camera
+  moves it can write precise values on as many keys as needed.
+- Ctrl+G groups the selected objects into a new group (nothing moves); Ctrl+Shift+G ungroups,
+  keeping the objects where they are. Also as buttons in the Objects panel, and as the
+  assistant's group_objects and ungroup tools. A group with keys of its own can't be ungrouped
+  yet.
+- Shift and Ctrl + click in the outliner add to the selection, as in the view.
+- The web app shares the ease curves (src/anim/ease.ts).
+
 ## 0.6.3
 
 - The timeline's "Show unkeyed" box is gone: the timeline always lists every object. Layers and
