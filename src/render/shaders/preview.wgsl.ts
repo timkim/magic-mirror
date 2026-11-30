@@ -15,6 +15,18 @@ const PREVIEW_MAIN = /* wgsl */ `
 // 2 ground, 4 edges), so 0 draws everything.
 struct Focus { lo: vec4f, hi: vec4f };
 @group(0) @binding(8) var<uniform> F: Focus;
+// Selected voxels, drawn whitened like MagicaVoxel's (no outline per voxel): [0..2] the world
+// cell of the box's low corner, [3..5] its size, then one bit per cell, x fastest.
+@group(0) @binding(10) var<storage, read> sel: array<u32>;
+
+fn selected(w: vec3i) -> bool {
+  let lo = vec3i(i32(sel[0]), i32(sel[1]), i32(sel[2]));
+  let size = vec3i(i32(sel[3]), i32(sel[4]), i32(sel[5]));
+  let d = w - lo;
+  if (any(d < vec3i(0)) || any(d >= size)) { return false; }
+  let k = u32(d.x + size.x * (d.y + size.y * d.z));
+  return (sel[8u + k / 32u] & (1u << (k % 32u))) != 0u;
+}
 
 // Palette index at a grid cell (0 = empty or outside the grid).
 fn voxelAt(c: vec3i) -> u32 {
@@ -110,6 +122,7 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     let pw = pixelWorld(h.t);
     let edge = select(gridLine(uv, pw) * (1.0 - smoothstep(0.12, 0.35, pw)), 0.0, (hide & 4u) != 0u);
     col *= 1.0 - 0.35 * edge;
+    if (selected(cell + vec3i(P.gridOrigin.xyz))) { col = mix(col, vec3f(1.0), 0.6) * (1.0 - 0.25 * edge); }
     if (F.hi.w > 0.5) {
       let wc = vec3f(cell) + P.gridOrigin.xyz;
       if (any(wc < F.lo.xyz) || any(wc > F.hi.xyz)) { col = mix(col, vec3f(0.03), 0.72); }

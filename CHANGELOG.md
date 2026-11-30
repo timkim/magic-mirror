@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.11
+
+- Selected voxels show whitened in the Model view, like MagicaVoxel's, instead of an outline
+  around every voxel (which got noisy fast with big selections).
+
 ## 0.3.10
 
 - In the world view the second column shows only what applies there: the Objects buttons (new,
