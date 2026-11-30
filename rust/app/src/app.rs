@@ -123,7 +123,6 @@ pub struct MirrorApp {
     hdr_loading: Option<Receiver<HdrResult>>,
     /// The camera slot last loaded or stored (None = auto framed).
     pub slot: Option<i32>,
-    pub storing: bool,
     /// The Output panel under its toolbar button is open.
     pub output_open: bool,
     pub palette_dirty: bool,
@@ -211,7 +210,6 @@ impl MirrorApp {
             hdr: None,
             hdr_loading: None,
             slot: None,
-            storing: false,
             output_open: false,
             palette_dirty: false,
             materials_dirty: false,
@@ -581,11 +579,16 @@ impl MirrorApp {
     }
 
     /// Load a camera slot from the file.
+    /// Go to a camera slot. An empty slot is MagicaVoxel's all-zero camera: target 0, 0, 0 and
+    /// pitch and yaw 0 (the distance or zoom stays as it is, since 0 would put the camera on its
+    /// target).
     pub fn load_slot(&mut self, id: i32) {
         let Some(s) = &self.scene else { return };
-        let cam = vox_settings::camera_from_slot(&s.baker.file, id);
+        let mut cam = vox_settings::camera_from_slot(&s.baker.file, id);
         if cam.is_empty() {
-            return;
+            cam.insert("cam.target".into(), serde_json::json!([0.0, 0.0, 0.0]));
+            cam.insert("cam.pitch".into(), serde_json::json!(0.0));
+            cam.insert("cam.yaw".into(), serde_json::json!(vox_settings::YAW_OFFSET));
         }
         for (k, v) in cam {
             self.settings.set(&k, v);
@@ -609,7 +612,6 @@ impl MirrorApp {
         self.editor.push_camera_slots(before, after);
         self.cameras_dirty = true;
         self.slot = Some(id);
-        self.storing = false;
         self.log.add("camera", format!("Stored the view in camera slot {id} (yaw {:.1}, pitch {:.1})", self.settings.num("cam.yaw", 0.0), self.settings.num("cam.pitch", 0.0)));
         self.say(format!("Stored the view in camera slot {id} (saved with the .vox)"));
     }
@@ -1159,13 +1161,8 @@ impl MirrorApp {
         }
         if k(egui::Key::Num8) {
             let id = self.slot.unwrap_or(0);
-            let stored = self.scene.as_ref().is_some_and(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file).contains(&id));
-            if stored {
-                self.load_slot(id);
-                self.say(format!("Loaded camera slot {id}"));
-            } else {
-                self.say(format!("Camera slot {id} is empty: 7 stores the view there"));
-            }
+            self.load_slot(id);
+            self.say(format!("Loaded camera slot {id}"));
         }
         // F frames the selection; while editing it picks Face mode (MagicaVoxel's key).
         if k(egui::Key::F) && self.editor.editing.is_none() {

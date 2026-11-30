@@ -126,7 +126,8 @@ impl MirrorApp {
             if !objs.is_empty() {
                 self.tl.camera_selected = false;
             }
-            let cam = self.tl.camera_selected;
+            // With no object selected they key the camera (selecting the Camera row isn't needed).
+            let cam = self.tl.camera_selected || objs.is_empty();
             let keyed = match &self.scene {
                 _ if cam => self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)),
                 Some(s) => objs.iter().any(|&n| crate::objects::key_frames(&s.baker.file, n).contains(&self.time)),
@@ -134,7 +135,7 @@ impl MirrorApp {
             };
             let can = self.scene.is_some() && (cam || !objs.is_empty());
             let what = if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
-            let tip = if !can { "Select an object (or the Camera row in the timeline) to key it".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
+            let tip = if !can { "Open a scene to key the camera or objects".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right to left: paste, copy, cut, then −, +.
                 use crate::clip::{Area, Cmd};
@@ -1023,7 +1024,8 @@ impl MirrorApp {
         self.camera_values(ui);
     }
 
-    /// Camera slots 0-9 and Store, laid out right to left (so they read Store, 0 … 9).
+    /// Camera slots 0-9, laid out right to left (so they read 0 … 9). Click: go to the slot (an
+    /// empty one is the all-zero camera); Shift+click or right-click: store the view there.
     fn camera_slots(&mut self, ui: &mut egui::Ui, has: bool) {
         // Slots 0-9, stored in the .vox like MagicaVoxel's.
         let stored: Vec<i32> = self.scene.as_ref().map(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file)).unwrap_or_default();
@@ -1031,26 +1033,19 @@ impl MirrorApp {
         for id in (0..10).rev() {
             let on = self.slot == Some(id);
             let has_slot = stored.contains(&id);
-            let color = if on { theme::WELL } else if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
+            // Bright: a stored view; dim: empty. The current slot has an outline.
+            let color = if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.6) };
             let mut b = egui::Button::new(RichText::new(id.to_string()).color(color)).min_size(egui::vec2(24.0, 28.0));
             if on {
-                b = b.fill(theme::LIVE);
-            } else if self.storing {
-                b = b.stroke(egui::Stroke::new(1.0, theme::LIVE));
+                b = b.stroke(egui::Stroke::new(1.5, theme::LIVE));
             }
-            let tip = if self.storing { format!("Store the view in slot {id}") } else if has_slot { format!("Load camera slot {id} (Shift+click: store the view here)") } else { format!("Slot {id} is empty (Shift+click: store the view here)") };
+            let tip = if has_slot { format!("Camera slot {id}: click to go there; Shift+click or right-click stores the view here (7 stores, 8 goes back)") } else { format!("Camera slot {id} is empty: click for the all-zero camera; Shift+click or right-click stores the view here") };
             let r = ui.add_enabled(has, b).on_hover_text(tip);
-            if r.clicked() {
-                if self.storing || ui.input(|i| i.modifiers.shift) {
-                    self.store_slot(id);
-                } else if has_slot {
-                    self.load_slot(id);
-                }
+            if r.secondary_clicked() || (r.clicked() && ui.input(|i| i.modifiers.shift)) {
+                self.store_slot(id);
+            } else if r.clicked() {
+                self.load_slot(id);
             }
-        }
-        ui.add_space(4.0);
-        if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
-            self.storing = !self.storing;
         }
     }
 
