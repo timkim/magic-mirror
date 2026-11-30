@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.2
+
+- Camera bar: everything starts from the left again, in groups with a gap between them
+  (projection, framing, camera file and clipboard, slots; then turn, lens, target, depth of
+  field). A group moves to the next line whole when it doesn't fit.
+- Timeline keys are made with + and −, as in MagicaVoxel, instead of the diamond: + keys the
+  current frame (or updates its key), − removes it. They're on the bar for the camera and on
+  every camera and object row, between the previous-key and next-key arrows.
+- The stopwatch is gone, with its click (switch animation off, keeping the keys) and
+  triple-click (delete every key). Use + to start animating an object, − to remove keys.
+- Timeline zoom: a slider next to All objects (or Ctrl + wheel over the keys, about the
+  pointer); Shift + wheel pans. The view follows the playhead.
+- Grid lines run down the timeline from the ruler's notches (numbered ones brighter, one per
+  frame when zoomed in enough), so you can read which frame a key is on.
+
 ## 0.4.1
 
 - Fewer bright specks on surfaces lit by many small glowing voxels (fireworks, sparks). The

@@ -1,7 +1,8 @@
 //! The timeline panel (After Effects style): a camera row, then one row per layer (the same
 //! layers as the left column, with the same eye), opening into its top-level objects; a group is
 //! one row until it's opened. Diamonds are keys; a closed row shows the keys of everything inside
-//! it as ticks. Rows are drawn only as they scroll into view, and objects without keys are hidden
+//! it as ticks. + and − on a row key or unkey it at the current frame, as in MagicaVoxel. The
+//! zoom slider in the bar above (or Ctrl + wheel) zooms the frames; Shift + wheel pans. Rows are drawn only as they scroll into view, and objects without keys are hidden
 //! unless "All objects" is on, so a group of thousands of pieces costs one row.
 
 use crate::app::MirrorApp;
@@ -30,8 +31,6 @@ pub struct Cache {
     own: HashMap<i32, Vec<i32>>,
     /// Per transform: key frames of it and everything inside it.
     all: HashMap<i32, Vec<i32>>,
-    /// Per transform: keys kept aside while its stopwatch is off.
-    parked: HashMap<i32, Vec<i32>>,
     /// Per transform: the transforms directly inside it (when it holds a group).
     children: HashMap<i32, Vec<i32>>,
     /// Per transform: the transforms around it, outermost first (not the root).
@@ -55,11 +54,17 @@ pub struct State {
     pub cache: Cache,
     /// Bumped whenever the scene graph changes, to rebuild the cache.
     pub generation: u64,
+    /// Zoom: 1 shows every frame, 2 half of them, and so on.
+    pub zoom: f32,
+    /// First frame shown (when zoomed in).
+    pub view_start: f32,
+    /// The frame the playhead was on last time, to follow it when it moves.
+    last_time: i32,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, cache: Cache::default(), generation: 1 }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1 }
     }
 }
 
@@ -105,10 +110,6 @@ impl Cache {
                 stack.push((k, inner.clone()));
             }
             self.own.insert(id, frames_of(file, id));
-            let parked: Vec<i32> = crate::objects::parked_keys(file, id).into_iter().map(|k| k.0).collect();
-            if !parked.is_empty() {
-                self.parked.insert(id, parked);
-            }
             self.children.insert(id, kids);
             self.ancestors.insert(id, anc);
             order.push(id);
@@ -164,8 +165,6 @@ struct Row {
     summary: Vec<i32>,
     can_open: bool,
     hidden: Option<bool>,
-    /// Keys kept aside while the stopwatch is off (drawn hollow).
-    parked: Vec<i32>,
 }
 
 impl MirrorApp {
@@ -181,7 +180,7 @@ impl MirrorApp {
         let c = &st.cache;
         let mut rows = vec![];
         let cam: Vec<i32> = self.camera_keys().iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
-        rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None, parked: vec![] });
+        rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None });
         let Some(s) = &self.scene else { return rows };
         let file = &s.baker.file;
         for (id, name, objects) in &c.layers {
@@ -194,7 +193,6 @@ impl MirrorApp {
                 summary: c.layer_frames.get(id).cloned().unwrap_or_default(),
                 can_open: !objects.is_empty(),
                 hidden: Some(file.hidden_layers.contains(id)),
-                parked: vec![],
             });
             if !open {
                 continue;
@@ -203,8 +201,7 @@ impl MirrorApp {
             let mut stack: Vec<(i32, usize)> = objects.iter().rev().map(|&o| (o, 1)).collect();
             while let Some((id, depth)) = stack.pop() {
                 let all = c.all.get(&id).cloned().unwrap_or_default();
-                let parked = c.parked.get(&id).cloned().unwrap_or_default();
-                if !st.all_objects && all.is_empty() && parked.is_empty() && !self.editor.objects().contains(&id) {
+                if !st.all_objects && all.is_empty() && !self.editor.objects().contains(&id) {
                     continue;
                 }
                 let kids = c.children.get(&id).cloned().unwrap_or_default();
@@ -217,7 +214,6 @@ impl MirrorApp {
                     summary: if open { vec![] } else { all },
                     can_open: !kids.is_empty(),
                     hidden: None,
-                    parked,
                 });
                 if open {
                     for &k in kids.iter().rev() {
@@ -239,7 +235,34 @@ impl MirrorApp {
         let end = self.timeline_end().max(1);
         let area = ui.available_rect_before_wrap();
         let track = Rect::from_min_max(Pos2::new(area.left() + NAMES, area.top()), area.right_bottom());
-        let geo = Geo { track, end, width: area.width() };
+        // Zoom and pan: Ctrl + wheel zooms about the pointer, Shift + wheel (or a sideways
+        // swipe) pans, and the view follows the playhead when it moves.
+        let max_zoom = (end as f32 / 4.0).max(1.0);
+        let st = &mut self.tl;
+        st.zoom = st.zoom.clamp(1.0, max_zoom);
+        let inner = (track.width() - 24.0).max(1.0);
+        let over = ui.rect_contains_pointer(track);
+        let (zoom_by, pan, pointer) = ui.input(|i| (i.zoom_delta(), if i.modifiers.shift { i.smooth_scroll_delta.x + i.smooth_scroll_delta.y } else { i.smooth_scroll_delta.x }, i.pointer.hover_pos()));
+        if over && zoom_by != 1.0 {
+            let span = end as f32 / st.zoom;
+            let at = pointer.map(|p| ((p.x - track.left() - 12.0) / inner).clamp(0.0, 1.0)).unwrap_or(0.5);
+            let f = st.view_start + at * span;
+            st.zoom = (st.zoom * zoom_by).clamp(1.0, max_zoom);
+            st.view_start = f - at * end as f32 / st.zoom;
+        }
+        if over && pan != 0.0 {
+            st.view_start -= pan / inner * end as f32 / st.zoom;
+        }
+        let span = end as f32 / st.zoom;
+        if self.time != st.last_time {
+            let t = self.time as f32;
+            if t < st.view_start || t > st.view_start + span {
+                st.view_start = t - span * 0.5;
+            }
+            st.last_time = self.time;
+        }
+        st.view_start = st.view_start.clamp(0.0, (end as f32 - span).max(0.0));
+        let geo = Geo { track, end, width: area.width(), start: st.view_start, span };
         let x_of = |f: f32| geo.x_of(f);
         let frame_at = |x: f32| geo.frame_at(x);
 
@@ -248,26 +271,60 @@ impl MirrorApp {
         ui.allocate_rect(ruler, Sense::hover());
         let painter = ui.painter_at(area);
         painter.rect_filled(Rect::from_min_max(Pos2::new(track.left(), ruler.top()), ruler.right_bottom()), 0.0, theme::SLAB);
-        let step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000].into_iter().find(|s| (track.width() - 16.0) * (*s as f32) / end as f32 >= 48.0).unwrap_or(1000);
-        let mut f = 0;
-        while f <= end {
-            let x = x_of(f as f32);
-            painter.line_segment([Pos2::new(x, ruler.bottom() - 5.0), Pos2::new(x, ruler.bottom())], Stroke::new(1.0, theme::DIM));
-            painter.text(Pos2::new(x + 3.0, ruler.top() + 3.0), egui::Align2::LEFT_TOP, f.to_string(), egui::FontId::proportional(10.0), theme::DIM);
-            f += step;
+        // Numbered notches every `step` frames, small ones every `minor`, and the same as lines
+        // down through the rows so a key can be read off against them.
+        let per_frame = inner / span;
+        let steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000];
+        let step = steps.into_iter().find(|s| per_frame * (*s as f32) >= 48.0).unwrap_or(10000);
+        let minor = steps.into_iter().find(|m| step % m == 0 && per_frame * (*m as f32) >= 8.0).filter(|m| *m < step);
+        let tp = ui.painter_at(Rect::from_min_max(Pos2::new(track.left(), area.top()), area.right_bottom()));
+        let first = geo.start.floor() as i32;
+        let last = (geo.start + span).ceil() as i32;
+        let every = minor.unwrap_or(step);
+        let mut f = first - first.rem_euclid(every);
+        while f <= last.min(end) {
+            if f >= 0 {
+                let x = x_of(f as f32);
+                let major = f % step == 0;
+                let (len, grid) = if major { (6.0, theme::RULE) } else { (3.0, theme::RULE.gamma_multiply(0.45)) };
+                tp.line_segment([Pos2::new(x, ruler.bottom() - len), Pos2::new(x, ruler.bottom())], Stroke::new(1.0, theme::DIM));
+                tp.line_segment([Pos2::new(x, ruler.bottom()), Pos2::new(x, area.bottom())], Stroke::new(1.0, grid));
+                if major {
+                    tp.text(Pos2::new(x + 3.0, ruler.top() + 2.0), egui::Align2::LEFT_TOP, f.to_string(), egui::FontId::proportional(10.0), theme::DIM);
+                }
+            }
+            f += every;
         }
-        // Names-column header: show objects without keys.
+        // Names-column header: show objects without keys, and the zoom.
         let mut toggle_all = false;
+        let mut new_zoom = None;
+        let geo_zoom = self.tl.zoom;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ruler.min + egui::vec2(6.0, 0.0), egui::vec2(NAMES - 12.0, 20.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 let mut all = self.tl.all_objects;
                 if ui.checkbox(&mut all, egui::RichText::new("All objects").size(11.0)).on_hover_text("Also list objects that have no keys").changed() {
                     toggle_all = true;
                 }
+                // Zoom into the frames (Ctrl + wheel over the keys does the same; Shift + wheel pans).
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(icons::MAGNIFYING_GLASS).size(12.0).color(theme::DIM)).on_hover_text("Zoom the timeline");
+                let mut z = geo_zoom;
+                ui.spacing_mut().slider_width = ui.available_width().max(40.0);
+                if ui.add_enabled(max_zoom > 1.0, egui::Slider::new(&mut z, 1.0..=max_zoom).logarithmic(true).show_value(false)).on_hover_text("Zoom the timeline: drag right to see fewer frames, larger (Ctrl + wheel over the keys; Shift + wheel pans)").changed() {
+                    new_zoom = Some(z);
+                }
             });
         });
         if toggle_all {
             self.tl.all_objects = !self.tl.all_objects;
+        }
+        if let Some(z) = new_zoom {
+            // Keep the playhead where it is on screen (applied from the next frame).
+            let t = self.time as f32;
+            let at = ((t - geo.start) / geo.span).clamp(0.0, 1.0);
+            self.tl.zoom = z;
+            self.tl.view_start = t - at * end as f32 / z;
+            ui.ctx().request_repaint();
         }
         let scrub = ui.interact(Rect::from_min_max(Pos2::new(track.left(), ruler.top()), ruler.right_bottom()), ui.make_persistent_id("timeline").with("ruler"), Sense::click_and_drag());
         if let Some(p) = scrub.interact_pointer_pos().filter(|_| scrub.clicked() || scrub.dragged()) {
@@ -309,42 +366,16 @@ impl MirrorApp {
                     self.tl.generation += 1;
                 }
                 Action::Seek(f) => self.set_time(f),
-                Action::Stopwatch(n) => {
-                    let animated = crate::objects::is_animated(&self.scene.as_ref().unwrap().baker.file, n);
-                    self.edit_keys(|file, t| {
-                        if animated {
-                            crate::objects::park_keys(file, n, t);
-                        } else if !crate::objects::unpark_keys(file, n) {
-                            crate::objects::add_key(file, n, t);
-                        }
-                    });
-                    self.tl.keys.retain(|k| k.0 != RowKey::Node(n));
-                }
-                Action::ClearKeys(n) => {
-                    // The clicks before the triple-click toggled it; whatever state that left, clear it.
-                    self.edit_keys(|file, t| {
-                        crate::objects::unpark_keys(file, n);
-                        crate::objects::clear_keys(file, n, t);
-                    });
-                    self.tl.keys.retain(|k| k.0 != RowKey::Node(n));
-                    self.say("Deleted the keys");
-                }
                 Action::CameraBack => self.camera_back_to_keys(),
-                Action::ToggleKey(RowKey::Camera) => {
-                    // Moved off the keys: the diamond keys the new view (adding or updating).
-                    if self.camera_off_keys() {
-                        self.key_camera();
-                    } else if self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)) {
-                        self.delete_camera_key();
-                    } else {
-                        self.key_camera();
-                    }
+                Action::AddKey(RowKey::Camera) => self.key_camera(),
+                Action::AddKey(RowKey::Node(n)) => self.edit_keys(|file, t| crate::objects::add_key(file, n, t)),
+                Action::RemoveKey(RowKey::Camera) => self.delete_camera_key(),
+                Action::RemoveKey(RowKey::Node(n)) => {
+                    self.edit_keys(|file, t| crate::objects::delete_key(file, n, t));
+                    let t = self.time;
+                    self.tl.keys.remove(&(RowKey::Node(n), t));
                 }
-                Action::ToggleKey(RowKey::Node(n)) => {
-                    let here = crate::objects::key_frames(&self.scene.as_ref().unwrap().baker.file, n).contains(&self.time);
-                    self.edit_keys(|file, t| if here { crate::objects::delete_key(file, n, t) } else { crate::objects::add_key(file, n, t) });
-                }
-                Action::ToggleKey(_) => {}
+                Action::AddKey(_) | Action::RemoveKey(_) => {}
                 Action::KeyPick(r, f, add) => {
                     if add {
                         if !self.tl.keys.remove(&(r, f)) {
@@ -395,18 +426,21 @@ impl MirrorApp {
     }
 }
 
+/// Where frames go across the track: `span` frames from `start` fill it.
 struct Geo {
     track: Rect,
     end: i32,
     width: f32,
+    start: f32,
+    span: f32,
 }
 
 impl Geo {
     fn x_of(&self, f: f32) -> f32 {
-        self.track.left() + 12.0 + (self.track.width() - 24.0) * (f / self.end as f32)
+        self.track.left() + 12.0 + (self.track.width() - 24.0) * ((f - self.start) / self.span)
     }
     fn frame_at(&self, x: f32) -> i32 {
-        (((x - self.track.left() - 12.0) / (self.track.width() - 24.0)) * self.end as f32).round().clamp(0.0, self.end as f32) as i32
+        (self.start + ((x - self.track.left() - 12.0) / (self.track.width() - 24.0)) * self.span).round().clamp(0.0, self.end as f32) as i32
     }
 }
 
@@ -448,27 +482,6 @@ impl MirrorApp {
             }
             x += 20.0;
         }
-        // Object rows: the stopwatch turns animation on (a key at this frame) or off.
-        if let RowKey::Node(n) = row.key {
-            let animated = !row.keys.is_empty();
-            let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
-            let colour = if animated { Color32::from_rgb(0xff, 0xe0, 0x60) } else if !row.parked.is_empty() { Color32::from_rgb(0xff, 0xe0, 0x60).gamma_multiply(0.45) } else { theme::DIM.gamma_multiply(0.7) };
-            p.text(r.center(), egui::Align2::CENTER_CENTER, icons::TIMER, egui::FontId::proportional(13.0), colour);
-            let tip = if animated {
-                "Animation on. Click: switch off (the keys are kept). Triple-click: delete every key"
-            } else if !row.parked.is_empty() {
-                "Animation off, keys kept. Click: switch back on. Triple-click: delete the keys"
-            } else {
-                "Animate: key the position at this frame; moving it then keys the frame you're on"
-            };
-            let w = ui.interact(r, ui.make_persistent_id("timeline").with(("watch", row.key)), Sense::click()).on_hover_text(tip);
-            if w.triple_clicked() {
-                actions.push(Action::ClearKeys(n));
-            } else if w.clicked() {
-                actions.push(Action::Stopwatch(n));
-            }
-            x += 20.0;
-        }
         let (glyph, colour) = match row.key {
             RowKey::Camera => (icons::CAMERA, theme::LIVE),
             RowKey::Layer(_) => (icons::STACK, theme::INK),
@@ -476,13 +489,14 @@ impl MirrorApp {
         };
         p.text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, glyph, egui::FontId::proportional(12.0), colour);
         x += 18.0;
-        // Key navigator for rows that hold keys: previous key, key at this frame, next key.
-        let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_)) && !row.keys.is_empty());
+        // Key buttons on the camera and object rows: previous key, + (key this frame, or update
+        // its key), − (remove the key at this frame), next key.
+        let nav = matches!(row.key, RowKey::Camera | RowKey::Node(_));
         // The camera row says when the view has been moved away from its keys, with a button to
-        // go back; the diamond keys the new view.
+        // go back; + keys the new view.
         let cam_off = row.key == RowKey::Camera && !row.keys.is_empty() && self.camera_off_keys();
         let amber = Color32::from_rgb(0xff, 0xb8, 0x3a);
-        let mut name_end = if nav { rect.left() + NAMES - 58.0 } else { rect.left() + NAMES - 4.0 };
+        let mut name_end = if nav { rect.left() + NAMES - 70.0 } else { rect.left() + NAMES - 4.0 };
         if cam_off {
             let r = Rect::from_center_size(Pos2::new(name_end - 8.0, cy), egui::vec2(16.0, ROW));
             p.text(r.center(), egui::Align2::CENTER_CENTER, icons::ARROW_COUNTER_CLOCKWISE, egui::FontId::proportional(12.0), amber);
@@ -495,20 +509,34 @@ impl MirrorApp {
             let here = row.keys.contains(&time);
             let prev = row.keys.iter().rev().find(|&&f| f < time).copied();
             let next = row.keys.iter().find(|&&f| f > time).copied();
-            let base = rect.left() + NAMES - 54.0;
-            let items: [(&str, f32, Option<i32>, &str, i32); 3] = [
-                (icons::CARET_LEFT, 0.0, prev, "Previous key", 0),
-                (icons::DIAMOND, 17.0, Some(time), if cam_off && here { "Update the key at this frame with the current view" } else if cam_off { "Key the current view at this frame" } else if here { "Remove the key at this frame" } else { "Add a key at this frame" }, 1),
-                (icons::CARET_RIGHT, 34.0, next, "Next key", 2),
+            let base = rect.left() + NAMES - 66.0;
+            let add_tip = if cam_off && here {
+                "Update the key at this frame with the current view"
+            } else if cam_off {
+                "Key the current view at this frame"
+            } else if here {
+                "Update the key at this frame"
+            } else {
+                "Add a key at this frame"
+            };
+            let items: [(&str, f32, bool, &str, u8); 4] = [
+                (icons::CARET_LEFT, 0.0, prev.is_some(), "Previous key", 0),
+                (icons::PLUS, 16.0, true, add_tip, 1),
+                (icons::MINUS, 32.0, here, "Remove the key at this frame", 2),
+                (icons::CARET_RIGHT, 48.0, next.is_some(), "Next key", 3),
             ];
-            for (glyph, dx, target, tip, which) in items {
+            for (glyph, dx, enabled, tip, which) in items {
                 let r = Rect::from_center_size(Pos2::new(base + dx + 8.0, cy), egui::vec2(16.0, ROW));
-                let enabled = target.is_some();
-                let col = if which == 1 && cam_off { amber } else if which == 1 && here { Color32::from_rgb(0xff, 0xe0, 0x60) } else if enabled { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
-                p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(if which == 1 { 11.0 } else { 12.0 }), col);
+                let col = if which == 1 && cam_off { amber } else if enabled { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
+                p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(12.0), col);
                 let r = ui.interact(r, ui.make_persistent_id("timeline").with(("nav", row.key, which)), Sense::click());
                 if enabled && r.on_hover_text(tip).clicked() {
-                    actions.push(if which == 1 { Action::ToggleKey(row.key) } else { Action::Seek(target.unwrap()) });
+                    actions.push(match which {
+                        0 => Action::Seek(prev.unwrap()),
+                        1 => Action::AddKey(row.key),
+                        2 => Action::RemoveKey(row.key),
+                        _ => Action::Seek(next.unwrap()),
+                    });
                 }
             }
         }
@@ -519,16 +547,11 @@ impl MirrorApp {
         p.line_segment([Pos2::new(rect.left() + NAMES, rect.top()), Pos2::new(rect.left() + NAMES, rect.bottom())], Stroke::new(1.0, theme::RULE));
         // Track side: ticks for what's inside, diamonds for the row's own keys.
         let tp = ui.painter_at(Rect::from_min_max(Pos2::new(track.left(), rect.top()), rect.right_bottom()));
-        for f in &row.parked {
-            let c = Pos2::new(x_of(*f as f32), cy);
-            let d = 4.0;
-            tp.add(egui::Shape::closed_line(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)], Stroke::new(1.0, theme::DIM)));
-        }
         for f in &row.summary {
             let x = x_of(*f as f32);
             tp.line_segment([Pos2::new(x, cy - 4.0), Pos2::new(x, cy + 4.0)], Stroke::new(1.5, theme::DIM));
         }
-        let dense = row.keys.len() as f32 * 9.0 > track.width();
+        let dense = row.keys.len() as f32 * 9.0 > track.width() * geo.span / geo.end as f32;
         let mut hit_key = None;
         let pointer = resp.hover_pos().or(resp.interact_pointer_pos());
         let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
@@ -605,10 +628,11 @@ enum Action {
     Hide(i32, bool),
     Seek(i32),
     Select(i32),
-    Stopwatch(i32),
-    ClearKeys(i32),
     CameraBack,
-    ToggleKey(RowKey),
+    /// + on a row: key (or re-key) this frame.
+    AddKey(RowKey),
+    /// − on a row: remove the key at this frame.
+    RemoveKey(RowKey),
     /// Select a key (adding to the selection with Shift/Ctrl).
     KeyPick(RowKey, i32, bool),
     KeysClear,

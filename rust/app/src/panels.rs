@@ -113,12 +113,14 @@ impl MirrorApp {
                     self.set_time(e);
                 }
             }
+            // + and −, as in MagicaVoxel: key the camera at this frame, or remove its key.
             let has = self.scene.is_some();
+            ui.add_space(4.0);
             let tip = if keyed { "Update the camera key at this frame" } else { "Key the camera at this frame: playback moves the camera between keys" };
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::DIAMOND).size(16.0).color(if keyed { theme::WELL } else { theme::INK })).fill(if keyed { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
                 self.key_camera();
             }
-            if keyed && icon(ui, icons::TRASH, "Delete this camera key", false).clicked() {
+            if ui.add_enabled(keyed, egui::Button::new(RichText::new(icons::MINUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Remove the camera key at this frame").clicked() {
                 self.delete_camera_key();
             }
             ui.add_space(8.0);
@@ -878,10 +880,16 @@ impl MirrorApp {
 
     pub fn camera_rail(&mut self, ui: &mut egui::Ui) {
         let has = self.scene.is_some();
-        // The slots need about 340 points; below that much room beside the left-hand buttons
-        // they go on a row of their own.
-        let narrow = ui.available_width() < 700.0;
-        ui.horizontal(|ui| {
+        // Everything from the left, in groups with a gap between them; it wraps when narrow.
+        const GAP: f32 = 18.0;
+        // A group goes on to the next line whole when it wouldn't fit.
+        fn fit(ui: &mut egui::Ui, width: f32) {
+            if ui.available_size_before_wrap().x < width {
+                ui.end_row();
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
             // Projection.
             let pers = self.settings.string("cam.projection", "pers") == "pers";
             let yaw = self.settings.num("cam.yaw", -135.0);
@@ -901,14 +909,20 @@ impl MirrorApp {
                 self.settings.set("cam.yaw", json!(if y > 180.0 { y - 360.0 } else { y }));
                 self.changed();
             }
-            ui.add_space(10.0);
+            });
+            ui.add_space(GAP);
+            fit(ui, 70.0);
+            ui.horizontal(|ui| {
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::CORNERS_OUT).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Frame the scene").clicked() {
                 self.frame_all();
             }
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::SELECTION).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Frame the selection (F)").clicked() {
                 self.frame_selected();
             }
-            ui.add_space(10.0);
+            });
+            ui.add_space(GAP);
+            fit(ui, 150.0);
+            ui.horizontal(|ui| {
             if icon(ui, icons::FILE_ARROW_DOWN, "Export the camera (and its keys) to a .json file", false).clicked() {
                 self.export_camera();
             }
@@ -922,54 +936,45 @@ impl MirrorApp {
                 let text = clipboard_text();
                 self.paste_camera(text.as_deref());
             }
-            if narrow {
-                return;
-            }
-            self.camera_slots(ui, has);
-        });
-        if narrow {
-            ui.add_space(4.0);
+            });
+            ui.add_space(GAP);
+            fit(ui, 300.0);
             ui.horizontal(|ui| self.camera_slots(ui, has));
-        }
+        });
         self.camera_values(ui);
     }
 
-    /// Camera slots 0-9 and Store, right-aligned.
+    /// Store, then camera slots 0-9.
     fn camera_slots(&mut self, ui: &mut egui::Ui, has: bool) {
-        {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
-                    self.storing = !self.storing;
+        if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
+            self.storing = !self.storing;
+        }
+        // Slots 0-9, stored in the .vox like MagicaVoxel's.
+        let stored: Vec<i32> = self.scene.as_ref().map(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file)).unwrap_or_default();
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for id in 0..10 {
+            let on = self.slot == Some(id);
+            let has_slot = stored.contains(&id);
+            let color = if on { theme::WELL } else if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
+            let mut b = egui::Button::new(RichText::new(id.to_string()).color(color)).min_size(egui::vec2(24.0, 28.0));
+            if on {
+                b = b.fill(theme::LIVE);
+            } else if self.storing {
+                b = b.stroke(egui::Stroke::new(1.0, theme::LIVE));
+            }
+            let tip = if self.storing { format!("Store the view in slot {id}") } else if has_slot { format!("Load camera slot {id} (Shift+click: store the view here)") } else { format!("Slot {id} is empty (Shift+click: store the view here)") };
+            let r = ui.add_enabled(has, b).on_hover_text(tip);
+            if r.clicked() {
+                if self.storing || ui.input(|i| i.modifiers.shift) {
+                    self.store_slot(id);
+                } else if has_slot {
+                    self.load_slot(id);
                 }
-                ui.add_space(4.0);
-                // Slots 0-9, stored in the .vox like MagicaVoxel's.
-                let stored: Vec<i32> = self.scene.as_ref().map(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file)).unwrap_or_default();
-                for id in (0..10).rev() {
-                    let on = self.slot == Some(id);
-                    let has_slot = stored.contains(&id);
-                    let color = if on { theme::WELL } else if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
-                    let mut b = egui::Button::new(RichText::new(id.to_string()).color(color)).min_size(egui::vec2(24.0, 28.0));
-                    if on {
-                        b = b.fill(theme::LIVE);
-                    } else if self.storing {
-                        b = b.stroke(egui::Stroke::new(1.0, theme::LIVE));
-                    }
-                    let tip = if self.storing { format!("Store the view in slot {id}") } else if has_slot { format!("Load camera slot {id} (Shift+click: store the view here)") } else { format!("Slot {id} is empty (Shift+click: store the view here)") };
-                    let r = ui.add_enabled(has, b).on_hover_text(tip);
-                    if r.clicked() {
-                        if self.storing || ui.input(|i| i.modifiers.shift) {
-                            self.store_slot(id);
-                        } else if has_slot {
-                            self.load_slot(id);
-                        }
-                    }
-                }
-            });
+            }
         }
     }
 
-    /// Yaw, pitch, zoom, target, aperture and focus, spread across the bar (the target gets
-    /// room for its three fields).
+    /// Yaw, pitch, zoom, target, aperture and focus, from the left with a gap between groups.
     fn camera_values(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         #[allow(clippy::too_many_arguments)]
@@ -982,31 +987,37 @@ impl MirrorApp {
             }
             c
         }
-        /// One group in a cell `w` wide.
-        fn cell(ui: &mut egui::Ui, w: f32, f: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
-            ui.allocate_ui_with_layout(egui::vec2(w, 26.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_width(w);
-                f(ui)
-            })
-            .inner
+        const GAP: f32 = 18.0;
+        fn fit(ui: &mut egui::Ui, width: f32) {
+            if ui.available_size_before_wrap().x < width {
+                ui.end_row();
+            }
         }
         let pers = self.settings.string("cam.projection", "pers") == "pers";
-        // Cells in units of width: one per value, 2.6 for the target's three fields.
-        let units = if pers { 8.6 } else { 7.6 };
-        let unit = ((ui.available_width() - 4.0 * 7.0) / units).max(84.0);
         let s = &mut self.settings;
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            changed |= cell(ui, unit, |ui| scrub(ui, icons::ARROWS_CLOCKWISE, "Yaw (turn around)", "cam.yaw", -135.0, 0.5, -180.0..=180.0, s));
-            changed |= cell(ui, unit, |ui| scrub(ui, icons::ARROWS_VERTICAL, "Pitch (look up or down)", "cam.pitch", 30.0, 0.5, -89.0..=89.0, s));
-            if pers {
-                changed |= cell(ui, unit, |ui| scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Distance from the target", "cam.distance", 100.0, 1.0, 1.0..=50000.0, s));
-                changed |= cell(ui, unit, |ui| scrub(ui, icons::EYE, "Field of view (vertical, degrees)", "cam.fov", 45.0, 0.5, 5.0..=120.0, s));
-            } else {
-                changed |= cell(ui, unit, |ui| scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Zoom (height of the view, in voxels)", "cam.orthoSize", 100.0, 1.0, 1.0..=20000.0, s));
-            }
-            changed |= cell(ui, unit * 2.6, |ui| {
+            // Turning: yaw and pitch.
+            ui.horizontal(|ui| {
+                changed |= scrub(ui, icons::ARROWS_CLOCKWISE, "Yaw (turn around)", "cam.yaw", -135.0, 0.5, -180.0..=180.0, s);
+                changed |= scrub(ui, icons::ARROWS_VERTICAL, "Pitch (look up or down)", "cam.pitch", 30.0, 0.5, -89.0..=89.0, s);
+            });
+            ui.add_space(GAP);
+            // Lens: distance and field of view, or orthographic zoom.
+            fit(ui, if pers { 160.0 } else { 80.0 });
+            ui.horizontal(|ui| {
+                if pers {
+                    changed |= scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Distance from the target", "cam.distance", 100.0, 1.0, 1.0..=50000.0, s);
+                    changed |= scrub(ui, icons::EYE, "Field of view (vertical, degrees)", "cam.fov", 45.0, 0.5, 5.0..=120.0, s);
+                } else {
+                    changed |= scrub(ui, icons::MAGNIFYING_GLASS_PLUS, "Zoom (height of the view, in voxels)", "cam.orthoSize", 100.0, 1.0, 1.0..=20000.0, s);
+                }
+            });
+            ui.add_space(GAP);
+            // Target.
+            fit(ui, 170.0);
+            ui.horizontal(|ui| {
                 ui.label(RichText::new(icons::CROSSHAIR).size(15.0).color(theme::DIM)).on_hover_text("Target X, Y, Z");
                 let mut t = s.vec("cam.target", [0.0; 3]);
                 let mut moved = false;
@@ -1015,11 +1026,16 @@ impl MirrorApp {
                 }
                 if moved {
                     s.set("cam.target", json!(t));
+                    changed = true;
                 }
-                moved
             });
-            changed |= cell(ui, unit, |ui| scrub(ui, icons::APERTURE, "Aperture (depth of field; 0 = everything sharp)", "cam.aperture", 0.0, 0.02, 0.0..=10.0, s));
-            changed |= cell(ui, unit, |ui| scrub(ui, icons::CIRCLE_HALF, "Focus distance (0 = the target)", "cam.focus", 0.0, 1.0, 0.0..=5000.0, s));
+            ui.add_space(GAP);
+            // Depth of field.
+            fit(ui, 130.0);
+            ui.horizontal(|ui| {
+                changed |= scrub(ui, icons::APERTURE, "Aperture (depth of field; 0 = everything sharp)", "cam.aperture", 0.0, 0.02, 0.0..=10.0, s);
+                changed |= scrub(ui, icons::CIRCLE_HALF, "Focus distance (0 = the target)", "cam.focus", 0.0, 1.0, 0.0..=5000.0, s);
+            });
         });
         if changed {
             self.changed();
