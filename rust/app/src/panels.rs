@@ -95,20 +95,8 @@ impl MirrorApp {
             if icon(ui, icons::SKIP_FORWARD, "Last frame", false).clicked() {
                 self.set_time(end);
             }
-            ui.add_space(8.0);
-            // + and − work on the selected objects, or on the camera when its row is selected.
-            let objs = self.editor.objects();
-            // Selecting an object anywhere hands + and − back to the objects.
-            if !objs.is_empty() {
-                self.tl.camera_selected = false;
-            }
-            let cam = self.tl.camera_selected;
-            let keyed = match &self.scene {
-                _ if cam => self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)),
-                Some(s) => objs.iter().any(|&n| crate::objects::key_frames(&s.baker.file, n).contains(&self.time)),
-                None => false,
-            };
-            // Current frame and end frame, both editable (drag or click to type).
+            // Current frame / end frame, and the playback settings, as their own group.
+            ui.add_space(16.0);
             let mut t = self.time;
             if ui.add(egui::DragValue::new(&mut t).range(0..=end).speed(0.25)).on_hover_text("Current frame").changed() {
                 self.set_time(t);
@@ -122,41 +110,6 @@ impl MirrorApp {
                     self.set_time(e);
                 }
             }
-            // + and −, as in MagicaVoxel: key the selection (or the camera) at this frame, or
-            // remove its key.
-            let can = self.scene.is_some() && (cam || !objs.is_empty());
-            ui.add_space(4.0);
-            let what = if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
-            let tip = if !can { "Select an object (or the Camera row in the timeline) to key it".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
-            if ui.add_enabled(can, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
-                if cam {
-                    self.key_camera();
-                } else {
-                    self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::add_key(file, n, t)));
-                }
-            }
-            if ui.add_enabled(can && keyed, egui::Button::new(RichText::new(icons::MINUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(format!("Remove the key of {what} at this frame")).clicked() {
-                if cam {
-                    self.delete_camera_key();
-                } else {
-                    self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::delete_key(file, n, t)));
-                }
-            }
-            ui.add_space(8.0);
-            {
-                use crate::clip::{Area, Cmd};
-                let sel = !self.tl.keys.is_empty();
-                let copied = !self.tl.clip.is_empty();
-                if ui.add_enabled_ui(sel, |ui| icon(ui, icons::SCISSORS, "Cut the selected keys (Ctrl+X over the timeline)", false)).inner.clicked() {
-                    self.clipboard(Area::Timeline, Cmd::Cut, None);
-                }
-                if ui.add_enabled_ui(sel, |ui| icon(ui, icons::COPY, "Copy the selected keys (Ctrl+C over the timeline)", false)).inner.clicked() {
-                    self.clipboard(Area::Timeline, Cmd::Copy, None);
-                }
-                if ui.add_enabled_ui(copied, |ui| icon(ui, icons::CLIPBOARD, "Paste the copied keys at the current frame (Ctrl+V over the timeline)", false)).inner.clicked() {
-                    self.clipboard(Area::Timeline, Cmd::Paste, None);
-                }
-            }
             ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0), |ui| {
                 ui.set_min_width(260.0);
                 let c = schema::show(ui, &mut self.settings, &schema::ANIMATION);
@@ -164,6 +117,53 @@ impl MirrorApp {
             })
             .response
             .on_hover_text("Playback settings");
+
+            // Editing keys, on the right: + and − (as in MagicaVoxel) for the selected objects,
+            // or the camera when its row is selected; then cut, copy and paste of selected keys.
+            let objs = self.editor.objects();
+            // Selecting an object anywhere hands + and − back to the objects.
+            if !objs.is_empty() {
+                self.tl.camera_selected = false;
+            }
+            let cam = self.tl.camera_selected;
+            let keyed = match &self.scene {
+                _ if cam => self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)),
+                Some(s) => objs.iter().any(|&n| crate::objects::key_frames(&s.baker.file, n).contains(&self.time)),
+                None => false,
+            };
+            let can = self.scene.is_some() && (cam || !objs.is_empty());
+            let what = if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
+            let tip = if !can { "Select an object (or the Camera row in the timeline) to key it".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Right to left: paste, copy, cut, then −, +.
+                use crate::clip::{Area, Cmd};
+                let sel = !self.tl.keys.is_empty();
+                let copied = !self.tl.clip.is_empty();
+                if ui.add_enabled_ui(copied, |ui| icon(ui, icons::CLIPBOARD, "Paste the copied keys at the current frame (Ctrl+V over the timeline)", false)).inner.clicked() {
+                    self.clipboard(Area::Timeline, Cmd::Paste, None);
+                }
+                if ui.add_enabled_ui(sel, |ui| icon(ui, icons::COPY, "Copy the selected keys (Ctrl+C over the timeline)", false)).inner.clicked() {
+                    self.clipboard(Area::Timeline, Cmd::Copy, None);
+                }
+                if ui.add_enabled_ui(sel, |ui| icon(ui, icons::SCISSORS, "Cut the selected keys (Ctrl+X over the timeline)", false)).inner.clicked() {
+                    self.clipboard(Area::Timeline, Cmd::Cut, None);
+                }
+                ui.add_space(10.0);
+                if ui.add_enabled(can && keyed, egui::Button::new(RichText::new(icons::MINUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(format!("Remove the key of {what} at this frame")).clicked() {
+                    if cam {
+                        self.delete_camera_key();
+                    } else {
+                        self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::delete_key(file, n, t)));
+                    }
+                }
+                if ui.add_enabled(can, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
+                    if cam {
+                        self.key_camera();
+                    } else {
+                        self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::add_key(file, n, t)));
+                    }
+                }
+            });
         });
     }
 
@@ -959,22 +959,19 @@ impl MirrorApp {
                 self.paste_camera(text.as_deref());
             }
             });
-            ui.add_space(GAP);
-            fit(ui, 300.0);
-            ui.horizontal(|ui| self.camera_slots(ui, has));
+            // Slots on the right (on a line of their own when there isn't room).
+            fit(ui, 300.0 + GAP);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.camera_slots(ui, has));
         });
         self.camera_values(ui);
     }
 
-    /// Store, then camera slots 0-9.
+    /// Camera slots 0-9 and Store, laid out right to left (so they read Store, 0 … 9).
     fn camera_slots(&mut self, ui: &mut egui::Ui, has: bool) {
-        if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
-            self.storing = !self.storing;
-        }
         // Slots 0-9, stored in the .vox like MagicaVoxel's.
         let stored: Vec<i32> = self.scene.as_ref().map(|s| magic_prism::vox_settings::stored_camera_slots(&s.baker.file)).unwrap_or_default();
         ui.spacing_mut().item_spacing.x = 2.0;
-        for id in 0..10 {
+        for id in (0..10).rev() {
             let on = self.slot == Some(id);
             let has_slot = stored.contains(&id);
             let color = if on { theme::WELL } else if has_slot { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
@@ -993,6 +990,10 @@ impl MirrorApp {
                     self.load_slot(id);
                 }
             }
+        }
+        ui.add_space(4.0);
+        if ui.add_enabled(has, egui::Button::new(RichText::new(icons::BOOKMARK_SIMPLE).size(16.0).color(if self.storing { theme::WELL } else { theme::INK })).fill(if self.storing { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Store the view: then click a slot").clicked() {
+            self.storing = !self.storing;
         }
     }
 
