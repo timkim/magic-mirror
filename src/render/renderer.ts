@@ -459,7 +459,6 @@ export class Renderer {
         { binding: 0, resource: { buffer: this.bloomUniforms[0] } },
         { binding: 1, resource: { buffer: this.denoised } },
         { binding: 2, resource: this.bloomA.createView() },
-        { binding: 5, resource: { buffer: this.accum } },
       ],
     });
     this.bloomGroups = [
@@ -469,7 +468,6 @@ export class Renderer {
           { binding: 0, resource: { buffer: this.bloomUniforms[0] } },
           { binding: 1, resource: { buffer: this.accum } },
           { binding: 2, resource: this.bloomA.createView() },
-          { binding: 5, resource: { buffer: this.accum } },
         ],
       }),
     ];
@@ -584,15 +582,16 @@ export class Renderer {
       const buf = new ArrayBuffer(48);
       const u = new Uint32Array(buf), f = new Float32Array(buf);
       u.set([this.width, this.height, bw, bh], 0);
-      f.set([samples, post.exposure, post.bloomThreshold, radius, dir[0], dir[1], Math.max(1, this.samples)], 4);
+      f.set([samples, post.exposure, post.bloomThreshold, radius, dir[0], dir[1]], 4);
       this.device.queue.writeBuffer(this.bloomUniforms[i], 0, buf);
     };
     write(0, 0, [0, 0]);
-    bloomSteps(post.bloomScale, post.bloomAspect, bh).forEach(([sx, sy], k) => {
+    const weights = bloomWeights(post.bloomMix, post.bloomScale);
+    bloomSteps(post.bloomAspect, bh).forEach(([sx, sy], k) => {
       const [rx, stepX] = bloomStride(sx), [ry, stepY] = bloomStride(sy);
       write(1 + 3 * k, rx, [stepX, 0]);
       write(2 + 3 * k, ry, [0, stepY]);
-      const w = BLOOM_WEIGHT * BLOOM_GAIN[k];
+      const w = weights[k];
       write(3 + 3 * k, k === 0 ? -w : w, [0, 0]);
     });
     const pass = encoder.beginComputePass();
@@ -696,22 +695,41 @@ export class Renderer {
   }
 }
 
-/** Bloom levels and their weights, fitted against MagicaVoxel renders with and without bloom:
- *  the shape from lamp-test.vox and vhs.vox, the strength from vhs.vox (known settings). */
-const BLOOM_LEVELS = 7;
-const BLOOM_WEIGHT = 0.005;
-const BLOOM_GAIN = [1, 1, 1.5, 2.5, 3.5, 3.5, 2];
+/** Bloom, fitted (in scene light) against MagicaVoxel's renders of lamp-test.vox at Mix 25-100,
+ *  Size 1-100 and Aspect 0-100: nine levels whose blur doubles from a fixed size; the glow sits
+ *  in the middle levels, which Size and Mix move outwards, plus a faint lift over the whole
+ *  image (the last level). Mirrors renderer.rs. */
+const BLOOM_LEVELS = 9;
+
+/** How much of each level the present pass adds, per unit of Mix (which it multiplies by). */
+function bloomWeights(mix: number, scale: number): number[] {
+  const m = Math.min(1, Math.max(0.01, mix));
+  const lm = Math.log2(m / 0.5), ls = Math.log10(Math.max(scale, 0.001) / 0.1);
+  const strength = Math.exp(1.552 + 0.473 * lm + 0.3 * ls);
+  const centre = 2.378 + 0.536 * ls + 0.608 * lm;
+  const lift = Math.exp(-4.215 + 0.511 * lm) / 0.536;
+  return Array.from({ length: BLOOM_LEVELS }, (_, k) => {
+    const w = k <= 6 ? 0.006 * strength * Math.exp(-((k - centre) ** 2) / (2 * 0.948 * 0.948)) : k === 8 ? lift : 0;
+    return w / m;
+  });
+}
 
 /** Per level, the extra Gaussian sigma (across, down; quarter-res pixels) taking the previous
- *  level to this one. Sigmas double per level from scale × 0.107 × height; aspect 0.5 is round. */
-function bloomSteps(scale: number, aspect: number, height: number): [number, number][] {
-  const base = Math.max(scale * 0.107 * height, 0.5);
-  let prev = 0;
+ *  level to this one: sigmas double from 0.0031 × height. Aspect 0.5 is round; towards 1 the
+ *  glow stretches across and flattens, towards 0 the same upright. */
+function bloomSteps(aspect: number, height: number): [number, number][] {
+  const base = Math.max(0.003127 * height, 0.5);
+  const b = Math.min(1, Math.max(-1, 2 * aspect - 1));
+  const long = 1 / Math.max(1 - Math.abs(b), 0.02), short = 1 - Math.abs(b);
+  const [fx, fy] = b >= 0 ? [long, short] : [short, long];
+  // The last level (the lift over the whole image) is round whatever the aspect.
+  let px = 0, py = 0;
   return Array.from({ length: BLOOM_LEVELS }, (_, k) => {
     const s = base * 2 ** k;
-    const inc = Math.sqrt(Math.max(s * s - prev * prev, 0));
-    prev = s;
-    return [inc * 2 * aspect, inc * 2 * (1 - aspect)] as [number, number];
+    const [tx, ty] = k === BLOOM_LEVELS - 1 ? [Math.max(px, s), Math.max(py, s)] : [s * fx, s * fy];
+    const step: [number, number] = [Math.sqrt(Math.max(tx * tx - px * px, 0)), Math.sqrt(Math.max(ty * ty - py * py, 0))];
+    [px, py] = [tx, ty];
+    return step;
   });
 }
 

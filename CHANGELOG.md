@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.7
+
+- Bloom refitted against nine MagicaVoxel renders of lamp-test.vox at different Mix, Size and
+  Aspect (now in test-scenes/reference/bloom/), compared in scene light rather than on screen.
+  What MagicaVoxel does: Size barely widens the glow (it mostly strengthens it), a higher Mix both
+  strengthens it and spreads it further, Aspect squeezes it flat and stretches it across (100 is a
+  line through the image), and there is a faint lift over the whole picture. Nine blur levels now
+  model all of that; the earlier fit scaled the glow's width with Size, which made large Size
+  values (like sparks_rocket_sparkles.vox's) streak across the whole frame.
+- Glowing voxels with LDR glow only as much as they show, as in MagicaVoxel (0.3.6 let their full
+  light into the bloom).
+
 ## 0.3.6
 
 - Glowing voxels with MagicaVoxel's LDR setting (_ldr) now show in their own colour, as there,

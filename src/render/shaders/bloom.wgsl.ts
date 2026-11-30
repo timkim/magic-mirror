@@ -1,7 +1,7 @@
-// Bloom, fitted against MagicaVoxel (lamp-test.vox with and without bloom): downsample the averaged
-// image to quarter resolution, keeping the light above the threshold (by brightness, in its own
-// colour), then add up seven blurs of it, each twice as wide as the last, equally weighted. That
-// gives MagicaVoxel's glow: bright near the light with a long, faint tail. The present pass adds it.
+// Bloom, fitted against MagicaVoxel's renders of lamp-test.vox (Mix 25-100, Size 1-100, Aspect
+// 0-100): downsample the averaged image to quarter resolution, keeping the light above the
+// threshold (by brightness, in its own colour), then add up nine blurs of it, each twice as wide
+// as the last, weighted by renderer.rs bloom_weights. The present pass adds the result.
 
 export const BLOOM_WGSL = /* wgsl */ `
 struct Bloom {
@@ -12,16 +12,13 @@ struct Bloom {
   threshold: f32,
   radius: f32,     // blur radius in quarter-res pixels for this pass
   dir: vec2f,      // (1,0) horizontal, (0,1) vertical
-  traced: f32,    // samples summed in the path tracer's buffer (samples is 1 for denoised input)
-  pad: f32,
+  pad: vec2f,
 };
 @group(0) @binding(0) var<uniform> B: Bloom;
 @group(0) @binding(1) var<storage, read> accum: array<vec4f>;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var src: texture_2d<f32>;
 @group(0) @binding(4) var prev: texture_2d<f32>;
-// The path tracer's sums: w is how much brighter the bloom sees each pixel (_ldr emitters).
-@group(0) @binding(5) var<storage, read> sums: array<vec4f>;
 
 @compute @workgroup_size(8, 8)
 fn prep(@builtin(global_invocation_id) gid: vec3u) {
@@ -36,8 +33,7 @@ fn prep(@builtin(global_invocation_id) gid: vec3u) {
   for (var y = 0u; y < ny; y++) {
     for (var x = 0u; x < nx; x++) {
       let px = min(vec2u(x0 + x, y0 + y), B.srcSize - vec2u(1u));
-      let i = px.y * B.srcSize.x + px.x;
-      c += accum[i].rgb * (sums[i].w / max(B.traced, 1.0));
+      c += accum[px.y * B.srcSize.x + px.x].rgb;
       n += 1.0;
     }
   }

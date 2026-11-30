@@ -578,7 +578,6 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   cameraRay(vec2f(gid.xy) + jitter, &ro, &rd);
 
   var radiance = vec3f(0.0);
-  var glow = vec3f(0.0);     // light the _ldr emitters held back: still feeds the bloom
   var throughput = vec3f(1.0);
   var inside = 0u;          // id of the clear material or medium the ray is travelling through
   var cameraPath = true;    // still seeing directly through glass from the camera
@@ -764,11 +763,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       // _ldr: seen from the camera, the emitter shows (that much of the way) as its own colour
       // instead of as bright light, though it still lights the scene at full strength.
       var e = lampRadiance(m);
-      if (cameraPath && m.c.w > 0.0) {
-        let shown = mix(e, shownAs(m.color.rgb), clamp(m.c.w, 0.0, 1.0));
-        glow += throughput * max(e - shown, vec3f(0.0));
-        e = shown;
-      }
+      // MagicaVoxel's bloom works on what is shown, so these glow only as much as they show.
+      if (cameraPath && m.c.w > 0.0) { e = mix(e, shownAs(m.color.rgb), clamp(m.c.w, 0.0, 1.0)); }
       radiance += limitEnergy(throughput * e * w, bounce - 1u, energy);
     }
     if (bounce > maxBounces) { done = true; continue; }
@@ -875,12 +871,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   radiance = min(radiance, vec3f(64.0));
   let first = P.dims.w == 0u;
   let prev = select(accum[pixel], vec4f(0.0), first);
-  // w: how much brighter the bloom should see this sample than it shows (1 unless an _ldr
-  // emitter held light back); summed, so the bloom divides by the sample count.
-  let lum = vec3f(0.2126, 0.7152, 0.0722);
-  let seen = dot(radiance, lum);
-  let bloomGain = select(1.0, min((seen + dot(glow, lum)) / max(seen, 1e-4), 1e4), dot(glow, lum) > 0.0);
-  accum[pixel] = prev + vec4f(radiance, bloomGain);
+  accum[pixel] = prev + vec4f(radiance, 1.0);
   let il = dot(radiance / max(fAlbedo, vec3f(0.02)), vec3f(0.2126, 0.7152, 0.0722));
   let fa = select(feat[2u * pixel], vec4f(0.0), first);
   let fb = select(feat[2u * pixel + 1u], vec4f(0.0), first);
