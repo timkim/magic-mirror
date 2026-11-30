@@ -122,31 +122,6 @@ pub static BOUNCE: Group = Group {
     ],
 };
 
-/// How the Model view draws the scene: MagicaVoxel's display switches (read from its files).
-pub static DISPLAY: Group = Group {
-    title: "Display",
-    fields: &[
-        view(flag("view.grid", "Grid", || json!(true), "Lines on the ground every voxel and every 16")),
-        view(flag("view.ground", "Ground", || json!(true), "The ground plane under the scene (the render has its own, under Ground and fog)")),
-        view(flag("view.edges", "Edges", || json!(true), "Thin dark lines between voxels")),
-    ],
-};
-
-/// How the Render view is shown (not part of the render).
-pub static RENDER_DISPLAY: Group = Group {
-    title: "Display",
-    fields: &[
-        view(flag("view.ruler", "Ruler", || json!(false), "Pixel rulers along the top and left of the render, in output pixels, with the pointer's position")),
-        view(flag("view.thirds", "Thirds grid", || json!(false), "A 3 × 3 grid over the render, to help with layout (not part of the image)")),
-    ],
-};
-
-/// A Model view setting: it only redraws the Model view.
-const fn view(mut f: Field) -> Field {
-    f.resets = false;
-    f
-}
-
 pub static SAMPLE: Group = Group {
     title: "Sample",
     fields: &[

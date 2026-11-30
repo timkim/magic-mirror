@@ -53,9 +53,10 @@ impl MirrorApp {
             ui.add_space(16.0);
             ui.selectable_value(&mut self.view, View::Model, "Model").on_hover_text("Look around, select and edit (1)");
             ui.selectable_value(&mut self.view, View::Render, "Render").on_hover_text("The path tracer, through the camera (2). Only the camera moves here.");
-            if ui.add_enabled(has && self.export.is_none(), egui::Button::new(RichText::new(icons::IMAGE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save image: render this frame at the export size (Output section) and save a PNG").clicked() {
-                self.save_image();
-            }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+            self.view_toolbar(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Fold buttons, right to left.
                 let f = &mut self.folded;
@@ -181,7 +182,6 @@ impl MirrorApp {
     /// Light and sampling settings (the second column, in the Render view).
     fn settings_sections(&mut self, ui: &mut egui::Ui) {
         let mut c = Changed::default();
-        section(ui, "Display", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::RENDER_DISPLAY));
         section(ui, "Sun", true, |ui| c |= schema::show(ui, &mut self.settings, &schema::SUN));
         section(ui, "Sky", true, |ui| {
             c |= schema::show(ui, &mut self.settings, &schema::SKY);
@@ -202,7 +202,22 @@ impl MirrorApp {
             ui.label(theme::dim("Sample"));
             c |= schema::show(ui, &mut self.settings, &schema::SAMPLE);
         });
+        section(ui, "Image", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::POST));
         self.apply(c);
+        let last_frame = self.timeline_end();
+        section(ui, "Render farm", false, |ui| {
+            let scene = self.scene.as_ref().map(|sc| JobScene {
+                name: &sc.name,
+                vox: &sc.bytes,
+                settings: &self.settings,
+                last_frame,
+                hdr: self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.as_slice()),
+            });
+            if self.unsaved() {
+                ui.label(theme::dim("The farm renders the file as last saved."));
+            }
+            self.farm.ui(ui, scene);
+        });
     }
 
     fn palette(&mut self, ui: &mut egui::Ui) {
@@ -415,8 +430,6 @@ impl MirrorApp {
                     self.model_dirty = true;
                 }
             }
-            ui.separator();
-            self.model_view_settings(ui);
         }
         if editing {
             self.edit_panel(ui);
@@ -696,15 +709,6 @@ impl MirrorApp {
     }
 
     /// How the Model view draws the scene (MagicaVoxel's display switches).
-    fn model_view_settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Display").text_style(egui::TextStyle::Heading));
-        let c = schema::show(ui, &mut self.settings, &schema::DISPLAY);
-        if c.render || c.image {
-            self.model_dirty = true;
-        }
-        self.apply(c);
-    }
-
     /// Cut, Copy and Paste buttons for `area` (what they act on is named in the tips).
     fn clip_buttons(&mut self, ui: &mut egui::Ui, area: crate::clip::Area, can_copy: bool, can_paste: bool, what: &str) {
         use crate::clip::Cmd;
@@ -727,31 +731,85 @@ impl MirrorApp {
             section(ui, "Selection", true, |ui| self.selection(ui));
             let mut c = Changed::default();
             section(ui, "Camera", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::CAMERA));
-            section(ui, "Output", true, |ui| {
-                c |= schema::show(ui, &mut self.settings, &schema::OUTPUT);
-                self.export_ui(ui);
-            });
-            section(ui, "Image", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::POST));
             self.apply(c);
-            let last_frame = self.timeline_end();
-            section(ui, "Render farm", false, |ui| {
-                let scene = self.scene.as_ref().map(|sc| JobScene {
-                    name: &sc.name,
-                    vox: &sc.bytes,
-                    settings: &self.settings,
-                    last_frame,
-                    hdr: self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.as_slice()),
-                });
-                if self.unsaved() {
-                    ui.label(theme::dim("The farm renders the file as last saved."));
-                }
-                self.farm.ui(ui, scene);
-            });
         });
     }
 
-    fn export_ui(&mut self, ui: &mut egui::Ui) {
+    /// Next to Model / Render: the Model view's display switches, or the Render view's
+    /// overlays, Output menu, Save image and Render animation.
+    fn view_toolbar(&mut self, ui: &mut egui::Ui) {
         let has = self.scene.is_some();
+        // A switch for a boolean setting, drawn as a highlighted button when on.
+        let toggle = |ui: &mut egui::Ui, s: &mut magic_prism::settings::Snapshot, key: &str, default: bool, glyph: &str, label: &str, tip: &str| -> bool {
+            let on = s.boolean(key, default);
+            let text = RichText::new(format!("{glyph} {label}")).color(if on { theme::WELL } else { theme::INK });
+            let b = egui::Button::new(text).fill(if on { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(0.0, 28.0));
+            if ui.add(b).on_hover_text(tip).clicked() {
+                s.set(key, json!(!on));
+                return true;
+            }
+            false
+        };
+        match self.view {
+            View::Model => {
+                let mut changed = false;
+                changed |= toggle(ui, &mut self.settings, "view.grid", true, icons::GRID_FOUR, "Grid", "Lines on the ground every voxel and every 16");
+                changed |= toggle(ui, &mut self.settings, "view.ground", true, icons::SQUARE_HALF, "Ground", "The ground plane under the scene (the render has its own, under Ground and fog)");
+                changed |= toggle(ui, &mut self.settings, "view.edges", true, icons::SQUARES_FOUR, "Edges", "Thin dark lines between voxels");
+                if changed {
+                    self.model_dirty = true;
+                }
+            }
+            View::Render => {
+                toggle(ui, &mut self.settings, "view.ruler", false, icons::RULER, "Ruler", "Pixel rulers along the top and left of the render, in output pixels, with the pointer's position");
+                toggle(ui, &mut self.settings, "view.thirds", false, icons::GRID_NINE, "Thirds", "A 3 × 3 grid over the render, to help with layout (not part of the image)");
+                ui.add_space(10.0);
+                let (w, h) = magic_prism::settings::output_size(&{
+                    let mut s = magic_prism::settings::Snapshot(self.settings.0.clone());
+                    s.set("out.previewScale", json!(1.0));
+                    s
+                });
+                let mut c = Changed::default();
+                // A floating panel rather than a menu or popup: its dropdowns are popups of
+                // their own, which a menu would close on and a popup can't hold.
+                let b = ui.add(egui::Button::new(format!("{} Output  {w} × {h}", icons::SLIDERS_HORIZONTAL)).selected(self.output_open)).on_hover_text("Output: image size, preview size, samples, export size and frames");
+                if b.clicked() {
+                    self.output_open = !self.output_open;
+                }
+                if self.output_open {
+                    let ctx = ui.ctx().clone();
+                    let area = egui::Area::new(egui::Id::unique("output-panel")).order(egui::Order::Foreground).fixed_pos(b.rect.left_bottom() + egui::vec2(0.0, 4.0)).show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(300.0);
+                            c |= schema::show(ui, &mut self.settings, &schema::OUTPUT);
+                            self.export_ui(ui);
+                        });
+                    });
+                    // Close on Escape, or a click outside it (not in one of its dropdowns).
+                    let outside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !b.rect.contains(p)));
+                    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (outside && !egui::Popup::is_any_open(&ctx)) {
+                        self.output_open = false;
+                    }
+                }
+                self.apply(c);
+                let busy = self.export.is_some();
+                if ui.add_enabled(has && !busy, egui::Button::new(RichText::new(icons::CAMERA).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save image: render this frame at the export size (Output) and save a PNG").clicked() {
+                    self.save_image();
+                }
+                if ui.add_enabled(has && !busy && self.timeline_end() > 0, egui::Button::new(RichText::new(icons::FILM_STRIP).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Render animation: the frames (Output) to numbered PNGs in a folder, then an MP4 if ffmpeg is installed").clicked() {
+                    self.render_animation();
+                }
+                if let Some(e) = &self.export {
+                    ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_width(180.0).desired_height(18.0));
+                    if icon(ui, icons::X, "Cancel the export", false).clicked() {
+                        e.cancel();
+                    }
+                }
+            }
+        }
+    }
+
+    fn export_ui(&mut self, ui: &mut egui::Ui) {
         egui::Grid::new("export").num_columns(2).spacing([12.0, 6.0]).min_col_width(92.0).show(ui, |ui| {
             ui.label(theme::dim("Export size"));
             egui::ComboBox::from_id_salt("export-scale").selected_text(format!("{:.0}%", self.export_scale * 100.0)).show_ui(ui, |ui| {
@@ -779,20 +837,8 @@ impl MirrorApp {
             s
         });
         ui.label(theme::dim(format!("{w} × {h} pixels")));
-        let busy = self.export.is_some();
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(has && !busy, egui::Button::new(format!("{} Save image…", icons::IMAGE))).on_hover_text("Render this frame at the export size and save a PNG").clicked() {
-                self.save_image();
-            }
-            if ui.add_enabled(has && !busy && self.timeline_end() > 0, egui::Button::new(format!("{} Render animation…", icons::FILM_STRIP))).on_hover_text("Render the frames to numbered PNGs in a folder, then an MP4 if ffmpeg is installed").clicked() {
-                self.render_animation();
-            }
-        });
         if let Some(e) = &self.export {
             ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_height(18.0));
-            if ui.button("Cancel").clicked() {
-                e.cancel();
-            }
         } else if let Some(p) = self.exported.clone() {
             if ui.button("Show the last export").clicked() {
                 let dir = if p.is_dir() { p } else { p.parent().map(|d| d.to_path_buf()).unwrap_or(p) };

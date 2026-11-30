@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- A view toolbar next to Model / Render:
+  - Model: Grid, Ground and Edges switches (no longer in the tools column).
+  - Render: Ruler and Thirds switches, an Output button (showing the image size) that opens
+    the output settings (size, preview, samples, export size, frames), Save image (camera) and
+    Render animation, with the export's progress and a cancel button while one runs.
+- Image and Render farm moved from the right column to the Render settings column, under
+  Sampling. The right column keeps the Outliner, Selection and Camera.
+
 ## 0.4.9
 
 - Camera slots: unused MagicaVoxel slots were counted as stored (their perspective frustum isn't
