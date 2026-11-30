@@ -370,15 +370,6 @@ impl MirrorApp {
                 }
                 Action::Seek(f) => self.set_time(f),
                 Action::CameraBack => self.camera_back_to_keys(),
-                Action::AddKey(RowKey::Camera) => self.key_camera(),
-                Action::AddKey(RowKey::Node(n)) => self.edit_keys(|file, t| crate::objects::add_key(file, n, t)),
-                Action::RemoveKey(RowKey::Camera) => self.delete_camera_key(),
-                Action::RemoveKey(RowKey::Node(n)) => {
-                    self.edit_keys(|file, t| crate::objects::delete_key(file, n, t));
-                    let t = self.time;
-                    self.tl.keys.remove(&(RowKey::Node(n), t));
-                }
-                Action::AddKey(_) | Action::RemoveKey(_) => {}
                 Action::KeyPick(r, f, add) => {
                     if add {
                         if !self.tl.keys.remove(&(r, f)) {
@@ -518,14 +509,14 @@ impl MirrorApp {
         };
         p.text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, glyph, egui::FontId::proportional(12.0), colour);
         x += 18.0;
-        // Key buttons on the camera and object rows: previous key, + (key this frame, or update
-        // its key), − (remove the key at this frame), next key.
-        let nav = matches!(row.key, RowKey::Camera | RowKey::Node(_));
+        // Previous-key and next-key arrows on the camera and object rows (keying is the + and −
+        // on the bar above).
+        let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_)) && !row.keys.is_empty());
         // The camera row says when the view has been moved away from its keys, with a button to
         // go back; + keys the new view.
         let cam_off = row.key == RowKey::Camera && !row.keys.is_empty() && self.camera_off_keys();
         let amber = Color32::from_rgb(0xff, 0xb8, 0x3a);
-        let mut name_end = if nav { rect.left() + NAMES - 70.0 } else { rect.left() + NAMES - 4.0 };
+        let mut name_end = if nav { rect.left() + NAMES - 38.0 } else { rect.left() + NAMES - 4.0 };
         if cam_off {
             let r = Rect::from_center_size(Pos2::new(name_end - 8.0, cy), egui::vec2(16.0, ROW));
             p.text(r.center(), egui::Align2::CENTER_CENTER, icons::ARROW_COUNTER_CLOCKWISE, egui::FontId::proportional(12.0), amber);
@@ -535,37 +526,19 @@ impl MirrorApp {
             name_end -= 18.0;
         }
         if nav {
-            let here = row.keys.contains(&time);
             let prev = row.keys.iter().rev().find(|&&f| f < time).copied();
             let next = row.keys.iter().find(|&&f| f > time).copied();
-            let base = rect.left() + NAMES - 66.0;
-            let add_tip = if cam_off && here {
-                "Update the key at this frame with the current view"
-            } else if cam_off {
-                "Key the current view at this frame"
-            } else if here {
-                "Update the key at this frame"
-            } else {
-                "Add a key at this frame"
-            };
-            let items: [(&str, f32, bool, &str, u8); 4] = [
-                (icons::CARET_LEFT, 0.0, prev.is_some(), "Previous key", 0),
-                (icons::PLUS, 16.0, true, add_tip, 1),
-                (icons::MINUS, 32.0, here, "Remove the key at this frame", 2),
-                (icons::CARET_RIGHT, 48.0, next.is_some(), "Next key", 3),
-            ];
-            for (glyph, dx, enabled, tip, which) in items {
+            let base = rect.left() + NAMES - 34.0;
+            let items: [(&str, f32, Option<i32>, &str, u8); 2] = [(icons::CARET_LEFT, 0.0, prev, "Previous key", 0), (icons::CARET_RIGHT, 16.0, next, "Next key", 1)];
+            for (glyph, dx, target, tip, which) in items {
                 let r = Rect::from_center_size(Pos2::new(base + dx + 8.0, cy), egui::vec2(16.0, ROW));
-                let col = if which == 1 && cam_off { amber } else if enabled { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
+                let col = if target.is_some() { theme::INK } else { theme::DIM.gamma_multiply(0.5) };
                 p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(12.0), col);
                 let r = ui.interact(r, ui.make_persistent_id("timeline").with(("nav", row.key, which)), Sense::click());
-                if enabled && r.on_hover_text(tip).clicked() {
-                    actions.push(match which {
-                        0 => Action::Seek(prev.unwrap()),
-                        1 => Action::AddKey(row.key),
-                        2 => Action::RemoveKey(row.key),
-                        _ => Action::Seek(next.unwrap()),
-                    });
+                if let Some(f) = target {
+                    if r.on_hover_text(tip).clicked() {
+                        actions.push(Action::Seek(f));
+                    }
                 }
             }
         }
@@ -662,10 +635,6 @@ enum Action {
     /// A layer row: select all its objects.
     SelectLayer(i32),
     CameraBack,
-    /// + on a row: key (or re-key) this frame.
-    AddKey(RowKey),
-    /// − on a row: remove the key at this frame.
-    RemoveKey(RowKey),
     /// Select a key (adding to the selection with Shift/Ctrl).
     KeyPick(RowKey, i32, bool),
     KeysClear,

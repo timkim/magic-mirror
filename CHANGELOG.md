@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.4
+
+- Timeline rows no longer have their own + and −: keying is the bar's + and − (selected
+  objects, or the camera when its row is selected). Rows with keys keep the previous-key and
+  next-key arrows.
+- Timeline bar: the transport on the left, then current / end frame and playback settings as
+  their own group, and the key editing (+, −, cut, copy, paste) on the right.
+- Camera bar: Store and slots 0-9 sit on the right (on a line of their own when narrow).
+
 ## 0.4.3
 
 - While editing a model, other objects inside its box are dimmed like those outside it, so only
