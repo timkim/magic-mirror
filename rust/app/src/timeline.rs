@@ -405,9 +405,23 @@ impl MirrorApp {
                     self.model_dirty = true;
                 }
                 Action::SelectLayer(id) => {
-                    // A layer: all its objects (Shift/Ctrl adds them to the selection).
+                    // A layer: all its objects (Shift/Ctrl adds them to the selection); clicked
+                    // again while they're all selected, nothing.
                     let objects = self.tl.cache.layers.iter().find(|l| l.0 == id).map(|l| l.2.clone()).unwrap_or_default();
                     let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                    let current = self.editor.objects();
+                    if !objects.is_empty() && self.editor.editing.is_none() && objects.iter().all(|o| current.contains(o)) {
+                        self.tl.camera_selected = false;
+                        if add {
+                            for o in &objects {
+                                self.editor.select_toggle(*o);
+                            }
+                        } else {
+                            self.editor.select_only(None);
+                        }
+                        self.model_dirty = true;
+                        continue;
+                    }
                     self.tl.camera_selected = false;
                     self.editor.editing = None;
                     if !self.editor.focus.is_empty() || !add {
@@ -512,15 +526,15 @@ impl MirrorApp {
         // Previous-key and next-key arrows on the camera and object rows (keying is the + and −
         // on the bar above).
         let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_)) && !row.keys.is_empty());
-        // The camera row says when the view has been moved away from its keys, with a button to
-        // go back; + keys the new view.
+        // When the view has moved away from the camera keys, the camera row shows a button to go
+        // back to them (+ keys the new view; changing frame drops it).
         let cam_off = row.key == RowKey::Camera && !row.keys.is_empty() && self.camera_off_keys();
         let amber = Color32::from_rgb(0xff, 0xb8, 0x3a);
         let mut name_end = if nav { rect.left() + NAMES - 38.0 } else { rect.left() + NAMES - 4.0 };
         if cam_off {
             let r = Rect::from_center_size(Pos2::new(name_end - 8.0, cy), egui::vec2(16.0, ROW));
             p.text(r.center(), egui::Align2::CENTER_CENTER, icons::ARROW_COUNTER_CLOCKWISE, egui::FontId::proportional(12.0), amber);
-            if ui.interact(r, ui.make_persistent_id("timeline").with("cam-back"), Sense::click()).on_hover_text("Back to keys: drop this camera move").clicked() {
+            if ui.interact(r, ui.make_persistent_id("timeline").with("cam-back"), Sense::click()).on_hover_text("The view has moved since the camera keys: + keys it here, changing frame drops it. Click to go back to the keys now.").clicked() {
                 actions.push(Action::CameraBack);
             }
             name_end -= 18.0;
@@ -543,8 +557,8 @@ impl MirrorApp {
             }
         }
         let name_clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(name_end, rect.bottom()));
-        let label = if cam_off { format!("{} · moved", row.name) } else { row.name.clone() };
-        let name_colour = if cam_off { amber } else if matches!(row.key, RowKey::Layer(_) | RowKey::Camera) { theme::INK } else { theme::INK.gamma_multiply(0.85) };
+        let label = row.name.clone();
+        let name_colour = if matches!(row.key, RowKey::Layer(_) | RowKey::Camera) { theme::INK } else { theme::INK.gamma_multiply(0.85) };
         ui.painter_at(name_clip).text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.0), name_colour);
         p.line_segment([Pos2::new(rect.left() + NAMES, rect.top()), Pos2::new(rect.left() + NAMES, rect.bottom())], Stroke::new(1.0, theme::RULE));
         // Track side: ticks for what's inside, diamonds for the row's own keys.
