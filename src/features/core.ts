@@ -207,8 +207,8 @@ export const outputFeature: Feature = {
       id: 'post',
       label: 'Image',
       defs: [
-        { key: 'post.exposure', label: 'Exposure (EV)', type: 'number', default: 0, min: -6, max: 6, step: 0.05, resetsRender: false },
-        { key: 'post.tonemap', label: 'Tone mapping', type: 'select', default: 'aces', resetsRender: false, options: [{ value: 'aces', label: 'ACES' }, { value: 'reinhard', label: 'Reinhard' }, { value: 'none', label: 'None (clip)' }] },
+        { key: 'post.exposure', label: 'Exposure (EV)', type: 'number', default: 0, min: -6, max: 6, step: 0.05 },
+        { key: 'post.tonemap', label: 'Tone mapping', type: 'select', default: 'aces', options: [{ value: 'aces', label: 'ACES' }, { value: 'reinhard', label: 'Reinhard' }, { value: 'none', label: 'None (clip)' }] },
         { key: 'post.gamma', label: 'Gamma', type: 'number', default: 2.2, min: 1, max: 3, step: 0.01, resetsRender: false },
         { key: 'post.vignette', label: 'Vignette', type: 'number', default: 0, min: 0, max: 1, step: 0.01, resetsRender: false },
         { key: 'dn.enabled', label: 'Denoise', type: 'bool', default: true, resetsRender: false, help: 'Clean up noise using what each pixel sees first (colour, surface direction, depth). Fades out as the image converges.' },

@@ -44,6 +44,7 @@ export function buildMaterialTable(palette: Uint8Array, materials: Map<number, V
     // Scattering medium inside the voxels: media types, or blend with a _media_type (e.g. _sss).
     out[o + 13] = type === 5 || (type === 4 && m?._media_type !== undefined) ? 1 : 0;
     out[o + 14] = num(m, '_g', 0); // phase anisotropy
+    out[o + 15] = type === 3 ? num(m, '_ldr', 0) : 0;
     out[o + 15] = 0;
   }
   return out;

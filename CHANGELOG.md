@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.6
+
+- Glowing voxels with MagicaVoxel's LDR setting (_ldr) now show in their own colour, as there,
+  instead of burning out to white; they still light the scene and feed the bloom at full strength.
+- A background colour shows as MagicaVoxel shows it, whatever the exposure (it was too light and
+  washed out when the exposure wasn't 0). Checked against sparks_rocket_sparkles.vox: the
+  background now matches to within one level.
+- Changing the exposure or tone mapping restarts the render (both now affect those two things).
+
 ## 0.3.5
 
 - Bloom is closer to MagicaVoxel's: a wide, soft glow built from seven blurs, each twice as wide

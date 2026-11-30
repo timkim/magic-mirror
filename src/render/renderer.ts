@@ -44,6 +44,8 @@ export interface LightingParams {
   background: Vec3 | null; // null = show the sky behind the scene
   ground: Vec3 | null; // null = no ground plane
   groundHeight: number;
+  /** How the present pass shows radiance: exposure and tone curve (see PostParams). */
+  display: [number, number];
   horizonFade: number; // 0 = ground runs to the horizon
   fogColor: Vec3;
   fogDensity: number; // extinction per voxel; 0 = no fog
@@ -86,7 +88,7 @@ export interface FrameParams {
   sampling: SamplingParams;
 }
 
-const PARAMS_BYTES = 20 * 16;
+const PARAMS_BYTES = 21 * 16;
 
 export class Renderer {
   readonly device: GPUDevice;
@@ -457,6 +459,7 @@ export class Renderer {
         { binding: 0, resource: { buffer: this.bloomUniforms[0] } },
         { binding: 1, resource: { buffer: this.denoised } },
         { binding: 2, resource: this.bloomA.createView() },
+        { binding: 5, resource: { buffer: this.accum } },
       ],
     });
     this.bloomGroups = [
@@ -466,6 +469,7 @@ export class Renderer {
           { binding: 0, resource: { buffer: this.bloomUniforms[0] } },
           { binding: 1, resource: { buffer: this.accum } },
           { binding: 2, resource: this.bloomA.createView() },
+          { binding: 5, resource: { buffer: this.accum } },
         ],
       }),
     ];
@@ -525,6 +529,7 @@ export class Renderer {
     fv.set([sm.diffuse, sm.specular, sm.scatter, sm.energy], 72);
     const bits = [sm.stochastic, sm.misReflect, sm.misScatter, sm.pixelated, sm.antiAliasing, sm.shadow, sm.trShadow].reduce((a, on, i) => a | (on ? 1 << i : 0), 0);
     uv.set([bits, 0, 0, 0], 76);
+    fv.set([l.display[0], l.display[1], 0, 0], 80);
     this.device.queue.writeBuffer(target, 0, buf);
   }
 
@@ -579,7 +584,7 @@ export class Renderer {
       const buf = new ArrayBuffer(48);
       const u = new Uint32Array(buf), f = new Float32Array(buf);
       u.set([this.width, this.height, bw, bh], 0);
-      f.set([samples, post.exposure, post.bloomThreshold, radius, dir[0], dir[1]], 4);
+      f.set([samples, post.exposure, post.bloomThreshold, radius, dir[0], dir[1], Math.max(1, this.samples)], 4);
       this.device.queue.writeBuffer(this.bloomUniforms[i], 0, buf);
     };
     write(0, 0, [0, 0]);

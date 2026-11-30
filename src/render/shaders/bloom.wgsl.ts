@@ -12,13 +12,16 @@ struct Bloom {
   threshold: f32,
   radius: f32,     // blur radius in quarter-res pixels for this pass
   dir: vec2f,      // (1,0) horizontal, (0,1) vertical
-  pad: vec2f,
+  traced: f32,    // samples summed in the path tracer's buffer (samples is 1 for denoised input)
+  pad: f32,
 };
 @group(0) @binding(0) var<uniform> B: Bloom;
 @group(0) @binding(1) var<storage, read> accum: array<vec4f>;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var src: texture_2d<f32>;
 @group(0) @binding(4) var prev: texture_2d<f32>;
+// The path tracer's sums: w is how much brighter the bloom sees each pixel (_ldr emitters).
+@group(0) @binding(5) var<storage, read> sums: array<vec4f>;
 
 @compute @workgroup_size(8, 8)
 fn prep(@builtin(global_invocation_id) gid: vec3u) {
@@ -33,7 +36,8 @@ fn prep(@builtin(global_invocation_id) gid: vec3u) {
   for (var y = 0u; y < ny; y++) {
     for (var x = 0u; x < nx; x++) {
       let px = min(vec2u(x0 + x, y0 + y), B.srcSize - vec2u(1u));
-      c += accum[px.y * B.srcSize.x + px.x].rgb;
+      let i = px.y * B.srcSize.x + px.x;
+      c += accum[i].rgb * (sums[i].w / max(B.traced, 1.0));
       n += 1.0;
     }
   }

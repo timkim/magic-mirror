@@ -12,7 +12,7 @@ const BLOOM: &str = include_str!(concat!(env!("OUT_DIR"), "/bloom.wgsl"));
 const DENOISE: &str = include_str!(concat!(env!("OUT_DIR"), "/denoise.wgsl"));
 const PREVIEW: &str = include_str!(concat!(env!("OUT_DIR"), "/preview.wgsl"));
 const DENOISE_PASSES: usize = 5;
-const PARAMS_BYTES: u64 = 20 * 16;
+const PARAMS_BYTES: u64 = 21 * 16;
 
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -466,8 +466,8 @@ impl Renderer {
     fn params_bytes(&self, f: &Frame, size: [u32; 2]) -> Vec<u8> {
         let c = &f.camera;
         let l = &f.lighting;
-        let mut fv = [0f32; 80];
-        let put = |fv: &mut [f32; 80], slot: usize, v: [f64; 3], w: f64| {
+        let mut fv = [0f32; 84];
+        let put = |fv: &mut [f32; 84], slot: usize, v: [f64; 3], w: f64| {
             fv[slot * 4..slot * 4 + 4].copy_from_slice(&[v[0] as f32, v[1] as f32, v[2] as f32, w as f32]);
         };
         put(&mut fv, 0, c.position, if c.orthographic { 0.0 } else { c.aperture });
@@ -490,6 +490,7 @@ impl Renderer {
         put(&mut fv, 17, l.fog_color, l.fog_density);
         let sm = &f.sampling;
         fv[72..76].copy_from_slice(&[sm.diffuse as f32, sm.specular as f32, sm.scatter as f32, sm.energy as f32]);
+        fv[80..84].copy_from_slice(&[l.display.0 as f32, l.display.1 as f32, 0.0, 0.0]);
         let mut bytes: Vec<u8> = bytemuck::cast_slice(&fv).to_vec();
         let u = |bytes: &mut Vec<u8>, at: usize, vals: [u32; 4]| bytes[at * 4..at * 4 + 16].copy_from_slice(bytemuck::cast_slice(&vals));
         let d = self.grid_dims;
@@ -592,10 +593,11 @@ impl Renderer {
         let write = |i: usize, radius: f64, dir: [f32; 2]| {
             let mut buf = [0u8; 48];
             buf[0..16].copy_from_slice(bytemuck::cast_slice(&[self.width, self.height, bw, bh]));
-            buf[16..40].copy_from_slice(bytemuck::cast_slice(&[samples, p.exposure as f32, p.bloom_threshold as f32, radius as f32, dir[0], dir[1]]));
+            buf[16..44].copy_from_slice(bytemuck::cast_slice(&[samples, p.exposure as f32, p.bloom_threshold as f32, radius as f32, dir[0], dir[1], self.samples.max(1) as f32]));
             self.queue.write_buffer(&self.bloom_uniforms[i], 0, &buf);
         };
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let sums = self.accum.as_ref().unwrap();
         write(0, 0.0, [0.0, 0.0]);
         let prep = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -604,6 +606,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: self.bloom_uniforms[0].as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: source.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view(a)) },
+                wgpu::BindGroupEntry { binding: 5, resource: sums.as_entire_binding() },
             ],
         });
         let blur = |u: &wgpu::Buffer, dst: &wgpu::Texture, src: &wgpu::Texture| {
