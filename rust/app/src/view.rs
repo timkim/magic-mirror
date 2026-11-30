@@ -100,6 +100,23 @@ pub struct Marquee {
     objects: Vec<i32>,
 }
 
+/// Whether a ray passes through a world box [lo, hi].
+fn ray_hits_box(o: [f64; 3], d: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
+    let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+    for i in 0..3 {
+        if d[i].abs() < 1e-12 {
+            if o[i] < lo[i] || o[i] > hi[i] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[i] - o[i]) / d[i], (hi[i] - o[i]) / d[i]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    t0 <= t1
+}
+
 /// Where a ray meets the horizontal plane at height z.
 fn plane_hit(o: [f64; 3], d: [f64; 3], z: f64) -> Option<[f64; 2]> {
     if d[2].abs() < 1e-6 {
@@ -241,7 +258,21 @@ impl MirrorApp {
         let arrows = if response.drag_started_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
         let Some(scene) = &mut self.scene else { return };
         let pointer = response.hover_pos().or(response.interact_pointer_pos());
-        if self.editor.editing.is_some() {
+        if let Some(e) = &self.editor.editing {
+            // Double-click outside the model's box: back to the world (or the open group).
+            if response.double_clicked_by(PointerButton::Primary) {
+                let outside = pointer.zip(scene.bounds.get(&e.node)).is_some_and(|(p, (lo, hi))| {
+                    let (o, d) = lens.ray(p);
+                    !ray_hits_box(o, d, lo.map(|v| v as f64), hi.map(|v| v as f64 + 1.0))
+                });
+                if outside {
+                    self.editor.exit();
+                    self.select_start = None;
+                    self.marquee = None;
+                    self.model_dirty = true;
+                    return;
+                }
+            }
             let target = pointer.and_then(|p| {
                 let (o, d) = lens.ray(p);
                 self.editor.target(&scene.baker, o, d)
@@ -302,11 +333,6 @@ impl MirrorApp {
             }
             if ui.input(|i| i.pointer.primary_released()) {
                 self.editor.release();
-            }
-            if response.double_clicked() && target.is_none() {
-                // Double-click on nothing: back out, like MagicaVoxel.
-                self.editor.exit();
-                self.model_dirty = true;
             }
             self.upload(&boxes);
             return;
