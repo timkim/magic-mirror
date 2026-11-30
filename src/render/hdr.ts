@@ -109,7 +109,7 @@ export function toHalfRGBA(img: HdrImage): { width: number; height: number; data
 }
 
 /** Read an .hdr file into the form Renderer.setEnvironment takes. */
-export function loadHdrEnvironment(bytes: Uint8Array, maxWidth = 2048) {
+export function loadHdrEnvironment(bytes: Uint8Array, maxWidth = 4096) {
   const img = downsample(parseHdr(bytes), maxWidth);
   return { ...toHalfRGBA(img), sampling: buildEnvSampling(img) };
 }
