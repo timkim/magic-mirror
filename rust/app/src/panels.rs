@@ -127,14 +127,17 @@ impl MirrorApp {
                 self.tl.camera_selected = false;
             }
             // With no object selected they key the camera (selecting the Camera row isn't needed).
-            let cam = self.tl.camera_selected || objs.is_empty();
+            // While editing a model they key its voxels (MagicaVoxel's model frames).
+            let voxels = self.editor.editing.as_ref().map(|e| e.node);
+            let cam = voxels.is_none() && (self.tl.camera_selected || objs.is_empty());
             let keyed = match &self.scene {
+                Some(s) if voxels.is_some() => crate::objects::voxel_keys(&s.baker.file, voxels.unwrap()).contains(&self.time),
                 _ if cam => self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)),
                 Some(s) => objs.iter().any(|&n| crate::objects::key_frames(&s.baker.file, n).contains(&self.time)),
                 None => false,
             };
             let can = self.scene.is_some() && (cam || !objs.is_empty());
-            let what = if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
+            let what = if voxels.is_some() { "the model's voxels".to_string() } else if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
             let tip = if !can { "Open a scene to key the camera or objects".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right to left: paste, copy, cut, then −, +.
@@ -152,7 +155,9 @@ impl MirrorApp {
                 }
                 ui.add_space(10.0);
                 if ui.add_enabled(can && keyed, egui::Button::new(RichText::new(icons::MINUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(format!("Remove the key of {what} at this frame")).clicked() {
-                    if cam {
+                    if voxels.is_some() {
+                        self.voxel_key(false);
+                    } else if cam {
                         self.delete_camera_key();
                     } else {
                         self.log.add("key", format!("Removed the keys of objects {objs:?} at frame {}", self.time));
@@ -160,7 +165,9 @@ impl MirrorApp {
                     }
                 }
                 if ui.add_enabled(can, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
-                    if cam {
+                    if voxels.is_some() {
+                        self.voxel_key(true);
+                    } else if cam {
                         self.key_camera();
                     } else {
                         self.log.add("key", format!("Keyed objects {objs:?} at frame {}", self.time));

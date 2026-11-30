@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+
+Model animation: key the voxels inside a model, as MagicaVoxel does (its model frames).
+
+- While editing a model, + keys its voxels at the current frame and − removes that key. The first
+  key also makes the voxels it had the key at frame 0. Each key holds its voxels until the next.
+- Editing at a frame with no voxel key, once the model has voxel keys, adds one there first, so
+  the frames before keep their voxels. A model without voxel keys still changes at every frame.
+- Moving the playhead while editing switches to the voxels of that frame.
+- The timeline shows voxel keys on a Voxels row under the object (squares, since they hold until
+  the next key). Drag them to move them, select and Delete to remove them. The object's own row
+  keeps its position keys. (Copy and paste of voxel keys isn't there yet.)
+- Saved as MagicaVoxel model frames (`_f` on the shape's models), so MagicaVoxel plays them.
+- All of it is undoable.
+
 ## 0.5.7
 
 - The timeline lists every object by default (All objects starts on), so a new object stays in

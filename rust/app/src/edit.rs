@@ -34,6 +34,11 @@ impl Tool {
     pub fn draws(self) -> bool {
         matches!(self, Tool::Attach | Tool::Erase | Tool::Paint)
     }
+
+    /// Tools that change voxels (so a model with voxel keys gets a key at the frame first).
+    pub fn changes_voxels(self) -> bool {
+        matches!(self, Tool::Attach | Tool::Erase | Tool::Paint | Tool::Transform | Tool::RegionRemove | Tool::RegionReplace)
+    }
 }
 
 /// The drawing mode (MagicaVoxel's brush modes).
@@ -581,6 +586,19 @@ impl Editor {
         self.also.clear();
         self.selection.clear();
         self.editing = Some(Editing { node, model: p.model, size: s, index });
+    }
+
+    /// After the frame or the scene graph changed: keep editing the model the object shows now
+    /// (a model with voxel keys shows a different one at each key).
+    pub fn sync_editing(&mut self, baker: &SceneBaker) {
+        let Some(e) = &self.editing else { return };
+        let node = e.node;
+        let now = crate::objects::voxel_model_at(&baker.file, node, baker.time);
+        if now.is_some() && now != Some(e.model) {
+            self.editing = None;
+            self.start_editing(baker, node);
+            self.version += 1;
+        }
     }
 
     /// Go back out one level: stop editing, or close the innermost group.
