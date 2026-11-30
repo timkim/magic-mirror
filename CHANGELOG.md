@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9
+
+- Camera slots: unused MagicaVoxel slots were counted as stored (their perspective frustum isn't
+  0), so every slot looked filled. Only slots with a camera distance count now (desktop and web).
+- Import camera also takes MagicaVoxel's exported camera .txt: its stored slots go into this
+  file's slots 0-9 (saved with the .vox) and the first one is loaded.
+
 ## 0.4.8
 
 - Camera keys: the camera now always goes where its keys put it when the frame changes. Before,
