@@ -63,6 +63,8 @@ pub struct Lighting {
     pub fog_density: f64,
     pub fog_g: f64,
     pub ground_height: f64,
+    /// How the present pass shows radiance (exposure, tone curve): see `post`.
+    pub display: (f64, u32),
 }
 
 pub struct Frame {
@@ -159,6 +161,7 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             fog_density: s.num("fog.density", 0.0) * 0.005,
             fog_g: s.num("fog.g", 0.0),
             ground_height,
+            display: { let p = post(s); (p.exposure, p.tonemap) },
         },
         max_bounces: (s.num("rt.diffuse", 2.0) + s.num("rt.specular", 5.0) + s.num("rt.scatter", 5.0) + 2.0) as u32,
         sampling: Sampling {

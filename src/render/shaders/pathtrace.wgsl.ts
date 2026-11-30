@@ -29,13 +29,14 @@ struct Params {
   fog: vec4f,         // rgb fog colour (scattering albedo); w extinction per voxel (0 = off)
   samp: vec4f,        // MagicaVoxel's Bounce settings: x diffuse, y specular, z scatter, w energy (0 = no limit)
   flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below)
+  display: vec4f,     // how the present pass shows radiance: x exposure, y tone curve (0 none, 1 ACES, 2 Reinhard)
 };
 
 struct Material {
   color: vec4f,  // linear rgb, a = alpha
   a: vec4f,      // x type (0 diffuse, 1 metal, 2 glass, 3 emit, 4 blend, 5 media), y rough, z metal, w emit
   b: vec4f,      // x ior, y flux, z spec, w transparency (0-1)
-  c: vec4f,      // x density, y 1 = scattering medium inside, z phase anisotropy g, w reserved
+  c: vec4f,      // x density, y 1 = scattering medium inside, z phase anisotropy g, w _ldr (0-1)
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -406,8 +407,24 @@ fn skyRadiance(rd: vec3f) -> vec3f {
 }
 
 // What a camera ray sees when it misses everything.
+// The radiance the present pass shows as display colour c (linear, 0-1): undoes exposure and
+// the tone curve.
+fn shownAs(c: vec3f) -> vec3f {
+  let y = clamp(c, vec3f(0.0), vec3f(0.999));
+  var x = y;
+  if (P.display.y > 1.5) { x = y / (1.0 - y); }
+  else if (P.display.y > 0.5) {
+    // Inverse of aces() in present.wgsl.ts: (2.51 - 2.43y)x² + (0.03 - 0.59y)x - 0.14y = 0.
+    let a = 2.51 - 2.43 * y; let b = 0.03 - 0.59 * y;
+    x = (-b + sqrt(b * b + 4.0 * a * 0.14 * y)) / (2.0 * a);
+  }
+  return x / max(P.display.x, 1e-6);
+}
+
 fn backgroundRadiance(rd: vec3f) -> vec3f {
-  if (P.bgColor.w > 0.5) { return P.bgColor.rgb; }
+  // A background colour is shown as a fixed colour whatever the exposure: through ACES,
+  // MagicaVoxel shows it at 0.6 × the colour (fitted against sparks_rocket_sparkles.vox).
+  if (P.bgColor.w > 0.5) { return P.bgColor.rgb * select(1.0, 0.6, P.display.y > 0.5 && P.display.y < 1.5) / max(P.display.x, 1e-6); }
   var c = skyRadiance(rd);
   // MagicaVoxel shows a uniform sky a little darker than the light it gives (fitted).
   if (P.env.x < 0.5) { c *= 0.83; }
@@ -561,6 +578,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   cameraRay(vec2f(gid.xy) + jitter, &ro, &rd);
 
   var radiance = vec3f(0.0);
+  var glow = vec3f(0.0);     // light the _ldr emitters held back: still feeds the bloom
   var throughput = vec3f(1.0);
   var inside = 0u;          // id of the clear material or medium the ray is travelling through
   var cameraPath = true;    // still seeing directly through glass from the camera
@@ -734,7 +752,6 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (!fSet) { fSet = true; fAlbedo = albedo; fNormal = h.n; fDepth = distance(hp, P.camPos.xyz); }
     if (mtype == 3.0 && m.a.w > 0.0) {
       // Strength fitted against MagicaVoxel renders (the light emitters cast on nearby surfaces).
-      // TODO(match): _ldr is not used yet.
       // A bounce ray straight from a diffuse surface may also have been found by lamp sampling:
       // weigh the two (power heuristic).
       var w = 1.0;
@@ -744,7 +761,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       }
       // Light from a lamp reaching a surface is direct light there, like the sun's: the energy
       // limit starts one bounce later.
-      radiance += limitEnergy(throughput * lampRadiance(m) * w, bounce - 1u, energy);
+      // _ldr: seen from the camera, the emitter shows (that much of the way) as its own colour
+      // instead of as bright light, though it still lights the scene at full strength.
+      var e = lampRadiance(m);
+      if (cameraPath && m.c.w > 0.0) {
+        let shown = mix(e, shownAs(m.color.rgb), clamp(m.c.w, 0.0, 1.0));
+        glow += throughput * max(e - shown, vec3f(0.0));
+        e = shown;
+      }
+      radiance += limitEnergy(throughput * e * w, bounce - 1u, energy);
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
@@ -850,7 +875,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   radiance = min(radiance, vec3f(64.0));
   let first = P.dims.w == 0u;
   let prev = select(accum[pixel], vec4f(0.0), first);
-  accum[pixel] = prev + vec4f(radiance, 1.0);
+  // w: how much brighter the bloom should see this sample than it shows (1 unless an _ldr
+  // emitter held light back); summed, so the bloom divides by the sample count.
+  let lum = vec3f(0.2126, 0.7152, 0.0722);
+  let seen = dot(radiance, lum);
+  let bloomGain = select(1.0, min((seen + dot(glow, lum)) / max(seen, 1e-4), 1e4), dot(glow, lum) > 0.0);
+  accum[pixel] = prev + vec4f(radiance, bloomGain);
   let il = dot(radiance / max(fAlbedo, vec3f(0.02)), vec3f(0.2126, 0.7152, 0.0722));
   let fa = select(feat[2u * pixel], vec4f(0.0), first);
   let fb = select(feat[2u * pixel + 1u], vec4f(0.0), first);

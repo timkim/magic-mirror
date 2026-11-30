@@ -128,7 +128,9 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     let inside = all(p.xy >= vec2f(0.0)) && all(p.xy <= vec2f(P.dims.xy));
     if (!inside) { col *= 0.75; }
   } else {
-    col = select(toLinear(vec3f(0.16, 0.17, 0.19)), P.bgColor.rgb, P.bgColor.w > 0.5);
+    // A background colour shows as in the Render view (see backgroundRadiance).
+    let bgShown = P.bgColor.rgb * select(1.0, 0.6, P.display.y > 0.5 && P.display.y < 1.5) / max(P.display.x, 1e-6);
+    col = select(toLinear(vec3f(0.16, 0.17, 0.19)), bgShown, P.bgColor.w > 0.5);
   }
   accum[idx] = vec4f(col, 1.0);
 }

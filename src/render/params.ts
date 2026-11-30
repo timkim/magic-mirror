@@ -93,6 +93,7 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
       background: bgMode === 'color' ? s.vec('bg.color') : null,
       ground: s.bool('ground.enabled') ? s.vec('ground.color') : null,
       groundHeight: grid.origin[2],
+      display: displayFromSettings(s),
     },
     // A safety limit on the whole path; the kinds of bounce have their own limits.
     maxBounces: s.num('rt.diffuse') + s.num('rt.specular') + s.num('rt.scatter') + 2,
@@ -141,4 +142,11 @@ export function frameScene(grid: VoxelGrid, fovDeg: number) {
   const c: Vec3 = [0, 1, 2].map((i) => grid.origin[i] + grid.dims[i] / 2) as Vec3;
   const r = Math.hypot(...grid.dims) / 2;
   return { target: c, distance: Math.max(4, (r / Math.sin(rad(fovDeg) / 2)) * 0.8) };
+}
+
+/** Exposure and tone curve as the path tracer needs them (to show _ldr emitters and a background
+ *  colour as fixed colours): [exposure, 0 none / 1 ACES / 2 Reinhard]. */
+function displayFromSettings(s: Settings): [number, number] {
+  const p = postFromSettings(s);
+  return [p.exposure, { none: 0, aces: 1, reinhard: 2 }[p.tonemap] ?? 1];
 }

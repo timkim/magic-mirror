@@ -46,6 +46,7 @@ pub fn build_material_table(file: &VoxFile) -> Vec<f32> {
         let media_type = m.map(|d| d.contains_key("_media_type")).unwrap_or(false);
         out[o + 13] = if ty == 5 || (ty == 4 && media_type) { 1.0 } else { 0.0 };
         out[o + 14] = num(m, "_g", 0.0);
+        out[o + 15] = if ty == 3 { num(m, "_ldr", 0.0) } else { 0.0 };
     }
     out
 }

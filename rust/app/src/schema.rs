@@ -171,8 +171,10 @@ pub static OUTPUT: Group = Group {
 pub static POST: Group = Group {
     title: "Image",
     fields: &[
-        post(num("post.exposure", "Exposure", || json!(0.0), -6.0, 6.0, 0.05, "EV")),
-        post(Field { key: "post.tonemap", label: "Tone mapping", kind: Kind::Select(&[("aces", "ACES"), ("reinhard", "Reinhard"), ("none", "None")]), default: || json!("aces"), help: "", resets: true, when: None }),
+        // Exposure and tone curve restart the render: glowing voxels with _ldr and a background
+        // colour are traced to show as fixed colours through them.
+        num("post.exposure", "Exposure", || json!(0.0), -6.0, 6.0, 0.05, "EV"),
+        Field { key: "post.tonemap", label: "Tone mapping", kind: Kind::Select(&[("aces", "ACES"), ("reinhard", "Reinhard"), ("none", "None")]), default: || json!("aces"), help: "", resets: true, when: None },
         post(num("post.gamma", "Gamma", || json!(2.2), 1.0, 3.0, 0.01, "")),
         post(num("post.vignette", "Vignette", || json!(0.0), 0.0, 1.0, 0.01, "")),
         post(flag("dn.enabled", "Denoise", || json!(true), "Fades out as the image converges")),
