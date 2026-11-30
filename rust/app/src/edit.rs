@@ -211,6 +211,8 @@ struct Active {
 pub struct Editor {
     /// Voxels selected in the model being edited (model coordinates).
     pub selection: HashSet<[i32; 3]>,
+    /// The Select tool's rectangle: drag a rectangle on screen to select everything inside it.
+    pub select_rect: bool,
     /// The clipboard (Ctrl+C / Ctrl+X), also the pattern brush's stamp.
     pub clip: Option<Clip>,
     /// Pattern brush: quarter turns about x, y, z, and whether to use the brush colour.
@@ -352,6 +354,7 @@ impl Editor {
     pub fn new() -> Self {
         Editor {
             selection: HashSet::new(),
+            select_rect: false,
             clip: None,
             pattern_rot: [0; 3],
             pattern_brush_colour: false,

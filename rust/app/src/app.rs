@@ -154,6 +154,8 @@ pub struct MirrorApp {
     pub export_range: (i32, i32),
     /// A Select-mode drag: where it started and the selection before it.
     pub select_start: Option<(crate::edit::Target, std::collections::HashSet<[i32; 3]>)>,
+    /// A rectangle being dragged out to select with (view.rs).
+    pub marquee: Option<crate::view::Marquee>,
     title: String,
     confirm_close: bool,
 }
@@ -227,6 +229,7 @@ impl MirrorApp {
             export_scale: 1.0,
             export_range: (0, -1),
             select_start: None,
+            marquee: None,
             title: String::new(),
             confirm_close: false,
         };
@@ -1119,7 +1122,12 @@ impl MirrorApp {
             for (key, brush) in [(egui::Key::V, Brush::Voxel), (egui::Key::G, Brush::Face), (egui::Key::B, Brush::Box), (egui::Key::T, Brush::Pattern)] {
                 if k(key) {
                     self.editor.brush = brush;
+                    self.editor.select_rect = false;
                 }
+            }
+            if k(egui::Key::R) {
+                self.editor.tool = Tool::Select;
+                self.editor.select_rect = true;
             }
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.iter().find(|f| !f.path().as_os_str().is_empty()).map(|f| f.path().to_path_buf()));
@@ -1228,7 +1236,7 @@ impl eframe::App for MirrorApp {
         egui::Panel::top("toolbar").exact_size(44.0).frame(bar).show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").exact_size(30.0).frame(bar).show(ui, |ui| self.status_bar(ui));
         let mut open = !self.folded.left;
-        egui::Panel::left("palette").default_size(200.0).size_range(120.0..=420.0).frame(side).show_collapsible(ui, &mut open, |ui| self.left_column(ui));
+        egui::Panel::left("palette").default_size(250.0).size_range(190.0..=460.0).frame(side).show_collapsible(ui, &mut open, |ui| self.left_column(ui));
         let mut open = !self.folded.tools;
         egui::Panel::left("tools").default_size(290.0).size_range(220.0..=480.0).resizable(true).frame(side).show_collapsible(ui, &mut open, |ui| self.tool_column(ui));
         let mut open = !self.folded.right;

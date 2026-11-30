@@ -146,9 +146,14 @@ impl MirrorApp {
         });
     }
 
-    /// The first column: the palette, as big as the column allows (like MagicaVoxel's).
+    /// The first column, like MagicaVoxel's: the palette, as big as the space allows, with the
+    /// selected colour's material under it.
     pub fn left_column(&mut self, ui: &mut egui::Ui) {
         self.clips.hover(ui, crate::clip::Area::Palette);
+        egui::Panel::bottom("colour-editor").resizable(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 8, ..Default::default() })).show(ui, |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
+            self.material_editor(ui);
+        });
         self.palette(ui);
     }
 
@@ -186,8 +191,8 @@ impl MirrorApp {
         let file = &mut scene.baker.file;
         let used: std::collections::HashSet<u8> = file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect();
         // As many columns as make the biggest cells in the space (8 × 32 in a tall column, like
-        // MagicaVoxel), leaving a line at the bottom for the colour's number.
-        let avail = ui.available_size() - egui::vec2(2.0, 24.0);
+        // MagicaVoxel).
+        let avail = ui.available_size() - egui::vec2(2.0, 4.0);
         let (cols, size) = [4usize, 8, 16, 32]
             .into_iter()
             .map(|c| (c, (avail.x / c as f32).min(avail.y / 255usize.div_ceil(c) as f32).floor()))
@@ -240,9 +245,6 @@ impl MirrorApp {
             self.editor.color = i;
             self.editor.seal_palette();
         }
-        let i = self.editor.color as usize;
-        let c = file.palette[i];
-        ui.label(theme::dim(format!("Colour {i} · #{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
         let mut menu = None;
         let response = match response.hover_pos().and_then(cell_at) {
             Some(i) => response.on_hover_text(format!("Colour {i}{}", if used.contains(&(i as u8)) { "" } else { " (unused)" })),
@@ -293,7 +295,7 @@ impl MirrorApp {
         let ty = mat.get("_type").cloned().unwrap_or_else(|| "_diffuse".into());
         let mut changed = false;
         let mut done = false;
-        egui::Grid::new("material").num_columns(2).spacing([12.0, 6.0]).min_col_width(92.0).show(ui, |ui| {
+        egui::Grid::new("material").num_columns(2).spacing([10.0, 6.0]).min_col_width(56.0).show(ui, |ui| {
             ui.label(theme::dim(format!("Colour {i}")));
             ui.horizontal(|ui| {
                 let mut rgb = [color[0], color[1], color[2]];
@@ -346,21 +348,16 @@ impl MirrorApp {
     }
 
     /// The second column, like MagicaVoxel's: in the Model view the object and voxel tools, in
-    /// the Render view the light settings; both with the selected colour's material and layers.
+    /// the Render view the light settings. (Layers are on the timeline.)
     pub fn tool_column(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().button_padding = egui::vec2(4.0, 4.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.view == crate::app::View::Render {
-                section(ui, "Colour", true, |ui| self.material_editor(ui));
                 self.settings_sections(ui);
             } else {
                 self.edit_tools(ui);
-                ui.separator();
-                section(ui, "Colour", true, |ui| self.material_editor(ui));
             }
-            ui.separator();
-            self.layers(ui);
         });
     }
 
@@ -387,7 +384,7 @@ impl MirrorApp {
                 }
             });
             self.clip_buttons(ui, crate::clip::Area::View, sel, self.clips.objects.is_some() || self.editor.clip.is_some(), "objects");
-            ui.label(theme::dim("Shift + click adds to the selection, Ctrl + click adds or removes. Drag an arrow to move along it, or drag an object to slide it (Alt: up and down); arrow keys and Page Up/Down nudge. Double-click a model to edit its voxels."));
+            ui.label(theme::dim("Shift + click adds to the selection, Ctrl + click adds or removes. Drag on empty space to select with a rectangle. Drag an arrow to move along it, or drag an object to slide it (Alt: up and down); arrow keys and Page Up/Down nudge. Double-click a model to edit its voxels."));
             ui.separator();
         }
         ui.label(RichText::new("Tools").text_style(egui::TextStyle::Heading));
@@ -404,9 +401,16 @@ impl MirrorApp {
             ui.label(theme::dim("Brush"));
             ui.horizontal_wrapped(|ui| {
                 for (b, g, tip) in [(Brush::Voxel, icons::SQUARE, "Voxel (V): one at a time, drag to keep going"), (Brush::Face, icons::PAINT_BUCKET, "Face (G): the connected face of one colour"), (Brush::Box, icons::BOUNDING_BOX, "Box (B): drag out a box (in Select, all the way through)"), (Brush::Pattern, icons::STAMP, "Pattern (T): stamp the copied voxels (Ctrl+C, then Ctrl+V)")] {
-                    if icon(ui, g, tip, self.editor.brush == b).clicked() {
+                    let rect = self.editor.select_rect && self.editor.tool == Tool::Select;
+                    if icon(ui, g, tip, self.editor.brush == b && !rect).clicked() {
                         self.editor.brush = b;
+                        self.editor.select_rect = false;
                     }
+                }
+                let on = self.editor.select_rect && self.editor.tool == Tool::Select;
+                if icon(ui, icons::RECTANGLE_DASHED, "Rectangle select (R): drag a rectangle on screen to select every voxel inside it, front to back. Shift adds, Ctrl takes away.", on).clicked() {
+                    self.editor.tool = Tool::Select;
+                    self.editor.select_rect = true;
                 }
             });
             if self.editor.brush == Brush::Pattern {
@@ -534,45 +538,6 @@ impl MirrorApp {
         });
         if let Some(c) = cmd {
             self.clipboard(area, c, None);
-        }
-    }
-
-    fn layers(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Layers").text_style(egui::TextStyle::Heading));
-        let Some(s) = &mut self.scene else { return };
-        let file = &mut s.baker.file;
-        if file.layers.is_empty() {
-            ui.label(theme::dim("This file has no layers"));
-            return;
-        }
-        // Only layers that something is on, plus any that are named.
-        let used: std::collections::HashSet<i32> = file.nodes.values().filter_map(|n| if let magic_prism::vox::Node::Transform { layer, .. } = n { Some(*layer) } else { None }).collect();
-        let mut toggle = None;
-        let mut renamed = false;
-        for (id, d) in file.layers.iter_mut() {
-            let named = d.get("_name").is_some_and(|n| !n.is_empty());
-            if !used.contains(id) && !named {
-                continue;
-            }
-            let hidden = file.hidden_layers.contains(id);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if ui.add(egui::Button::new(RichText::new(if hidden { icons::EYE_SLASH } else { icons::EYE }).size(14.0).color(if hidden { theme::DIM } else { theme::INK })).frame(false)).on_hover_text("Show or hide this layer").clicked() {
-                    toggle = Some((*id, !hidden));
-                }
-                let mut name = d.get("_name").cloned().unwrap_or_else(|| format!("Layer {id}"));
-                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(ui.available_width())).changed() {
-                    d.insert("_name".into(), name);
-                    renamed = true;
-                }
-            });
-        }
-        if renamed {
-            self.layers_dirty = true;
-            self.tl.generation += 1;
-        }
-        if let Some((id, hide)) = toggle {
-            self.set_layer_hidden(id, hide);
         }
     }
 
