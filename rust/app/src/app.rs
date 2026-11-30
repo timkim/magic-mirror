@@ -137,6 +137,8 @@ pub struct MirrorApp {
     pub clips: crate::clip::Clips,
     pub log: crate::log::Log,
     pub log_open: bool,
+    /// The Report a bug form, while it's open: title, what happened, expected, steps (one a line).
+    pub bug_form: Option<[String; 4]>,
     /// Whether the camera was off its keys last frame (to log the change).
     pub cam_was_off: bool,
     /// An object was moved outside the grid during a drag: rebuild it when the drag ends.
@@ -219,6 +221,7 @@ impl MirrorApp {
             tl: Default::default(),
             log: Default::default(),
             log_open: false,
+            bug_form: None,
             cam_was_off: false,
             regrid_pending: false,
             message: None,
@@ -537,10 +540,12 @@ impl MirrorApp {
         }));
         keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
         self.set_camera_keys(keys);
+        self.log.add("key", format!("Keyed the camera at frame {} (yaw {:.1}, pitch {:.1}, distance {:.1})", self.time, self.settings.num("cam.yaw", 0.0), self.settings.num("cam.pitch", 0.0), self.settings.num("cam.distance", 0.0)));
         self.say(format!("Camera key at frame {}", self.time));
     }
 
     pub fn delete_camera_key(&mut self) {
+        self.log.add("key", format!("Removed the camera key at frame {}", self.time));
         let mut keys = self.camera_keys();
         keys.retain(|k| k["frame"].as_f64() != Some(self.time as f64));
         self.set_camera_keys(keys);
@@ -582,6 +587,7 @@ impl MirrorApp {
             self.settings.set(&k, v);
         }
         self.slot = Some(id);
+        self.log.add("camera", format!("Loaded camera slot {id} (yaw {:.1}, pitch {:.1})", self.settings.num("cam.yaw", 0.0), self.settings.num("cam.pitch", 0.0)));
         self.changed();
     }
 
@@ -597,6 +603,7 @@ impl MirrorApp {
         self.cameras_dirty = true;
         self.slot = Some(id);
         self.storing = false;
+        self.log.add("camera", format!("Stored the view in camera slot {id} (yaw {:.1}, pitch {:.1})", self.settings.num("cam.yaw", 0.0), self.settings.num("cam.pitch", 0.0)));
         self.say(format!("Stored the view in camera slot {id} (saved with the .vox)"));
     }
 
@@ -654,6 +661,7 @@ impl MirrorApp {
     pub fn undo(&mut self) {
         if let Some(s) = &mut self.scene {
             let r = self.editor.undo(&mut s.baker);
+            self.log.detail("undo", format!("Undo: {}", undone_name(&r)));
             self.undone(r);
         }
     }
@@ -661,8 +669,23 @@ impl MirrorApp {
     pub fn redo(&mut self) {
         if let Some(s) = &mut self.scene {
             let r = self.editor.redo(&mut s.baker);
+            self.log.detail("undo", format!("Redo: {}", undone_name(&r)));
             self.undone(r);
         }
+    }
+
+    /// A picture of the view as it is (the Model view, or the Render view's current samples),
+    /// as a PNG.
+    pub fn view_png(&mut self) -> Option<Vec<u8>> {
+        let (w, h, px) = if self.view == View::Model {
+            self.renderer.read_model_pixels()?
+        } else {
+            if self.renderer.width == 0 {
+                return None;
+            }
+            (self.renderer.width, self.renderer.height, self.renderer.read_pixels(&settings::post(&self.settings)))
+        };
+        magic_prism::renderer::encode_png(w, h, &px).ok()
     }
 
     /// The scene graph changed: place everything again (rebuilding the grid if something left
@@ -925,7 +948,11 @@ impl MirrorApp {
             }
             _ => "the live camera".to_string(),
         };
-        let (w, h) = settings::output_size(&settings);
+        let (w, h) = settings::output_size(&{
+            let mut s = Snapshot(settings.0.clone());
+            s.set("out.previewScale", serde_json::json!(self.export_scale));
+            s
+        });
         self.log.add(
             "export",
             format!(
@@ -1289,7 +1316,11 @@ impl eframe::App for MirrorApp {
         self.keys(&ctx);
         // Selection changes become undo steps once the pointer is let go (a marquee drag is one).
         if !ctx.input(|i| i.pointer.any_down()) {
-            self.editor.record_selection();
+            if self.editor.record_selection() {
+                let objs = self.editor.objects();
+                let voxels = self.editor.selection.len();
+                self.log.detail("select", if self.editor.editing.is_some() { format!("Selected {voxels} voxels") } else { format!("Selected objects {objs:?}") });
+            }
         }
         // Tool calls from the assistant run here, between frames.
         for call in self.assistant.pending() {
@@ -1354,6 +1385,14 @@ impl MirrorApp {
                 if ui.button("Copy all").clicked() {
                     ui.ctx().copy_text(self.log.tail(usize::MAX).join("\n"));
                 }
+                if ui.button(format!("{} Report a bug…", crate::icons::BUG)).on_hover_text("Write a bug report with the app's state, this log and a picture of the view, and add it to the bug list").clicked() {
+                    self.bug_form = Some(Default::default());
+                }
+                if ui.button("Bug folder").on_hover_text(crate::bugs::dir().display().to_string()).clicked() {
+                    let d = crate::bugs::dir();
+                    let _ = std::fs::create_dir_all(&d);
+                    crate::farm::reveal(&d);
+                }
                 ui.label(theme::dim(self.log.path.display().to_string()));
             });
             ui.separator();
@@ -1366,5 +1405,51 @@ impl MirrorApp {
         if !open {
             self.log_open = false;
         }
+        self.bug_window(ctx);
+    }
+
+    /// Report a bug: the user's words, saved with the state, the log and a picture of the view.
+    fn bug_window(&mut self, ctx: &egui::Context) {
+        let Some(form) = &mut self.bug_form else { return };
+        let mut open = true;
+        let mut submit = false;
+        egui::Window::new("Report a bug").open(&mut open).default_width(460.0).show(ctx, |ui| {
+            let labels = ["Title (what's wrong, in a few words)", "What happened", "What you expected", "Steps to make it happen (one a line)"];
+            for (i, l) in labels.iter().enumerate() {
+                ui.label(theme::dim(*l));
+                if i == 0 {
+                    ui.text_edit_singleline(&mut form[i]);
+                } else {
+                    ui.add(egui::TextEdit::multiline(&mut form[i]).desired_rows(if i == 3 { 4 } else { 2 }).desired_width(f32::INFINITY));
+                }
+            }
+            ui.label(theme::dim("The report also gets the app's state, the last 300 log lines (turn on Verbose and do it again for more detail) and a picture of the view."));
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!form[0].trim().is_empty(), egui::Button::new("Save report")).clicked() {
+                    submit = true;
+                }
+            });
+        });
+        if submit {
+            let f = self.bug_form.take().unwrap_or_default();
+            let r = crate::bugs::Report { title: f[0].clone(), happened: f[1].clone(), expected: f[2].clone(), steps: f[3].lines().map(String::from).collect(), notes: String::new(), by: "user".into() };
+            let png = self.view_png();
+            match self.file_bug(&r, 300, png) {
+                Ok(p) => self.say(format!("Saved the bug report: {}", p.display())),
+                Err(e) => self.say(e),
+            }
+        } else if !open {
+            self.bug_form = None;
+        }
+    }
+}
+
+fn undone_name(r: &crate::edit::Undone) -> &'static str {
+    match r {
+        crate::edit::Undone::Nothing => "nothing to undo",
+        crate::edit::Undone::Voxels(_) => "voxel edit",
+        crate::edit::Undone::Graph => "object change",
+        crate::edit::Undone::Palette => "palette change",
+        crate::edit::Undone::Selection => "selection",
     }
 }
