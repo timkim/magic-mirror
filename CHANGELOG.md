@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4
+
+- Glowing voxels follow MagicaVoxel's Power (_flux) curve, measured from its renders of the same
+  lamp at Power 0-3: about ×10 per step (×6.4 from 0 to 1). Power 0 lamps were 3× too bright and
+  Power 2-3 lamps 4-20× too dim. New test scenes lamp-test.vox and lamp-flux.vox with references.
+
 ## 0.3.3
 
 - HDR skies were mirrored left to right compared with MagicaVoxel; now they line up exactly

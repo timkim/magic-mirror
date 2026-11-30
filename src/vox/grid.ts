@@ -133,7 +133,7 @@ export class SparseGrid {
     for (let i = 1; i < 256; i++) {
       const o = i * 16;
       if (materials[o + 4] === 3 && materials[o + 7] > 0) {
-        power[i] = (0.2126 * materials[o] + 0.7152 * materials[o + 1] + 0.0722 * materials[o + 2]) * materials[o + 7] * 2 ** materials[o + 9];
+        power[i] = (0.2126 * materials[o] + 0.7152 * materials[o + 1] + 0.0722 * materials[o + 2]) * materials[o + 7] * fluxScale(materials[o + 9]);
       }
       clear[i] = materials[o + 11] > 0 ? 1 : 0;
     }
@@ -197,4 +197,12 @@ export class SparseGrid {
     this.forEach((x, y, z, c) => (out[x + dx * (y + dy * z)] = c));
     return out;
   }
+}
+
+/** Same as fluxScale in pathtrace.wgsl.ts: a lamp's brightness per unit of _emit by its Power. */
+function fluxScale(flux: number): number {
+  const t = [0.556, 1.362, 2.337, 3.342, 4.342];
+  const f = Math.min(4, Math.max(0, flux));
+  const i = Math.min(3, Math.floor(f));
+  return 10 ** (t[i] + (t[i + 1] - t[i]) * (f - i));
 }

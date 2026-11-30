@@ -43,7 +43,7 @@ impl Grid {
         for i in 1..256 {
             let m = mat(i as u8);
             if m[4] == 3.0 && m[7] > 0.0 {
-                power[i] = (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) * m[7] * m[9].exp2();
+                power[i] = (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) * m[7] * flux_scale(m[9]);
             }
             clear[i] = m[11] > 0.0;
         }
@@ -795,4 +795,12 @@ mod tests {
             assert_eq!(b.grid.voxel_count, fresh.grid.voxel_count);
         }
     }
+}
+
+/// Same as fluxScale in pathtrace.wgsl.ts: a lamp's brightness per unit of _emit by its Power.
+pub fn flux_scale(flux: f32) -> f32 {
+    const T: [f32; 5] = [0.556, 1.362, 2.337, 3.342, 4.342];
+    let f = flux.clamp(0.0, 4.0);
+    let i = (f as usize).min(3);
+    10f32.powf(T[i] + (T[i + 1] - T[i]) * (f - i as f32))
 }
