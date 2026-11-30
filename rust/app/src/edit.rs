@@ -287,6 +287,10 @@ enum Step {
     Palette(PaletteStep),
     /// A selection change (objects, or voxels of the model being edited): before, after.
     Selection(Box<(SelectionState, SelectionState)>),
+    /// The camera keys (the `cam.keys` setting, as JSON text): before, after.
+    CameraKeys(Box<(String, String)>),
+    /// MagicaVoxel's camera slots in the file: before, after.
+    CameraSlots(Box<(Vec<(i32, magic_prism::vox::Dict)>, Vec<(i32, magic_prism::vox::Dict)>)>),
 }
 
 /// What is selected: the open group, the objects, and (while editing `editing`) its voxels.
@@ -313,6 +317,9 @@ pub enum Undone {
     Graph,
     Palette,
     Selection,
+    /// Put the `cam.keys` setting back to this.
+    CameraKeys(String),
+    CameraSlots,
 }
 
 struct Active {
@@ -1710,8 +1717,29 @@ impl Editor {
         self.version += 1;
     }
 
+    /// Record a change of the camera keys as an undo step (no step when nothing changed).
+    pub fn push_camera_keys(&mut self, before: String, after: String) {
+        if before != after {
+            self.undo.push(Step::CameraKeys(Box::new((before, after))));
+            self.redo.clear();
+        }
+    }
+
+    /// Record a change of the file's camera slots as an undo step.
+    pub fn push_camera_slots(&mut self, before: Vec<(i32, magic_prism::vox::Dict)>, after: Vec<(i32, magic_prism::vox::Dict)>) {
+        if before != after {
+            self.undo.push(Step::CameraSlots(Box::new((before, after))));
+            self.redo.clear();
+        }
+    }
+
     fn step(&mut self, baker: &mut SceneBaker, s: &Step, forward: bool) -> Undone {
         match s {
+            Step::CameraKeys(b) => Undone::CameraKeys(if forward { b.1.clone() } else { b.0.clone() }),
+            Step::CameraSlots(b) => {
+                baker.file.cameras = if forward { b.1.clone() } else { b.0.clone() };
+                Undone::CameraSlots
+            }
             Step::Selection(b) => {
                 let st = if forward { b.1.clone() } else { b.0.clone() };
                 self.restore_selection(&st, &baker.file);
@@ -1782,6 +1810,26 @@ impl Editor {
 mod tests {
     use super::*;
     use magic_prism::scene::SceneBaker;
+
+    /// Camera keys and camera slots are undo steps.
+    #[test]
+    fn camera_keys_and_slots_undo() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let mut ed = Editor::new();
+        ed.push_camera_keys("[]".into(), "[{\"frame\":0}]".into());
+        let slots = baker.file.cameras.clone();
+        let mut more = slots.clone();
+        more.push((7, Default::default()));
+        baker.file.cameras = more.clone();
+        ed.push_camera_slots(slots.clone(), more.clone());
+        assert!(matches!(ed.undo(&mut baker), Undone::CameraSlots));
+        assert_eq!(baker.file.cameras, slots);
+        assert!(matches!(ed.undo(&mut baker), Undone::CameraKeys(ref t) if t == "[]"));
+        assert!(matches!(ed.redo(&mut baker), Undone::CameraKeys(ref t) if t.contains("frame")));
+        assert!(matches!(ed.redo(&mut baker), Undone::CameraSlots));
+        assert_eq!(baker.file.cameras, more);
+    }
 
     /// Selecting objects is undone and redone like an edit; a delete's pruning isn't a step.
     #[test]

@@ -518,9 +518,13 @@ impl MirrorApp {
         keys
     }
 
+    /// Set the camera keys (an undo step).
     pub fn set_camera_keys(&mut self, keys: Vec<serde_json::Value>) {
-        self.settings.set("cam.keys", serde_json::json!(serde_json::Value::Array(keys).to_string()));
+        let before = self.settings.string("cam.keys", "[]");
+        let after = serde_json::Value::Array(keys).to_string();
+        self.settings.set("cam.keys", serde_json::json!(after.clone()));
         self.keys_dirty = true;
+        self.editor.push_camera_keys(before, after);
     }
 
     /// Key the current camera at the current frame (replacing a key already there).
@@ -594,12 +598,15 @@ impl MirrorApp {
     /// Store the current view in a camera slot (saved with the .vox, readable by MagicaVoxel).
     pub fn store_slot(&mut self, id: i32) {
         let Some(s) = &mut self.scene else { return };
+        let before = s.baker.file.cameras.clone();
         let cams = &mut s.baker.file.cameras;
         let existing = cams.iter().find(|c| c.0 == id).map(|c| c.1.clone());
         let d = vox_settings::slot_from_camera(&self.settings, existing.as_ref());
         cams.retain(|c| c.0 != id);
         cams.push((id, d));
         cams.sort_by_key(|c| c.0);
+        let after = cams.clone();
+        self.editor.push_camera_slots(before, after);
         self.cameras_dirty = true;
         self.slot = Some(id);
         self.storing = false;
@@ -651,6 +658,17 @@ impl MirrorApp {
             crate::edit::Undone::Voxels(boxes) => self.upload(&boxes),
             crate::edit::Undone::Graph => self.graph_changed(true),
             crate::edit::Undone::Palette => self.palette_changed(),
+            crate::edit::Undone::CameraKeys(text) => {
+                self.settings.set("cam.keys", serde_json::json!(text));
+                self.keys_dirty = true;
+                if !self.camera_keys().is_empty() {
+                    settings::apply_camera_keys(&mut self.settings, self.time as f64);
+                }
+                self.changed();
+            }
+            crate::edit::Undone::CameraSlots => {
+                self.cameras_dirty = true;
+            }
             crate::edit::Undone::Selection => {
                 self.tl.camera_selected = false;
                 self.model_dirty = true;
@@ -661,7 +679,7 @@ impl MirrorApp {
     pub fn undo(&mut self) {
         if let Some(s) = &mut self.scene {
             let r = self.editor.undo(&mut s.baker);
-            self.log.detail("undo", format!("Undo: {}", undone_name(&r)));
+            self.log.add("undo", format!("Undo: {}", undone_name(&r)));
             self.undone(r);
         }
     }
@@ -669,7 +687,7 @@ impl MirrorApp {
     pub fn redo(&mut self) {
         if let Some(s) = &mut self.scene {
             let r = self.editor.redo(&mut s.baker);
-            self.log.detail("undo", format!("Redo: {}", undone_name(&r)));
+            self.log.add("undo", format!("Redo: {}", undone_name(&r)));
             self.undone(r);
         }
     }
@@ -1449,5 +1467,7 @@ fn undone_name(r: &crate::edit::Undone) -> &'static str {
         crate::edit::Undone::Graph => "object change",
         crate::edit::Undone::Palette => "palette change",
         crate::edit::Undone::Selection => "selection",
+        crate::edit::Undone::CameraKeys(_) => "camera keys",
+        crate::edit::Undone::CameraSlots => "camera slots",
     }
 }
