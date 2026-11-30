@@ -44,4 +44,32 @@ describe('SparseGrid', () => {
     expect(g.pool.length).toBeGreaterThanOrEqual(4096 * 512);
     expect(g.get(504, 504, 0)).toBe(1);
   });
+
+  it('builds a lamp tree the tracer can walk down to every lamp', () => {
+    const g = new SparseGrid([0, 0, 0], [40, 40, 40]);
+    const mats = new Float32Array(256 * 16);
+    for (const id of [2, 3]) { mats[id * 16] = mats[id * 16 + 1] = mats[id * 16 + 2] = 1; mats[id * 16 + 4] = 3; mats[id * 16 + 7] = id; }
+    let k = 0;
+    for (let z = 0; z < 30; z += 3) for (let y = 0; y < 30; y += 7) for (let x = 0; x < 30; x += 5) g.set(x, y, z, 2 + (k++ % 2));
+    const l = g.lamps(mats);
+    const n = l[0];
+    expect(n).toBe(k);
+    const root = l[2];
+    expect(root).toBe(n + 1);
+    expect(l[root * 4 + 3]).toBeCloseTo(l[1], 1); // the root holds all the power
+    // The shader's walk (lampPick): right when the cell sorts at or after the split cell.
+    const right = (c: number[], s: number[], a: number) => {
+      for (const i of [a, (a + 1) % 3, (a + 2) % 3]) if (c[i] !== s[i]) return c[i] > s[i];
+      return true;
+    };
+    for (let e = 1; e <= n; e++) {
+      const c = [l[e * 4], l[e * 4 + 1], l[e * 4 + 2]];
+      let node = root;
+      for (let d = 0; d < 64 && l[(node + 2) * 4 + 3] >= 0; d++) {
+        const s = [l[(node + 2) * 4], l[(node + 2) * 4 + 1], l[(node + 2) * 4 + 2]];
+        node = right(c, s, l[(node + 2) * 4 + 3]) ? l[(node + 1) * 4 + 3] : node + 3;
+      }
+      expect([l[node * 4], l[node * 4 + 1], l[node * 4 + 2]]).toEqual(c);
+    }
+  });
 });
