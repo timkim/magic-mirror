@@ -118,6 +118,124 @@ pub fn delete_key(file: &mut VoxFile, node: i32, time: i32) {
     frames.retain(|f| f.frame != Some(time));
 }
 
+// Voxel keys: MagicaVoxel's model frames. A shape that lists its models with frames (`_f`) is a
+// flipbook: each model holds the voxels from its frame until the next one.
+
+/// The shape under the object `node` (None for groups).
+pub fn shape_of(file: &VoxFile, node: i32) -> Option<i32> {
+    match file.nodes.get(&node) {
+        Some(Node::Transform { child, .. }) if matches!(file.nodes.get(child), Some(Node::Shape { .. })) => Some(*child),
+        _ => None,
+    }
+}
+
+/// Frames that have voxel keys, in order (empty when the voxels don't change over time).
+pub fn voxel_keys(file: &VoxFile, node: i32) -> Vec<i32> {
+    let Some(Node::Shape { models, .. }) = shape_of(file, node).and_then(|s| file.nodes.get(&s)) else { return vec![] };
+    if models.len() <= 1 && models.first().is_none_or(|m| m.1.is_none()) {
+        return vec![];
+    }
+    let set: std::collections::BTreeSet<i32> = models.iter().map(|m| m.1.unwrap_or(0)).collect();
+    set.into_iter().collect()
+}
+
+/// The model the object shows at `time`.
+pub fn voxel_model_at(file: &VoxFile, node: i32, time: i32) -> Option<usize> {
+    let Some(Node::Shape { attrs, models, .. }) = shape_of(file, node).and_then(|s| file.nodes.get(&s)) else { return None };
+    magic_prism::scene::shape_model_at(attrs, models, time).map(|m| m as usize)
+}
+
+/// Write a shape's frames back in frame order, keeping each model's other attributes.
+fn set_frames(file: &mut VoxFile, node: i32, mut frames: Vec<((i32, Option<i32>), magic_prism::vox::Dict)>) {
+    let Some(sid) = shape_of(file, node) else { return };
+    frames.sort_by_key(|f| f.0 .1.unwrap_or(0));
+    if let Some(Node::Shape { models, model_attrs, .. }) = file.nodes.get_mut(&sid) {
+        *models = frames.iter().map(|f| f.0).collect();
+        *model_attrs = frames
+            .into_iter()
+            .map(|(_, mut d)| {
+                d.remove("_f");
+                d
+            })
+            .collect();
+    }
+}
+
+fn frames_of_shape(file: &VoxFile, node: i32) -> Vec<((i32, Option<i32>), magic_prism::vox::Dict)> {
+    match shape_of(file, node).and_then(|s| file.nodes.get(&s)) {
+        Some(Node::Shape { models, model_attrs, .. }) => models.iter().enumerate().map(|(k, m)| (*m, model_attrs.get(k).cloned().unwrap_or_default())).collect(),
+        _ => vec![],
+    }
+}
+
+/// Key the object's voxels at `time`: a copy of the model it shows there becomes that frame's
+/// model (the first key also makes the model it had the key at frame 0). False if already keyed.
+pub fn add_voxel_key(file: &mut VoxFile, node: i32, time: i32) -> bool {
+    let Some(current) = voxel_model_at(file, node, time) else { return false };
+    let mut frames = frames_of_shape(file, node);
+    if frames.is_empty() {
+        return false;
+    }
+    let keyed = !voxel_keys(file, node).is_empty();
+    if !keyed {
+        frames.truncate(1);
+        frames[0].0 .1 = Some(0);
+        if time == 0 {
+            set_frames(file, node, frames);
+            return true;
+        }
+    }
+    if frames.iter().any(|f| f.0 .1 == Some(time)) {
+        return false;
+    }
+    let copy = file.models[current].clone();
+    file.models.push(copy);
+    let id = (file.models.len() - 1) as i32;
+    frames.push(((id, Some(time)), Default::default()));
+    set_frames(file, node, frames);
+    true
+}
+
+/// Remove the voxel key at `time`. With one key left, the voxels stop changing over time.
+pub fn delete_voxel_key(file: &mut VoxFile, node: i32, time: i32) -> bool {
+    let mut frames = frames_of_shape(file, node);
+    if voxel_keys(file, node).is_empty() || !frames.iter().any(|f| f.0 .1.unwrap_or(0) == time) || frames.len() <= 1 {
+        if frames.len() == 1 && frames[0].0 .1 == Some(time) {
+            frames[0].0 .1 = None;
+            set_frames(file, node, frames);
+            return true;
+        }
+        return false;
+    }
+    frames.retain(|f| f.0 .1.unwrap_or(0) != time);
+    if frames.len() == 1 {
+        frames[0].0 .1 = None;
+    }
+    set_frames(file, node, frames);
+    true
+}
+
+/// Move voxel keys in time: `moves` maps old frame -> new frame; a key landing on another
+/// replaces it.
+pub fn retime_voxel_keys(file: &mut VoxFile, node: i32, moves: &[(i32, i32)]) {
+    let frames = frames_of_shape(file, node);
+    if voxel_keys(file, node).is_empty() {
+        return;
+    }
+    let landing: Vec<i32> = moves.iter().map(|m| m.1).collect();
+    let mut out = vec![];
+    for (mut m, d) in frames {
+        let f = m.1.unwrap_or(0);
+        if let Some(mv) = moves.iter().find(|mv| mv.0 == f) {
+            m.1 = Some(mv.1.max(0));
+            out.push((m, d));
+        } else if !landing.contains(&f) {
+            out.push((m, d));
+        }
+    }
+    set_frames(file, node, out);
+}
+
 /// A key's position and rotation (for copying).
 pub fn key_value(file: &VoxFile, node: i32, frame: i32) -> Option<([i32; 3], Rot3)> {
     match file.nodes.get(&node) {
@@ -380,6 +498,31 @@ pub fn set_layer_hidden(file: &mut VoxFile, layer: i32, hidden: bool) {
 
 #[cfg(test)]
 mod tests {
+    /// Voxel keys: the first key makes the model frame 0 and copies it at the new frame; edits
+    /// to one frame's model leave the others; removing keys goes back to one still model.
+    #[test]
+    fn voxel_keys_flipbook() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = children_at(&file, &[]).into_iter().find(|&n| shape_of(&file, n).is_some()).unwrap();
+        assert!(voxel_keys(&file, node).is_empty());
+        let m0 = voxel_model_at(&file, node, 0).unwrap();
+        let models = file.models.len();
+        assert!(add_voxel_key(&mut file, node, 10));
+        assert_eq!(voxel_keys(&file, node), vec![0, 10]);
+        assert_eq!(file.models.len(), models + 1);
+        let m10 = voxel_model_at(&file, node, 10).unwrap();
+        assert_ne!(m0, m10);
+        assert_eq!(voxel_model_at(&file, node, 5), Some(m0));
+        assert_eq!(voxel_model_at(&file, node, 25), Some(m10));
+        assert!(!add_voxel_key(&mut file, node, 10));
+        retime_voxel_keys(&mut file, node, &[(10, 12)]);
+        assert_eq!(voxel_keys(&file, node), vec![0, 12]);
+        assert!(delete_voxel_key(&mut file, node, 12));
+        assert!(voxel_keys(&file, node).is_empty());
+        assert_eq!(voxel_model_at(&file, node, 30), Some(m0));
+    }
+
     use super::*;
     use magic_prism::scene::SceneBaker;
 

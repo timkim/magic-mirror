@@ -265,7 +265,8 @@ pub fn pose_at(frames: &[crate::vox::TransformFrame], time: i32) -> (Rot3, [i32;
     (last.rotation, last.translation)
 }
 
-fn shape_model_at(attrs: &crate::vox::Dict, models: &[(i32, Option<i32>)], time: i32) -> Option<i32> {
+/// The model a shape shows at `time` (a flipbook picks the latest frame at or before it).
+pub fn shape_model_at(attrs: &crate::vox::Dict, models: &[(i32, Option<i32>)], time: i32) -> Option<i32> {
     if models.is_empty() {
         return None;
     }

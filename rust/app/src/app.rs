@@ -453,6 +453,9 @@ impl MirrorApp {
         self.log.detail("frame", format!("Frame {t}{}", if follow { " (camera follows keys)" } else { "" }));
         self.time = t;
         self.upload(&boxes);
+        if let Some(s) = &self.scene {
+            self.editor.sync_editing(&s.baker);
+        }
         if follow {
             settings::apply_camera_keys(&mut self.settings, t as f64);
             self.changed();
@@ -724,6 +727,21 @@ impl MirrorApp {
             s.outline = outliner::build(&s.baker.file);
         }
         self.model_dirty = true;
+        if let Some(s) = &self.scene {
+            self.editor.sync_editing(&s.baker);
+        }
+    }
+
+    /// Key or unkey the voxels of the model being edited at the current frame.
+    pub fn voxel_key(&mut self, add: bool) {
+        let Some(node) = self.editor.editing.as_ref().map(|e| e.node) else { return };
+        let t = self.time;
+        let mut done = false;
+        self.edit_keys(|file, t| done = if add { crate::objects::add_voxel_key(file, node, t) } else { crate::objects::delete_voxel_key(file, node, t) });
+        if done {
+            self.log.add("key", format!("{} the voxels of object {node} at frame {t}", if add { "Keyed" } else { "Removed the voxel key of" }));
+            self.say(if add { format!("Keyed the voxels at frame {t}") } else { format!("Removed the voxel key at frame {t}") });
+        }
     }
 
     fn editor_dragging_object(&self) -> bool {

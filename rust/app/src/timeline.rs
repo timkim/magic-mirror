@@ -20,6 +20,8 @@ pub enum RowKey {
     Camera,
     Layer(i32),
     Node(i32),
+    /// The voxel keys (model frames) of an object, a row under it.
+    Voxels(i32),
 }
 
 /// Key frames of the scene graph, worked out once per graph change.
@@ -27,8 +29,10 @@ pub enum RowKey {
 pub struct Cache {
     generation: u64,
     built: bool,
-    /// Per transform: its own key frames (position keys, and flipbook frames of its shape).
+    /// Per transform: its own position keys.
     own: HashMap<i32, Vec<i32>>,
+    /// Per transform: its voxel keys (the model frames of its shape).
+    voxels: HashMap<i32, Vec<i32>>,
     /// Per transform: key frames of it and everything inside it.
     all: HashMap<i32, Vec<i32>>,
     /// Per transform: the transforms directly inside it (when it holds a group).
@@ -79,13 +83,8 @@ impl Default for State {
 
 fn frames_of(file: &VoxFile, id: i32) -> Vec<i32> {
     let mut out = BTreeSet::new();
-    if let Some(Node::Transform { frames, child, .. }) = file.nodes.get(&id) {
+    if let Some(Node::Transform { frames, .. }) = file.nodes.get(&id) {
         out.extend(frames.iter().filter_map(|f| f.frame));
-        if let Some(Node::Shape { models, .. }) = file.nodes.get(child) {
-            if models.len() > 1 {
-                out.extend(models.iter().filter_map(|m| m.1));
-            }
-        }
     }
     out.into_iter().collect()
 }
@@ -119,13 +118,14 @@ impl Cache {
                 stack.push((k, inner.clone()));
             }
             self.own.insert(id, frames_of(file, id));
+            self.voxels.insert(id, crate::objects::voxel_keys(file, id));
             self.children.insert(id, kids);
             self.ancestors.insert(id, anc);
             order.push(id);
         }
         // Children come after their parents in `order`: fold keys upwards from the end.
         for &id in order.iter().rev() {
-            let mut set: BTreeSet<i32> = self.own[&id].iter().copied().collect();
+            let mut set: BTreeSet<i32> = self.own[&id].iter().chain(self.voxels[&id].iter()).copied().collect();
             for k in &self.children[&id] {
                 if let Some(f) = self.all.get(k) {
                     set.extend(f.iter().copied());
@@ -227,6 +227,11 @@ impl MirrorApp {
                     can_open: !kids.is_empty(),
                     hidden: None,
                 });
+                // Its voxel keys, on a row of their own (also while it's being edited, to key them).
+                let vk = c.voxels.get(&id).cloned().unwrap_or_default();
+                if !vk.is_empty() || self.editor.editing.as_ref().is_some_and(|e| e.node == id) {
+                    rows.push(Row { key: RowKey::Voxels(id), depth: depth + 1, name: "Voxels".into(), keys: vk, summary: vec![], can_open: false, hidden: None });
+                }
                 if open {
                     for &k in kids.iter().rev() {
                         stack.push((k, depth + 1));
@@ -527,6 +532,7 @@ impl MirrorApp {
             RowKey::Node(n) => selected.contains(&n),
             RowKey::Camera => selected.is_empty(), // what + and − key when no object is selected
             RowKey::Layer(_) => false,
+            RowKey::Voxels(n) => self.editor.editing.as_ref().is_some_and(|e| e.node == n),
         };
         if sel {
             p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.18));
@@ -560,12 +566,13 @@ impl MirrorApp {
             RowKey::Camera => (icons::CAMERA, theme::LIVE),
             RowKey::Layer(_) => (icons::STACK, theme::INK),
             RowKey::Node(_) => (if row.can_open { icons::FOLDER } else { icons::CUBE }, theme::DIM),
+            RowKey::Voxels(_) => (icons::CUBE_FOCUS, theme::DIM),
         };
         p.text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, glyph, egui::FontId::proportional(12.0), colour);
         x += 18.0;
         // Previous-key and next-key arrows on the camera and object rows (keying is the + and −
         // on the bar above).
-        let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_)) && !row.keys.is_empty());
+        let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_) | RowKey::Voxels(_)) && !row.keys.is_empty());
         // When the view has moved away from the camera keys, the camera row shows a button to go
         // back to them (+ keys the new view; changing frame drops it).
         let cam_off = row.key == RowKey::Camera && !row.keys.is_empty() && self.camera_off_keys();
@@ -626,7 +633,13 @@ impl MirrorApp {
                 tp.line_segment([c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)], Stroke::new(2.0, col));
             } else {
                 let d = if picked { 6.0 } else { 4.5 };
-                tp.add(egui::Shape::convex_polygon(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)], col, Stroke::new(1.0, Color32::from_black_alpha(160))));
+                if matches!(row.key, RowKey::Voxels(_)) {
+                    // Voxel keys are squares: the voxels hold from this frame to the next key.
+                    let r = Rect::from_center_size(c, egui::vec2(d * 1.8, d * 1.8));
+                    tp.rect(r, 1.0, col, Stroke::new(1.0, Color32::from_black_alpha(160)), egui::StrokeKind::Inside);
+                } else {
+                    tp.add(egui::Shape::convex_polygon(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)], col, Stroke::new(1.0, Color32::from_black_alpha(160))));
+                }
             }
             if pointer.is_some_and(|h| (h.x - c.x).abs() < 5.0 && h.x > track.left()) {
                 hit_key = Some(*f);
@@ -673,6 +686,7 @@ impl MirrorApp {
                     RowKey::Node(n) => actions.push(Action::Select(n)),
                     RowKey::Camera => actions.push(Action::SelectCamera),
                     RowKey::Layer(id) => actions.push(Action::SelectLayer(id)),
+                    RowKey::Voxels(n) => actions.push(Action::Select(n)),
                 }
             }
         }
@@ -720,10 +734,14 @@ impl MirrorApp {
             self.set_camera_keys(ck);
         }
         let obj: Vec<(i32, i32)> = keys.iter().filter_map(|k| if let RowKey::Node(n) = k.0 { Some((n, k.1)) } else { None }).collect();
-        if !obj.is_empty() {
+        let vox: Vec<(i32, i32)> = keys.iter().filter_map(|k| if let RowKey::Voxels(n) = k.0 { Some((n, k.1)) } else { None }).collect();
+        if !obj.is_empty() || !vox.is_empty() {
             self.edit_keys(|file, _| {
                 for (n, f) in &obj {
                     crate::objects::delete_key(file, *n, *f);
+                }
+                for (n, f) in &vox {
+                    crate::objects::delete_voxel_key(file, *n, *f);
                 }
             });
         }
@@ -740,7 +758,7 @@ impl MirrorApp {
             let v = match row {
                 RowKey::Camera => cam.iter().find(|k| k["frame"].as_f64() == Some(*f as f64)).cloned().map(KeyValue::Camera),
                 RowKey::Node(n) => crate::objects::key_value(&s.baker.file, *n, *f).map(|(t, r)| KeyValue::Object(t, r)),
-                RowKey::Layer(_) => None,
+                RowKey::Layer(_) | RowKey::Voxels(_) => None,
             };
             if let Some(v) = v {
                 clip.push((*row, f - base, v));
@@ -826,15 +844,21 @@ impl MirrorApp {
             self.set_camera_keys(ck);
         }
         let mut by_node: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
+        let mut by_shape: HashMap<i32, Vec<(i32, i32)>> = HashMap::new();
         for k in &keys {
-            if let RowKey::Node(n) = k.0 {
-                by_node.entry(n).or_default().push((k.1, k.1 + delta));
+            match k.0 {
+                RowKey::Node(n) => by_node.entry(n).or_default().push((k.1, k.1 + delta)),
+                RowKey::Voxels(n) => by_shape.entry(n).or_default().push((k.1, k.1 + delta)),
+                _ => {}
             }
         }
-        if !by_node.is_empty() {
+        if !by_node.is_empty() || !by_shape.is_empty() {
             self.edit_keys(|file, _| {
                 for (n, moves) in &by_node {
                     crate::objects::retime_keys(file, *n, moves);
+                }
+                for (n, moves) in &by_shape {
+                    crate::objects::retime_voxel_keys(file, *n, moves);
                 }
             });
         }

@@ -278,6 +278,16 @@ impl MirrorApp {
 
     fn edit_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
         let arrows = if response.drag_started_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
+        // A model with voxel keys gets a key at this frame before its first change here, so the
+        // frames before keep their voxels.
+        if self.editor.tool.changes_voxels() && !ui.input(|i| i.modifiers.alt) && (response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging())) {
+            if let (Some(e), Some(s)) = (&self.editor.editing, &self.scene) {
+                let keys = crate::objects::voxel_keys(&s.baker.file, e.node);
+                if !keys.is_empty() && !keys.contains(&self.time) {
+                    self.voxel_key(true);
+                }
+            }
+        }
         let Some(scene) = &mut self.scene else { return };
         let pointer = response.hover_pos().or(response.interact_pointer_pos());
         if let Some(e) = &self.editor.editing {
