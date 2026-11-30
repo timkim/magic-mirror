@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.7
+
+- The timeline lists every object by default (All objects starts on), so a new object stays in
+  its layer's list after you leave it, keys or not. Untick All objects to list only animated ones.
+- Scrolling to a selected object's row lands on it: the offset didn't count the spacing between
+  rows, so in long lists it overshot.
+
 ## 0.5.6
 
 - Selecting an object (in the view, the outliner, anywhere) opens its layer and the groups it's
