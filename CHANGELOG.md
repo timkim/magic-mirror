@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2
+
+- Double-click an object's name on the timeline to go into it: a model starts editing its
+  voxels, a group opens (as double-clicking it in the view or the outliner does).
+- Opening a layer or group near the bottom of the timeline scrolls what it holds into view,
+  keeping the opened row on screen.
+- Starting to edit a model scrolls its Voxels row into view.
+
 ## 0.6.1
 
 - Undoing a voxel key no longer crashes. The scene kept reading the size of a model the undo had
