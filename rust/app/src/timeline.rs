@@ -429,6 +429,7 @@ impl MirrorApp {
                     self.tl.generation += 1;
                 }
                 Action::Seek(f) => self.set_time(f),
+                Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
                 Action::Enter(n) => {
                     if let Some(s) = &self.scene {
                         self.editor.focus = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
@@ -643,7 +644,10 @@ impl MirrorApp {
         let pointer = resp.hover_pos().or(resp.interact_pointer_pos());
         let shift = ui.input(|i| i.modifiers.shift || i.modifiers.command);
         let dragging = self.tl.key_drag.map(|d| d.1);
-        for f in &row.keys {
+        // Keys whose ease isn't the row's default get a tiny drawing of the curve after them.
+        let default_ease = if row.key == RowKey::Camera { "smooth" } else { "linear" };
+        let eases: Vec<Option<String>> = if dense || matches!(row.key, RowKey::Voxels(_)) { vec![] } else { row.keys.iter().map(|&f| self.key_ease(row.key, f).filter(|e| e != default_ease)).collect() };
+        for (i, f) in row.keys.iter().enumerate() {
             let picked = self.tl.keys.contains(&(row.key, *f));
             let shown = if picked { f + dragging.unwrap_or(0) } else { *f };
             let c = Pos2::new(x_of(shown as f32), cy);
@@ -665,12 +669,51 @@ impl MirrorApp {
                     tp.add(egui::Shape::convex_polygon(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)], col, Stroke::new(1.0, Color32::from_black_alpha(160))));
                 }
             }
+            if let Some(Some(e)) = eases.get(i) {
+                let next = row.keys.get(i + 1).map(|n| x_of(*n as f32)).unwrap_or(f32::MAX);
+                if next - c.x > 26.0 {
+                    let (x0, w, h) = (c.x + 8.0, 12.0, 7.0);
+                    let pts: Vec<Pos2> = (0..=8).map(|k| {
+                        let t = k as f64 / 8.0;
+                        Pos2::new(x0 + w * t as f32, cy + h / 2.0 - h * magic_prism::scene::ease(e, t) as f32)
+                    }).collect();
+                    tp.add(egui::Shape::line(pts, Stroke::new(1.2, col.gamma_multiply(0.8))));
+                }
+            }
             if pointer.is_some_and(|h| (h.x - c.x).abs() < 5.0 && h.x > track.left()) {
                 hit_key = Some(*f);
             }
         }
         if let (Some(f), None) = (hit_key, dragging) {
-            resp.clone().on_hover_text(format!("Key at frame {f}: drag to move, Shift/Ctrl + click to select more, Delete to remove"));
+            let ease = match self.key_ease(row.key, f) {
+                Some(e) => format!(", {} to the next", ease_label(&e).to_lowercase()),
+                None => String::new(),
+            };
+            resp.clone().on_hover_text(format!("Key at frame {f}{ease}: drag to move, Shift/Ctrl + click to select more, right-click to change the ease, Delete to remove"));
+        }
+        // Right-click a key: how it moves to the next key (for every selected key).
+        let menu_id = ui.make_persistent_id("timeline").with(("ease-menu", row.key));
+        if resp.secondary_clicked() {
+            if let Some(f) = hit_key.filter(|_| !matches!(row.key, RowKey::Voxels(_))) {
+                if !self.tl.keys.contains(&(row.key, f)) {
+                    actions.push(Action::KeyPick(row.key, f, false));
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(menu_id, f));
+            } else {
+                ui.ctx().data_mut(|d| d.remove::<i32>(menu_id));
+            }
+        }
+        if let Some(f) = ui.ctx().data(|d| d.get_temp::<i32>(menu_id)) {
+            resp.context_menu(|ui| {
+                let now = self.key_ease(row.key, f).unwrap_or_default();
+                ui.label(egui::RichText::new("Move to the next key").color(theme::DIM).size(11.0));
+                for (name, label) in magic_prism::scene::EASES {
+                    if ui.selectable_label(now == name, label).clicked() {
+                        actions.push(Action::Ease(row.key, f, name));
+                        ui.close();
+                    }
+                }
+            });
         }
         let pos = resp.interact_pointer_pos();
         let on_track = pos.is_some_and(|p| p.x > track.left());
@@ -742,6 +785,12 @@ enum Action {
     KeyGrab(RowKey, i32, f32, bool),
     KeyDrag(i32),
     KeyDrop,
+    /// Set the ease of the selected keys (and this one, the key right-clicked).
+    Ease(RowKey, i32, &'static str),
+}
+
+fn ease_label(name: &str) -> &'static str {
+    magic_prism::scene::EASES.iter().find(|e| e.0 == name).map(|e| e.1).unwrap_or("Linear")
 }
 
 impl MirrorApp {
@@ -754,6 +803,46 @@ impl MirrorApp {
         f(&mut s.baker.file, time);
         self.editor.commit_graph(snap, &s.baker.file);
         self.graph_changed(false);
+    }
+
+    /// How a key moves to the next: camera keys default to "smooth", object keys to "linear".
+    /// None for voxel keys (they hold) and missing keys.
+    fn key_ease(&self, row: RowKey, f: i32) -> Option<String> {
+        match row {
+            RowKey::Camera => self.camera_keys().iter().find(|k| k["frame"].as_f64() == Some(f as f64)).map(|k| k["ease"].as_str().unwrap_or("smooth").to_string()),
+            RowKey::Node(n) => crate::objects::key_ease(&self.scene.as_ref()?.baker.file, n, f),
+            _ => None,
+        }
+    }
+
+    /// Set the ease of the selected keys plus `(row, f)` (one undo step for objects, one for
+    /// the camera).
+    pub fn set_ease(&mut self, row: RowKey, f: i32, ease: &str) {
+        let mut keys: Vec<(RowKey, i32)> = self.tl.keys.iter().copied().collect();
+        if !keys.contains(&(row, f)) {
+            keys.push((row, f));
+        }
+        let cam: Vec<i32> = keys.iter().filter(|k| k.0 == RowKey::Camera).map(|k| k.1).collect();
+        if !cam.is_empty() {
+            let mut ck = self.camera_keys();
+            for k in ck.iter_mut() {
+                if k["frame"].as_f64().is_some_and(|f| cam.contains(&(f as i32))) {
+                    k["ease"] = serde_json::json!(ease);
+                }
+            }
+            self.set_camera_keys(ck);
+        }
+        let obj: Vec<(i32, i32)> = keys.iter().filter_map(|k| if let RowKey::Node(n) = k.0 { Some((n, k.1)) } else { None }).collect();
+        if !obj.is_empty() {
+            self.edit_keys(|file, _| {
+                for (n, f) in &obj {
+                    crate::objects::set_key_ease(file, *n, *f, ease);
+                }
+            });
+        }
+        let n = cam.len() + obj.len();
+        self.log.add("key", format!("Set the ease of {n} key{} to {ease} ({})", if n == 1 { "" } else { "s" }, keys.iter().map(|(r, f)| format!("{r:?}@{f}")).collect::<Vec<_>>().join(", ")));
+        self.say(format!("{} for {n} key{}", ease_label(ease), if n == 1 { "" } else { "s" }));
     }
 
     /// Delete the selected keys (objects and camera).
