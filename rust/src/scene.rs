@@ -519,6 +519,10 @@ pub struct SceneBaker {
     pub file: VoxFile,
     pub grid: Grid,
     placed: Vec<Placed>,
+    /// The world bounds of each placement in `placed`, as they were when placed: what to clear
+    /// when it moves or goes, even if its model has since changed size or been removed (undoing
+    /// an added model drops it from the file).
+    placed_bounds: Vec<([i32; 3], [i32; 3])>,
     pub time: i32,
 }
 
@@ -527,7 +531,8 @@ impl SceneBaker {
         let (lo, hi) = animation_bounds(&file).unwrap_or(([0; 3], [0; 3]));
         let dims = [0, 1, 2].map(|i| (hi[i] - lo[i] + 1) as usize);
         let placed = place_models(&file, time);
-        let mut baker = SceneBaker { file, grid: Grid::new(lo, dims)?, placed, time };
+        let placed_bounds = placed.iter().map(|p| bounds(&file, p)).collect();
+        let mut baker = SceneBaker { file, grid: Grid::new(lo, dims)?, placed, placed_bounds, time };
         let all = baker.full_box();
         baker.rebuild(&[all]);
         Ok(baker)
@@ -579,14 +584,15 @@ impl SceneBaker {
                 _ => boxes.push(to_grid(bounds(&self.file, p))),
             }
         }
-        for p in &self.placed {
+        for (p, b) in self.placed.iter().zip(&self.placed_bounds) {
             if let Some(n) = before.get_mut(&(p.model, p.rotation, p.translation)) {
                 if *n > 0 {
                     *n -= 1;
-                    boxes.push(to_grid(bounds(&self.file, p)));
+                    boxes.push(to_grid(*b));
                 }
             }
         }
+        self.placed_bounds = next.iter().map(|p| bounds(&self.file, p)).collect();
         self.placed = next;
         if boxes.is_empty() {
             return Some(boxes);
@@ -624,13 +630,14 @@ impl SceneBaker {
         if next.len() != self.placed.len() {
             boxes.push(self.full_box());
         } else {
-            for (a, b) in self.placed.iter().zip(&next) {
+            for ((a, ab), b) in self.placed.iter().zip(&self.placed_bounds).zip(&next) {
                 if a != b {
-                    boxes.push(to_grid(bounds(&self.file, a)));
+                    boxes.push(to_grid(*ab));
                     boxes.push(to_grid(bounds(&self.file, b)));
                 }
             }
         }
+        self.placed_bounds = next.iter().map(|p| bounds(&self.file, p)).collect();
         self.placed = next;
         self.time = time;
         if boxes.is_empty() {

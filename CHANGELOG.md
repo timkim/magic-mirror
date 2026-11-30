@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1
+
+- Undoing a voxel key no longer crashes. The scene kept reading the size of a model the undo had
+  just removed.
+- Every model counts as keyed at frame 0. Editing a model with no voxel keys at any other frame
+  keys it at 0 and at that frame, so frame 0 keeps the old voxels. Editing at frame 0 just
+  changes the model. The Voxels row shows that frame-0 key while you edit.
+- The status bar says what an edit changes: "Changing the voxel key at frame N" when the frame
+  already has a key, or "Keyed the voxels at frame N" when the edit added one.
+- The timeline's "All objects" box is now "Show unkeyed", with a tooltip saying what unticking it
+  does.
+
 ## 0.6.0
 
 Model animation: key the voxels inside a model, as MagicaVoxel does (its model frames).

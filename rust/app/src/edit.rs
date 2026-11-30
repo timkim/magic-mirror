@@ -1832,6 +1832,29 @@ mod tests {
     use super::*;
     use magic_prism::scene::SceneBaker;
 
+    /// Undoing a voxel key (which added a model) and redoing it keep the baker working: it used
+    /// to read the removed model's size and crash.
+    #[test]
+    fn undo_voxel_key_keeps_the_baker_working() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let node = crate::objects::children_at(&baker.file, &[]).into_iter().find(|&n| crate::objects::shape_of(&baker.file, n).is_some()).unwrap();
+        let mut ed = Editor::new();
+        baker.set_time(10);
+        let snap = ed.snapshot(&baker.file);
+        assert!(crate::objects::add_voxel_key(&mut baker.file, node, 10));
+        ed.commit_graph(snap, &baker.file);
+        assert!(baker.reposition().is_some());
+        ed.start_editing(&baker, node);
+        assert!(matches!(ed.undo(&mut baker), Undone::Graph));
+        baker.reposition();
+        baker.set_time(3);
+        assert!(matches!(ed.redo(&mut baker), Undone::Graph));
+        baker.reposition();
+        baker.set_time(12);
+        assert_eq!(crate::objects::voxel_keys(&baker.file, node), vec![0, 10]);
+    }
+
     /// Camera keys and camera slots are undo steps.
     #[test]
     fn camera_keys_and_slots_undo() {

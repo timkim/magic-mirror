@@ -228,8 +228,13 @@ impl MirrorApp {
                     hidden: None,
                 });
                 // Its voxel keys, on a row of their own (also while it's being edited, to key them).
-                let vk = c.voxels.get(&id).cloned().unwrap_or_default();
-                if !vk.is_empty() || self.editor.editing.as_ref().is_some_and(|e| e.node == id) {
+                let mut vk = c.voxels.get(&id).cloned().unwrap_or_default();
+                let editing_it = self.editor.editing.as_ref().is_some_and(|e| e.node == id);
+                if vk.is_empty() && editing_it {
+                    // A model's voxels always have a key at frame 0.
+                    vk = vec![0];
+                }
+                if !vk.is_empty() {
                     rows.push(Row { key: RowKey::Voxels(id), depth: depth + 1, name: "Voxels".into(), keys: vk, summary: vec![], can_open: false, hidden: None });
                 }
                 if open {
@@ -338,7 +343,7 @@ impl MirrorApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ruler.min + egui::vec2(6.0, 0.0), egui::vec2(NAMES - 12.0, 20.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 let mut all = self.tl.all_objects;
-                if ui.checkbox(&mut all, egui::RichText::new("All objects").size(11.0)).on_hover_text("Also list objects that have no keys").changed() {
+                if ui.checkbox(&mut all, egui::RichText::new("Show unkeyed").size(11.0)).on_hover_text("List objects that have no keys too. Untick to list only animated objects (and the selected one).").changed() {
                     toggle_all = true;
                 }
                 // Zoom into the frames (Ctrl + wheel over the keys does the same; Shift + wheel pans).
