@@ -1161,11 +1161,14 @@ impl MirrorApp {
             if slots.is_empty() {
                 return self.say(format!("{} has no MagicaVoxel camera slots", p.display()));
             }
+            let before = scene.baker.file.cameras.clone();
             for (id, d) in slots {
                 scene.baker.file.cameras.retain(|c| c.0 != id);
                 scene.baker.file.cameras.push((id, d));
             }
             scene.baker.file.cameras.sort_by_key(|c| c.0);
+            let after = scene.baker.file.cameras.clone();
+            self.editor.push_camera_slots(before, after);
             self.cameras_dirty = true;
             let stored = magic_prism::vox_settings::stored_camera_slots(&scene.baker.file);
             let list = stored.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");

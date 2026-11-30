@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.4
+
+- Camera keys and camera slots are part of undo: adding, updating or removing a camera key
+  (+ / −, dragging keys, the assistant's camera moves, importing a camera) and storing a camera
+  slot (7, the slot buttons, importing MagicaVoxel's camera .txt) are each a step Ctrl+Z takes
+  back. Before, Ctrl+Z after storing a slot said "nothing to undo".
+- Undo and redo are always in the log now (not only with Verbose on).
+
 ## 0.5.3
 
 - Bug reports: Log window → Report a bug… writes a Markdown report (title, what happened, what
