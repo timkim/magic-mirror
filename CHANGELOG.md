@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.0
+
+Voxel editing rebuilt to work like MagicaVoxel's brush panel.
+
+- Four modes, each with Attach / Erase / Paint:
+  - Geometry (L): lines, rectangles and circles on the face you start on, or projected onto
+    the model as you see it.
+  - Voxel (V): a brush 1-64 across (- and +), square or round, flat (2D) or solid (3D).
+  - Face (F): a flat face region, joined by colour or by shape alone, 4 or 8 ways. Drag to
+    pull it out (Attach) or push it in (Erase).
+  - Box (B): a flat box dragged out corner to corner on a face.
+  - Pattern (T) is still there for pasted voxels.
+- Six tools:
+  - Transform: move (Shift along the face's normal, Ctrl loops round the edges), scale (Shift
+    from both sides), wrap, and rotate in quarter turns. Each works on the selection, or the
+    whole model when nothing is selected.
+  - Marquee select (M): a rectangle (R), the voxel brush, or a box through the model.
+  - Region select (N), Region remove, Region replace: every voxel of a palette colour, or the
+    connected voxels of that colour.
+  - Pick a voxel's colour. Alt + click picks the colour under the pointer with any tool, in the
+    world view too.
+- Selecting: Shift adds and Shift + Alt (or Ctrl) takes away, as in MagicaVoxel.
+- Selected voxels are drawn white with a thin grid.
+- F frames the selection only outside voxel editing; while editing, F switches to Face mode.
+
 ## 0.3.12
 
 - While editing a model, double-clicking anywhere outside its box goes back to the world (or the

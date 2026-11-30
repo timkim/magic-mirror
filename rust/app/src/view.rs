@@ -267,7 +267,6 @@ impl MirrorApp {
                 });
                 if outside {
                     self.editor.exit();
-                    self.select_start = None;
                     self.marquee = None;
                     self.model_dirty = true;
                     return;
@@ -277,58 +276,58 @@ impl MirrorApp {
                 let (o, d) = lens.ray(p);
                 self.editor.target(&scene.baker, o, d)
             });
-            if self.editor.tool == edit::Tool::Select {
-                let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
-                // Rectangle select: with the Rectangle option, or a drag that starts off the model.
-                if response.drag_started_by(PointerButton::Primary) && (self.editor.select_rect || target.is_none()) {
-                    if let Some(p) = response.interact_pointer_pos() {
-                        self.marquee = Some(Marquee { start: p, voxels: self.editor.selection.clone(), objects: vec![] });
+            let (shift, ctrl, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.alt));
+            // MagicaVoxel's keys: Shift adds to a selection, Shift + Alt (or Ctrl) takes away;
+            // in Transform, Shift goes along the face's normal (Scale: both sides), Ctrl loops.
+            let mods = edit::Mods { add: shift && !alt, remove: ctrl || (shift && alt), axis: shift, two_sided: shift, looped: ctrl };
+            let ray = |p: Pos2| {
+                let (o, d) = lens.ray(p);
+                edit::Ray { o, d, ortho: lens.cam.orthographic }
+            };
+            // Alt + click takes the colour under the pointer, whatever the tool.
+            if alt && !shift && (response.clicked_by(PointerButton::Primary) || response.drag_started_by(PointerButton::Primary)) {
+                if let (Some(t), Some(e)) = (target, &self.editor.editing) {
+                    let c = e.color_at(&scene.baker.file, t.hit);
+                    if c != 0 {
+                        self.editor.color = c;
+                        self.editor.seal_palette();
                     }
                 }
-                if self.marquee.is_some() {
-                    if ui.input(|i| i.pointer.primary_released()) {
-                        let m = self.marquee.take().unwrap();
-                        if let Some(end) = response.interact_pointer_pos().or(response.hover_pos()) {
-                            let r = Rect::from_two_pos(m.start, end);
-                            let inside = self.voxels_in(lens, r);
-                            let mut sel = if shift || ctrl { m.voxels } else { Default::default() };
-                            for c in inside {
-                                if ctrl {
-                                    sel.remove(&c);
-                                } else {
-                                    sel.insert(c);
-                                }
-                            }
-                            self.editor.selection = sel;
-                            self.editor.version += 1;
-                        }
-                    }
-                    return;
+                return;
+            }
+            let tool = self.editor.tool;
+            let selecting = matches!(tool, edit::Tool::Marquee | edit::Tool::RegionSelect);
+            // Marquee Rect, or a selecting drag that starts off the model: a screen rectangle.
+            if response.drag_started_by(PointerButton::Primary) && selecting && (self.editor.opts.marquee == edit::MarqueeKind::Rect && tool == edit::Tool::Marquee || target.is_none()) {
+                if let Some(p) = response.interact_pointer_pos() {
+                    self.marquee = Some(Marquee { start: p, voxels: self.editor.selection.clone(), objects: vec![] });
                 }
-                if response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && self.select_start.is_none()) {
-                    if let Some(t) = target {
-                        self.select_start = Some((t, self.editor.selection.clone()));
-                    } else if !shift && !ctrl {
-                        self.editor.selection.clear();
-                    }
-                }
-                if let (Some((start, base)), Some(t)) = (&self.select_start, target) {
-                    let (start, base) = (*start, base.clone());
-                    self.editor.select(&scene.baker.file, start, t, &base, shift, ctrl);
-                }
+            }
+            if self.marquee.is_some() {
                 if ui.input(|i| i.pointer.primary_released()) {
-                    self.select_start = None;
+                    let m = self.marquee.take().unwrap();
+                    if let Some(end) = response.interact_pointer_pos().or(response.hover_pos()) {
+                        let inside = self.voxels_in(lens, Rect::from_two_pos(m.start, end));
+                        let scene = self.scene.as_ref().unwrap();
+                        self.editor.select_cells(&scene.baker.file, &m.voxels, inside, mods);
+                    }
                 }
+                return;
+            }
+            // A click off the model with a selecting tool drops the selection.
+            if selecting && target.is_none() && response.clicked_by(PointerButton::Primary) && !shift && !ctrl {
+                self.editor.selection.clear();
+                self.editor.version += 1;
                 return;
             }
             let mut boxes = vec![];
             if response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging()) {
-                if let Some(t) = target {
-                    boxes = self.editor.press(&mut scene.baker, t);
+                if let (Some(t), Some(p)) = (target, pointer) {
+                    boxes = self.editor.press(&mut scene.baker, t, ray(p), mods);
                 }
             } else if response.dragged_by(PointerButton::Primary) && self.editor.dragging() {
-                if let Some(t) = target {
-                    boxes = self.editor.drag(&mut scene.baker, t);
+                if let Some(p) = pointer {
+                    boxes = self.editor.drag(&mut scene.baker, target, ray(p), mods);
                 }
             }
             if ui.input(|i| i.pointer.primary_released()) {
@@ -340,6 +339,20 @@ impl MirrorApp {
         // World and group levels: drag a move arrow to move the selection along that axis, or an
         // object to slide it (and the rest of the selection) on the ground (Alt: up and down).
         let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        // Alt + click takes the colour under the pointer.
+        if ui.input(|i| i.modifiers.alt) && response.clicked_by(PointerButton::Primary) {
+            if let Some(p) = pointer {
+                let (o, d) = lens.ray(p);
+                let g = &scene.baker.grid;
+                let (lo, hi) = (g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1));
+                let at = |c: [i32; 3]| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize);
+                if let Some((cell, _)) = edit::march(o, d, lo, hi, |c| at(c) != 0) {
+                    self.editor.color = at(cell);
+                    self.editor.seal_palette();
+                }
+            }
+            return;
+        }
         if response.drag_started_by(PointerButton::Primary) {
             if let Some(start) = response.interact_pointer_pos() {
                 let (o, d) = lens.ray(start);
@@ -509,7 +522,7 @@ impl MirrorApp {
             if let Some(p) = response.hover_pos() {
                 let (o, d) = lens.ray(p);
                 if let (Some(t), Some(pl)) = (self.editor.target(&scene.baker, o, d), self.editor.edit_placement(&scene.baker)) {
-                    if self.editor.brush == edit::Brush::Pattern && self.editor.tool != edit::Tool::Select {
+                    if self.editor.brush == edit::Brush::Pattern && self.editor.tool.draws() {
                         // Outline where the pattern would land.
                         let cells = self.editor.brush_cells(file, t);
                         if !cells.is_empty() {
@@ -520,16 +533,25 @@ impl MirrorApp {
                             lens.cells(&painter, lo, hi, Stroke::new(1.5, theme::LIVE));
                         }
                     } else {
-                        let local = if self.editor.tool == edit::Tool::Attach { t.above() } else { t.hit };
-                        let w = transform_voxel(file, &pl, local[0], local[1], local[2]);
-                        let color = match self.editor.tool {
-                            edit::Tool::Erase => Color32::from_rgb(0xf0, 0x60, 0x50),
-                            edit::Tool::Select => Color32::from_rgb(0xff, 0xd8, 0x4a),
-                            _ => theme::LIVE,
+                        let tool = self.editor.tool;
+                        let local = if tool == edit::Tool::Attach { t.above() } else { t.hit };
+                        let color = match tool {
+                            edit::Tool::Erase | edit::Tool::RegionRemove => Color32::from_rgb(0xf0, 0x60, 0x50),
+                            edit::Tool::Attach | edit::Tool::Paint | edit::Tool::RegionReplace => theme::LIVE,
+                            _ => Color32::WHITE,
+                        };
+                        // The Voxel brush shows its whole footprint; the rest show the one cell.
+                        let (lo, hi) = if tool.draws() && self.editor.brush == edit::Brush::Voxel && self.editor.opts.size > 1 {
+                            let cells = self.editor.voxel_shape(local, (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2));
+                            let ws: Vec<[i32; 3]> = cells.iter().map(|c| transform_voxel(file, &pl, c[0], c[1], c[2])).collect();
+                            ([0, 1, 2].map(|i| ws.iter().map(|p| p[i]).min().unwrap()), [0, 1, 2].map(|i| ws.iter().map(|p| p[i]).max().unwrap()))
+                        } else {
+                            let w = transform_voxel(file, &pl, local[0], local[1], local[2]);
+                            (w, w)
                         };
                         // A dark edge under the colour keeps it visible on any palette colour.
-                        lens.cells(&painter, w, w, Stroke::new(3.5, Color32::from_black_alpha(170)));
-                        lens.cells(&painter, w, w, Stroke::new(1.5, color));
+                        lens.cells(&painter, lo, hi, Stroke::new(3.5, Color32::from_black_alpha(170)));
+                        lens.cells(&painter, lo, hi, Stroke::new(1.5, color));
                     }
                 }
             }

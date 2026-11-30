@@ -153,7 +153,6 @@ pub struct MirrorApp {
     pub export_scale: f64,
     pub export_range: (i32, i32),
     /// A Select-mode drag: where it started and the selection before it.
-    pub select_start: Option<(crate::edit::Target, std::collections::HashSet<[i32; 3]>)>,
     /// A rectangle being dragged out to select with (view.rs).
     pub marquee: Option<crate::view::Marquee>,
     /// What the Model view's selection highlight was last made from (editor version, model).
@@ -230,7 +229,6 @@ impl MirrorApp {
             exported: None,
             export_scale: 1.0,
             export_range: (0, -1),
-            select_start: None,
             marquee: None,
             sel_shown: None,
             title: String::new(),
@@ -866,7 +864,7 @@ impl MirrorApp {
         };
         if self.editor.editing.is_some() {
             self.editor.brush = crate::edit::Brush::Pattern;
-            if self.editor.tool == crate::edit::Tool::Select {
+            if !self.editor.tool.draws() {
                 self.editor.tool = crate::edit::Tool::Attach;
             }
             self.say("Pattern brush: click to stamp the copied voxels");
@@ -1065,7 +1063,8 @@ impl MirrorApp {
         if k(egui::Key::Num2) {
             self.view = View::Render;
         }
-        if k(egui::Key::F) {
+        // F frames the selection; while editing it picks Face mode (MagicaVoxel's key).
+        if k(egui::Key::F) && self.editor.editing.is_none() {
             self.frame_selected();
         }
         if k(egui::Key::Escape) && !self.tl.keys.is_empty() {
@@ -1117,20 +1116,30 @@ impl MirrorApp {
             if (k(egui::Key::Delete) || k(egui::Key::Backspace)) && !self.editor.selection.is_empty() {
                 self.run_command(crate::edit::Command::Clear);
             }
-            for (key, tool) in [(egui::Key::A, Tool::Attach), (egui::Key::E, Tool::Erase), (egui::Key::P, Tool::Paint), (egui::Key::S, Tool::Select)] {
+            // MagicaVoxel's keys: A / E / P the actions, L / V / F / B / T the modes, M Marquee,
+            // N Region Select, R Marquee Rect, - and + the Voxel brush size.
+            for (key, tool) in [(egui::Key::A, Tool::Attach), (egui::Key::E, Tool::Erase), (egui::Key::P, Tool::Paint), (egui::Key::M, Tool::Marquee), (egui::Key::S, Tool::Marquee), (egui::Key::N, Tool::RegionSelect)] {
                 if k(key) {
                     self.editor.tool = tool;
                 }
             }
-            for (key, brush) in [(egui::Key::V, Brush::Voxel), (egui::Key::G, Brush::Face), (egui::Key::B, Brush::Box), (egui::Key::T, Brush::Pattern)] {
+            for (key, brush) in [(egui::Key::L, Brush::Geometry), (egui::Key::V, Brush::Voxel), (egui::Key::F, Brush::Face), (egui::Key::B, Brush::Box), (egui::Key::T, Brush::Pattern)] {
                 if k(key) {
                     self.editor.brush = brush;
-                    self.editor.select_rect = false;
+                    if !self.editor.tool.draws() {
+                        self.editor.tool = Tool::Attach;
+                    }
                 }
             }
             if k(egui::Key::R) {
-                self.editor.tool = Tool::Select;
-                self.editor.select_rect = true;
+                self.editor.tool = Tool::Marquee;
+                self.editor.opts.marquee = crate::edit::MarqueeKind::Rect;
+            }
+            if k(egui::Key::Minus) {
+                self.editor.opts.size = (self.editor.opts.size - 1).max(1);
+            }
+            if k(egui::Key::Plus) || k(egui::Key::Equals) {
+                self.editor.opts.size = (self.editor.opts.size + 1).min(64);
             }
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.iter().find(|f| !f.path().as_os_str().is_empty()).map(|f| f.path().to_path_buf()));
