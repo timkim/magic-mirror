@@ -9,26 +9,126 @@ use magic_prism::scene::{bounds, placements, to_local, transform_voxel, GridBox,
 use magic_prism::vox::{Model, Node, VoxFile};
 use std::collections::{HashMap, HashSet};
 
+/// What a press does, like MagicaVoxel's brush panel: the three drawing actions (with the
+/// mode's brush) and six editing tools.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Attach,
     Erase,
     Paint,
-    /// Pick voxels for commands, copy and cut (Shift adds, Ctrl removes).
-    Select,
+    /// Move / loop, scale, wrap or rotate the selection (or the whole model).
+    Transform,
+    /// Select with a screen rectangle, the voxel brush, or a box through the model.
+    Marquee,
+    /// Select a colour's voxels, or the connected voxels of one colour.
+    RegionSelect,
+    /// Take the brush colour from a voxel (Alt + click does this with any tool).
+    Pick,
+    RegionRemove,
+    /// Recolour a region with the brush colour.
+    RegionReplace,
+}
+
+impl Tool {
+    /// Attach, Erase and Paint draw with the mode's brush.
+    pub fn draws(self) -> bool {
+        matches!(self, Tool::Attach | Tool::Erase | Tool::Paint)
+    }
+}
+
+/// The drawing mode (MagicaVoxel's brush modes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Brush {
+    /// Lines, rectangles and circles on the face's plane (or projected onto the model).
+    Geometry,
+    /// A square or round brush of any size, flat or solid; drag to keep going.
+    Voxel,
+    /// A flat face region, extruded (or dug in) by dragging.
+    Face,
+    /// A flat box on the face's plane, dragged out from corner to corner.
+    Box,
+    /// Stamp the copied voxels (Ctrl+C, then Ctrl+V).
+    Pattern,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Brush {
-    /// One voxel (drag to keep going).
-    Voxel,
-    /// The connected same-colour region of the face under the cursor.
-    Face,
-    /// A box between where the drag started and where it is. In Select mode the box goes all
-    /// the way through the model, like MagicaVoxel's.
+pub enum Shape {
+    Line,
+    Rect,
+    Circle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MarqueeKind {
+    Rect,
+    Brush,
     Box,
-    /// Stamp the copied voxels (Ctrl+C, then Ctrl+V or "Use as pattern").
-    Pattern,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransformKind {
+    Move,
+    Scale,
+    Wrap,
+    Rotate,
+}
+
+/// The modes' and tools' options.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub shape: Shape,
+    /// Geometry: draw onto the model as seen from the camera instead of on a flat plane.
+    pub project: bool,
+    /// Voxel brush size (and Marquee Brush's).
+    pub size: i32,
+    pub round: bool,
+    /// Voxel brush: a solid ball / cube instead of a flat disc / square on the face.
+    pub solid: bool,
+    /// Face: only the face's colour joins the region (off: any colour).
+    pub face_colour: bool,
+    /// Face: diagonal neighbours join too.
+    pub face_eight: bool,
+    /// Region tools: every voxel of the colour (off: only the connected ones).
+    pub same_colour: bool,
+    pub marquee: MarqueeKind,
+    pub transform: TransformKind,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { shape: Shape::Line, project: true, size: 1, round: true, solid: true, face_colour: true, face_eight: false, same_colour: true, marquee: MarqueeKind::Rect, transform: TransformKind::Move }
+    }
+}
+
+/// Keys held during a press or drag.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mods {
+    /// Selecting: add to the selection (Shift).
+    pub add: bool,
+    /// Selecting: take away from it (Shift + Alt, or Ctrl).
+    pub remove: bool,
+    /// Transform: along the face's normal (Shift).
+    pub axis: bool,
+    /// Transform Scale: from both sides (Shift).
+    pub two_sided: bool,
+    /// Transform Move: wrap around the model's edges (Ctrl).
+    pub looped: bool,
+}
+
+/// A world ray from the pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct Ray {
+    pub o: [f64; 3],
+    pub d: [f64; 3],
+    pub ortho: bool,
+}
+
+/// The same ray in the edited model's coordinates.
+#[derive(Clone, Copy, Debug)]
+struct LocalRay {
+    o: [f64; 3],
+    d: [f64; 3],
+    ortho: bool,
 }
 
 /// Copied voxels, from a corner at 0.
@@ -206,13 +306,22 @@ struct Active {
     start: Target,
     /// Cells added by this stroke, ignored when picking so an attach drag stays on its surface.
     added: HashSet<[i32; 3]>,
+    /// The start face's axis, and the cell flat shapes start from (on that plane).
+    axis: usize,
+    anchor: [i32; 3],
+    /// The pointer's ray at the start (Transform measures the drag from it).
+    ray0: LocalRay,
+    /// The selection when the stroke started (selecting adds to or takes from it).
+    base: HashSet<[i32; 3]>,
+    /// Transform: the voxels being moved, as they were.
+    content: Vec<([i32; 3], u8)>,
 }
 
 pub struct Editor {
     /// Voxels selected in the model being edited (model coordinates).
     pub selection: HashSet<[i32; 3]>,
-    /// The Select tool's rectangle: drag a rectangle on screen to select everything inside it.
-    pub select_rect: bool,
+    /// The modes' and tools' options.
+    pub opts: Options,
     /// The clipboard (Ctrl+C / Ctrl+X), also the pattern brush's stamp.
     pub clip: Option<Clip>,
     /// Pattern brush: quarter turns about x, y, z, and whether to use the brush colour.
@@ -354,7 +463,7 @@ impl Editor {
     pub fn new() -> Self {
         Editor {
             selection: HashSet::new(),
-            select_rect: false,
+            opts: Options::default(),
             clip: None,
             pattern_rot: [0; 3],
             pattern_brush_colour: false,
@@ -378,9 +487,9 @@ impl Editor {
     }
 
     pub fn reset(&mut self) {
-        let (tool, brush, mirror, color, clip) = (self.tool, self.brush, self.mirror, self.color, self.clip.take());
+        let (tool, brush, mirror, color, clip, opts) = (self.tool, self.brush, self.mirror, self.color, self.clip.take(), self.opts);
         *self = Editor::new();
-        (self.tool, self.brush, self.mirror, self.color, self.clip) = (tool, brush, mirror, color, clip);
+        (self.tool, self.brush, self.mirror, self.color, self.clip, self.opts) = (tool, brush, mirror, color, clip, opts);
     }
 
     pub fn can_undo(&self) -> bool {
@@ -491,92 +600,251 @@ impl Editor {
         None
     }
 
-    /// The cells a brush at `t` affects (before mirroring), with the colour each gets.
-    fn cells(&self, file: &VoxFile, start: Target, t: Target) -> Vec<([i32; 3], u8)> {
-        let Some(e) = &self.editing else { return vec![] };
-        let set = match self.tool {
-            Tool::Erase => 0,
-            _ => self.color,
-        };
-        if self.brush == Brush::Pattern {
-            let Some(clip) = &self.clip else { return vec![] };
-            let pat = clip.rotated(self.pattern_rot);
-            let size = pat.size();
-            // Centred across the face, sitting on it (hanging off faces that point down).
-            let ax = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
-            let base = if self.tool == Tool::Attach { t.above() } else { t.hit };
-            let mut off = [0; 3];
-            for a in (0..3).filter(|&a| a != ax) {
-                off[a] = base[a] - size[a] / 2;
-            }
-            // Attach stacks outwards from the face; paint and erase reach into the surface.
-            let outwards = (t.normal[ax] > 0) == (self.tool == Tool::Attach);
-            off[ax] = if outwards { base[ax] } else { base[ax] - size[ax] + 1 };
-            let mut out: Vec<([i32; 3], u8)> = pat
-                .cells
-                .iter()
-                .map(|(p, c)| ([p[0] + off[0], p[1] + off[1], p[2] + off[2]], if self.tool == Tool::Erase { 0 } else if self.pattern_brush_colour { self.color } else { *c }))
-                .collect();
-            self.mirror_cells(e, &mut out);
-            return out;
+    // ---------- Brushes and tools ----------
+    //
+    // Everything a press and drag does goes through `press` / `drag` / `release`. Strokes that
+    // are reshaped as the pointer moves (Geometry, Face, Box, Transform) put the model back as it
+    // was and draw again on every move; Voxel strokes keep adding. One stroke is one undo step.
+
+    /// Where a brush tool puts its voxels: on the face for Attach, in the voxel for Erase / Paint.
+    fn pos(&self, t: &Target) -> [i32; 3] {
+        if self.tool == Tool::Attach {
+            t.above()
+        } else {
+            t.hit
         }
-        let pos = |t: &Target| if self.tool == Tool::Attach { t.above() } else { t.hit };
+    }
+
+    /// The brush colour for the current action (0 erases).
+    fn ink(&self) -> u8 {
+        if self.tool == Tool::Erase {
+            0
+        } else {
+            self.color
+        }
+    }
+
+    /// The Voxel brush's cells around `c`: a square or round brush `size` across, flat on the
+    /// face (2D, across `axis`) or solid (3D).
+    pub fn voxel_shape(&self, c: [i32; 3], axis: usize) -> Vec<[i32; 3]> {
+        let n = self.opts.size.clamp(1, 64);
+        let (lo, hi) = (-(n - 1) / 2, n / 2);
+        let r = n as f64 / 2.0;
         let mut out = vec![];
-        match self.brush {
-            Brush::Pattern => {}
-            Brush::Voxel => out.push((pos(&t), set)),
-            Brush::Box => {
-                let (a, b) = (pos(&start), pos(&t));
-                let lo = [0, 1, 2].map(|i| a[i].min(b[i]));
-                let hi = [0, 1, 2].map(|i| a[i].max(b[i]));
-                for z in lo[2]..=hi[2] {
-                    for y in lo[1]..=hi[1] {
-                        for x in lo[0]..=hi[0] {
-                            out.push(([x, y, z], set));
+        for dz in lo..=hi {
+            for dy in lo..=hi {
+                for dx in lo..=hi {
+                    let d = [dx, dy, dz];
+                    if !self.opts.solid && d[axis] != 0 {
+                        continue;
+                    }
+                    if self.opts.round {
+                        // Distance from the brush's middle (between cells for even sizes).
+                        let mid = if n % 2 == 0 { 0.5 } else { 0.0 };
+                        let q: f64 = (0..3).filter(|&i| self.opts.solid || i != axis).map(|i| (d[i] as f64 - mid).powi(2)).sum();
+                        if q > r * r + 0.01 {
+                            continue;
+                        }
+                    }
+                    out.push([c[0] + dx, c[1] + dy, c[2] + dz]);
+                }
+            }
+        }
+        out
+    }
+
+    /// The flat face region under `t`: neighbours in the face's plane that are open on the
+    /// normal side, joined 4 or 8 ways, of the same colour (Colour) or any colour (Geo).
+    fn face_region(&self, file: &VoxFile, t: Target) -> Vec<[i32; 3]> {
+        let Some(e) = &self.editing else { return vec![] };
+        let n = t.normal;
+        let axes: Vec<usize> = (0..3).filter(|&i| n[i] == 0).collect();
+        let from = e.color_at(file, t.hit);
+        if from == 0 {
+            return vec![];
+        }
+        let mut steps = vec![];
+        for (k, &a) in axes.iter().enumerate() {
+            for s in [-1, 1] {
+                let mut d = [0; 3];
+                d[a] = s;
+                steps.push(d);
+                if self.opts.face_eight {
+                    if let Some(&b) = axes.get(k + 1) {
+                        for u in [-1, 1] {
+                            let mut d = [0; 3];
+                            d[a] = s;
+                            d[b] = u;
+                            steps.push(d);
                         }
                     }
                 }
             }
-            Brush::Face => {
-                // Flood the face: same colour, same plane, open on the normal side.
-                let n = t.normal;
-                let from = e.color_at(file, t.hit);
-                if t.hit[2] < 0 {
-                    // The empty floor: the whole bottom layer.
-                    if self.tool == Tool::Attach {
-                        for y in 0..e.size[1] {
-                            for x in 0..e.size[0] {
-                                out.push(([x, y, 0], set));
-                            }
-                        }
-                    }
-                    return out;
+        }
+        let mut seen = HashSet::from([t.hit]);
+        let mut stack = vec![t.hit];
+        while let Some(c) = stack.pop() {
+            for d in &steps {
+                let q = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+                let open = [q[0] + n[0], q[1] + n[1], q[2] + n[2]];
+                let col = e.color_at(file, q);
+                if col != 0 && (!self.opts.face_colour || col == from) && e.color_at(file, open) == 0 && seen.insert(q) {
+                    stack.push(q);
                 }
-                let axes: Vec<usize> = (0..3).filter(|&i| n[i] == 0).collect();
-                let mut seen = HashSet::new();
-                let mut stack = vec![t.hit];
-                seen.insert(t.hit);
-                while let Some(c) = stack.pop() {
-                    let target = if self.tool == Tool::Attach { [c[0] + n[0], c[1] + n[1], c[2] + n[2]] } else { c };
-                    out.push((target, set));
-                    for &a in &axes {
-                        for s in [-1, 1] {
-                            let mut q = c;
-                            q[a] += s;
-                            let open = [q[0] + n[0], q[1] + n[1], q[2] + n[2]];
-                            if !seen.contains(&q) && e.color_at(file, q) == from && e.color_at(file, open) == 0 {
-                                seen.insert(q);
-                                stack.push(q);
-                            }
-                        }
-                    }
-                    if out.len() > 1 << 20 {
+            }
+            if seen.len() > 1 << 20 {
+                break;
+            }
+        }
+        seen.into_iter().collect()
+    }
+
+    /// The voxels a region tool picks from `p`: every voxel of its palette colour, or the
+    /// connected voxels of that colour (touching faces).
+    pub fn region(&self, file: &VoxFile, p: [i32; 3]) -> Vec<[i32; 3]> {
+        let Some(e) = &self.editing else { return vec![] };
+        let from = e.color_at(file, p);
+        if from == 0 {
+            return vec![];
+        }
+        if self.opts.same_colour {
+            return file.models[e.model].voxels.iter().filter(|v| v[3] == from).map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).collect();
+        }
+        let mut seen = HashSet::from([p]);
+        let mut stack = vec![p];
+        while let Some(c) = stack.pop() {
+            for d in [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+                let q = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+                if e.color_at(file, q) == from && seen.insert(q) {
+                    stack.push(q);
+                }
+            }
+        }
+        seen.into_iter().collect()
+    }
+
+    /// Where a local ray crosses the plane across `axis` at `at` (a cell centre or face).
+    fn plane_point(o: [f64; 3], d: [f64; 3], axis: usize, at: f64) -> Option<[f64; 3]> {
+        if d[axis].abs() < 1e-9 {
+            return None;
+        }
+        let s = (at - o[axis]) / d[axis];
+        (s > 0.0).then(|| [0, 1, 2].map(|i| o[i] + d[i] * s))
+    }
+
+    /// How far along the line from `p` in direction `n` the ray comes closest to it.
+    fn along_line(o: [f64; 3], d: [f64; 3], p: [f64; 3], n: [f64; 3]) -> f64 {
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let w = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+        let (a, b, c) = (dot(n, n), dot(n, d), dot(d, d));
+        let (dd, e) = (dot(n, w), dot(d, w));
+        let den = a * c - b * b;
+        if den.abs() < 1e-9 {
+            return 0.0;
+        }
+        (b * e - c * dd) / den
+    }
+
+    /// The cell under the pointer on the plane the stroke started on (across the start face's
+    /// normal, through the start cell), so Box and Geometry shapes stay flat.
+    fn on_start_plane(&self, a: &Active, ray: &LocalRay) -> [i32; 3] {
+        let base = a.anchor;
+        let ax = a.axis;
+        match Self::plane_point(ray.o, ray.d, ax, base[ax] as f64 + 0.5) {
+            Some(p) => {
+                let mut c = p.map(|v| v.floor() as i32);
+                c[ax] = base[ax];
+                c
+            }
+            None => base,
+        }
+    }
+
+    /// A shape from `a` to `b` in the plane across `axis` (both on it).
+    fn geometry(&self, a: [i32; 3], b: [i32; 3], axis: usize) -> Vec<[i32; 3]> {
+        let (u, v) = match axis {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        let at = |x: i32, y: i32| {
+            let mut c = a;
+            c[u] = x;
+            c[v] = y;
+            c
+        };
+        let mut out = vec![];
+        match self.opts.shape {
+            Shape::Line => {
+                // Bresenham between the two cells.
+                let (mut x, mut y) = (a[u], a[v]);
+                let (dx, dy) = ((b[u] - x).abs(), -(b[v] - y).abs());
+                let (sx, sy) = (if b[u] > x { 1 } else { -1 }, if b[v] > y { 1 } else { -1 });
+                let mut err = dx + dy;
+                loop {
+                    out.push(at(x, y));
+                    if x == b[u] && y == b[v] {
                         break;
                     }
+                    let e2 = 2 * err;
+                    if e2 >= dy {
+                        err += dy;
+                        x += sx;
+                    }
+                    if e2 <= dx {
+                        err += dx;
+                        y += sy;
+                    }
+                }
+            }
+            Shape::Rect => {
+                let (x0, x1) = (a[u].min(b[u]), a[u].max(b[u]));
+                let (y0, y1) = (a[v].min(b[v]), a[v].max(b[v]));
+                for x in x0..=x1 {
+                    out.push(at(x, y0));
+                    out.push(at(x, y1));
+                }
+                for y in y0..=y1 {
+                    out.push(at(x0, y));
+                    out.push(at(x1, y));
+                }
+            }
+            Shape::Circle => {
+                // Centred on where the drag started, through where it is now.
+                let r = (((b[u] - a[u]).pow(2) + (b[v] - a[v]).pow(2)) as f64).sqrt();
+                let steps = ((r * 8.0).ceil() as i32).max(8);
+                for k in 0..steps {
+                    let t = k as f64 / steps as f64 * std::f64::consts::TAU;
+                    out.push(at(a[u] + (r * t.cos()).round() as i32, a[v] + (r * t.sin()).round() as i32));
                 }
             }
         }
-        self.mirror_cells(e, &mut out);
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Lay plane cells onto the model as seen from the camera (Geometry's Project line): each
+    /// cell becomes the voxel (Paint, Erase) or the space on it (Attach) that the camera sees there.
+    fn project(&self, file: &VoxFile, cells: &[[i32; 3]], ray: &LocalRay) -> Vec<[i32; 3]> {
+        let Some(e) = &self.editing else { return vec![] };
+        let hi = [e.size[0] - 1, e.size[1] - 1, e.size[2] - 1];
+        let mut out = vec![];
+        for c in cells {
+            let centre = c.map(|v| v as f64 + 0.5);
+            let (o, d) = if ray.ortho {
+                ([0, 1, 2].map(|i| centre[i] - ray.d[i] * 4096.0), ray.d)
+            } else {
+                let d = [0, 1, 2].map(|i| centre[i] - ray.o[i]);
+                let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+                (ray.o, d.map(|v| v / l))
+            };
+            if let Some((hit, normal)) = march(o, d, [0; 3], hi, |q| e.color_at(file, q) != 0) {
+                out.push(self.pos(&Target { hit, normal }));
+            }
+        }
+        out.sort();
+        out.dedup();
         out
     }
 
@@ -594,62 +862,180 @@ impl Editor {
         }
     }
 
-    /// Select-mode cells for a click or drag from `start` to `t`.
-    fn select_cells(&self, file: &VoxFile, start: Target, t: Target) -> Vec<[i32; 3]> {
-        let Some(e) = &self.editing else { return vec![] };
-        if t.hit[2] < 0 && start.hit[2] < 0 && self.brush != Brush::Box {
-            return vec![];
+    /// The copied pattern, sitting on (Attach) or sunk into (Paint, Erase) the face at `t`.
+    fn pattern_cells(&self, t: Target) -> Vec<([i32; 3], u8)> {
+        let Some(clip) = &self.clip else { return vec![] };
+        let pat = clip.rotated(self.pattern_rot);
+        let size = pat.size();
+        let ax = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
+        let base = self.pos(&t);
+        let mut off = [0; 3];
+        for a in (0..3).filter(|&a| a != ax) {
+            off[a] = base[a] - size[a] / 2;
         }
-        match self.brush {
-            Brush::Voxel | Brush::Pattern => vec![t.hit].into_iter().filter(|&p| e.color_at(file, p) != 0).collect(),
-            Brush::Face => {
-                // The face: same plane, any colour, open on the normal side.
-                let n = t.normal;
-                let axes: Vec<usize> = (0..3).filter(|&i| n[i] == 0).collect();
-                let mut seen = HashSet::from([t.hit]);
-                let mut stack = vec![t.hit];
-                while let Some(c) = stack.pop() {
-                    for &a in &axes {
-                        for d in [-1, 1] {
-                            let mut q = c;
-                            q[a] += d;
-                            let open = [q[0] + n[0], q[1] + n[1], q[2] + n[2]];
-                            if !seen.contains(&q) && e.color_at(file, q) != 0 && e.color_at(file, open) == 0 {
-                                seen.insert(q);
-                                stack.push(q);
-                            }
-                        }
-                    }
-                }
-                seen.into_iter().filter(|&p| e.color_at(file, p) != 0).collect()
-            }
+        let outwards = (t.normal[ax] > 0) == (self.tool == Tool::Attach);
+        off[ax] = if outwards { base[ax] } else { base[ax] - size[ax] + 1 };
+        pat.cells
+            .iter()
+            .map(|(p, c)| ([p[0] + off[0], p[1] + off[1], p[2] + off[2]], if self.tool == Tool::Erase { 0 } else if self.pattern_brush_colour { self.color } else { *c }))
+            .collect()
+    }
+
+    /// What a drawing stroke covers from its start to now (before mirroring).
+    fn stroke_cells(&self, file: &VoxFile, a: &Active, t: Option<Target>, ray: &LocalRay) -> Vec<([i32; 3], u8)> {
+        let Some(e) = &self.editing else { return vec![] };
+        let ink = self.ink();
+        let start = a.start;
+        let ax = a.axis;
+        let mut cells: Vec<[i32; 3]> = match self.brush {
+            Brush::Voxel => match t {
+                Some(t) => self.voxel_shape(self.pos(&t), (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2)),
+                None => vec![],
+            },
             Brush::Box => {
-                // Everything inside the rectangle, all the way through along the face's axis.
-                let ax = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
-                let (a, b) = (start.hit, t.hit);
-                let lo = [0, 1, 2].map(|i| if i == ax { 0 } else { a[i].min(b[i]).max(0) });
-                let hi = [0, 1, 2].map(|i| if i == ax { e.size[i] - 1 } else { a[i].max(b[i]).min(e.size[i] - 1) });
-                let mut out = vec![];
+                let (p, q) = (a.anchor, self.on_start_plane(a, ray));
+                let lo = [0, 1, 2].map(|i| p[i].min(q[i]));
+                let hi = [0, 1, 2].map(|i| p[i].max(q[i]));
+                let mut v = vec![];
                 for z in lo[2]..=hi[2] {
                     for y in lo[1]..=hi[1] {
                         for x in lo[0]..=hi[0] {
-                            if e.color_at(file, [x, y, z]) != 0 {
-                                out.push([x, y, z]);
-                            }
+                            v.push([x, y, z]);
                         }
                     }
                 }
-                out
+                v
             }
+            Brush::Geometry => {
+                let shape = self.geometry(a.anchor, self.on_start_plane(a, ray), ax);
+                if self.opts.project {
+                    self.project(file, &shape, ray)
+                } else {
+                    shape
+                }
+            }
+            Brush::Face => {
+                if start.hit[2] < 0 {
+                    // The empty floor: the whole bottom layer, Attach only.
+                    if self.tool != Tool::Attach {
+                        return vec![];
+                    }
+                    (0..e.size[1]).flat_map(|y| (0..e.size[0]).map(move |x| [x, y, 0])).collect()
+                } else {
+                    let region = self.face_region(file, start);
+                    let n = start.normal;
+                    let face = start.hit.map(|v| v as f64 + 0.5);
+                    let mid = [0, 1, 2].map(|i| face[i] + n[i] as f64 * 0.5);
+                    let s = Self::along_line(ray.o, ray.d, mid, n.map(|v| v as f64));
+                    let depth = (s.abs().ceil() as i32).clamp(1, 256);
+                    let mut v = vec![];
+                    match self.tool {
+                        // Extrude outwards by the drag.
+                        Tool::Attach => {
+                            for k in 1..=depth {
+                                v.extend(region.iter().map(|c| [c[0] + n[0] * k, c[1] + n[1] * k, c[2] + n[2] * k]));
+                            }
+                        }
+                        // Dig in by the drag.
+                        Tool::Erase => {
+                            for k in 0..depth {
+                                v.extend(region.iter().map(|c| [c[0] - n[0] * k, c[1] - n[1] * k, c[2] - n[2] * k]));
+                            }
+                        }
+                        _ => v = region,
+                    }
+                    v
+                }
+            }
+            Brush::Pattern => {
+                let mut out = match t {
+                    Some(t) => self.pattern_cells(t),
+                    None => vec![],
+                };
+                self.mirror_cells(e, &mut out);
+                return out;
+            }
+        };
+        cells.retain(|c| (0..3).all(|i| c[i] >= 0 && c[i] < e.size[i]));
+        let mut out: Vec<([i32; 3], u8)> = cells.into_iter().map(|c| (c, ink)).collect();
+        self.mirror_cells(e, &mut out);
+        out
+    }
+
+    /// Apply cells to the edited model, recording them in `stroke`. With `force` every cell is
+    /// set; otherwise Attach only fills empty cells and Erase / Paint only touch voxels.
+    fn apply(&mut self, file: &mut VoxFile, cells: &[([i32; 3], u8)], stroke: &mut Stroke, added: &mut HashSet<[i32; 3]>, force: bool) -> Option<([i32; 3], [i32; 3])> {
+        let tool = self.tool;
+        let e = self.editing.as_mut()?;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for &(c, v) in cells {
+            let cur = e.color_at(file, c);
+            let ok = force
+                || match tool {
+                    Tool::Attach => cur == 0,
+                    Tool::Erase | Tool::Paint | Tool::RegionRemove | Tool::RegionReplace => cur != 0,
+                    _ => false,
+                };
+            if !ok {
+                continue;
+            }
+            if let Some(old) = e.set(file, c, v) {
+                if old != v {
+                    stroke.cells.entry(c).and_modify(|x| x.1 = v).or_insert((old, v));
+                    if v != 0 && old == 0 {
+                        added.insert(c);
+                    }
+                    for i in 0..3 {
+                        lo[i] = lo[i].min(c[i]);
+                        hi[i] = hi[i].max(c[i]);
+                    }
+                }
+            }
+        }
+        (lo[0] != i32::MAX).then_some((lo, hi))
+    }
+
+    /// Put cells back to the colours they had when the stroke started (for live previews).
+    fn revert(&mut self, file: &mut VoxFile, stroke: &mut Stroke) -> Option<([i32; 3], [i32; 3])> {
+        let e = self.editing.as_mut()?;
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for (c, (old, _)) in stroke.cells.drain() {
+            e.set(file, c, old);
+            for i in 0..3 {
+                lo[i] = lo[i].min(c[i]);
+                hi[i] = hi[i].max(c[i]);
+            }
+        }
+        (lo[0] != i32::MAX).then_some((lo, hi))
+    }
+
+    /// Grid regions to rebuild for a changed local box: every placement of the model.
+    fn refresh(baker: &mut SceneBaker, model: usize, lo: [i32; 3], hi: [i32; 3]) -> Vec<GridBox> {
+        let worlds: Vec<_> = baker.placed().iter().filter(|p| p.model == model).map(|p| local_box_world(&baker.file, p, lo, hi)).collect();
+        let boxes: Vec<GridBox> = worlds.into_iter().filter_map(|(a, b)| baker.grid_box(a, b)).collect();
+        if boxes.is_empty() {
+            return vec![];
+        }
+        baker.refresh(&boxes)
+    }
+
+    fn union(a: Option<([i32; 3], [i32; 3])>, b: Option<([i32; 3], [i32; 3])>) -> Option<([i32; 3], [i32; 3])> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(([0, 1, 2].map(|i| a.0[i].min(b.0[i])), [0, 1, 2].map(|i| a.1[i].max(b.1[i])))),
+            (a, None) => a,
+            (None, b) => b,
         }
     }
 
-    /// Select-mode pointer: replace, or with `add`/`remove` change the selection.
-    pub fn select(&mut self, file: &VoxFile, start: Target, t: Target, base: &HashSet<[i32; 3]>, add: bool, remove: bool) {
-        let cells = self.select_cells(file, start, t);
-        let mut sel = if add || remove { base.clone() } else { HashSet::new() };
+    /// Change the selection by `cells` from what it was when the stroke started.
+    fn select_into(&mut self, base: &HashSet<[i32; 3]>, cells: impl IntoIterator<Item = [i32; 3]>, mods: Mods, file: &VoxFile) {
+        let Some(e) = &self.editing else { return };
+        let mut sel = if mods.add || mods.remove { base.clone() } else { HashSet::new() };
         for c in cells {
-            if remove {
+            if e.color_at(file, c) == 0 {
+                continue;
+            }
+            if mods.remove {
                 sel.remove(&c);
             } else {
                 sel.insert(c);
@@ -657,6 +1043,287 @@ impl Editor {
         }
         self.selection = sel;
         self.version += 1;
+    }
+
+    /// Marquee Box: everything inside the rectangle on the start face, all the way through.
+    fn through_box(&self, a: [i32; 3], b: [i32; 3], axis: usize) -> Vec<[i32; 3]> {
+        let Some(e) = &self.editing else { return vec![] };
+        let lo = [0, 1, 2].map(|i| if i == axis { 0 } else { a[i].min(b[i]).max(0) });
+        let hi = [0, 1, 2].map(|i| if i == axis { e.size[i] - 1 } else { a[i].max(b[i]).min(e.size[i] - 1) });
+        let mut out = vec![];
+        for z in lo[2]..=hi[2] {
+            for y in lo[1]..=hi[1] {
+                for x in lo[0]..=hi[0] {
+                    out.push([x, y, z]);
+                }
+            }
+        }
+        out
+    }
+
+    /// The voxels a Transform works on (the selection, or the whole model), with their colours.
+    fn transform_content(&self, file: &VoxFile) -> Vec<([i32; 3], u8)> {
+        let Some(e) = &self.editing else { return vec![] };
+        file.models[e.model]
+            .voxels
+            .iter()
+            .map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3]))
+            .filter(|(p, _)| self.selection.is_empty() || self.selection.contains(p))
+            .collect()
+    }
+
+    /// Where the Transform puts its content for the drag so far: (cell, colour) pairs, already
+    /// inside the model (wrapped for Loop and Wrap, else clipped).
+    fn transformed(&self, a: &Active, ray: &LocalRay, mods: Mods) -> Vec<([i32; 3], u8)> {
+        let Some(e) = &self.editing else { return vec![] };
+        let content = &a.content;
+        if content.is_empty() {
+            return vec![];
+        }
+        let ax = a.axis;
+        let n = a.start.normal.map(|v| v as f64);
+        // Drag in the start face's plane, or with Shift along its normal.
+        let face = a.start.hit.map(|v| v as f64 + 0.5);
+        let mid = [0, 1, 2].map(|i| face[i] + n[i] * 0.5);
+        let mut off = [0i32; 3];
+        let along = mods.axis && self.opts.transform != TransformKind::Rotate;
+        if along {
+            off[ax] = Self::along_line(ray.o, ray.d, mid, [0, 1, 2].map(|i| if i == ax { 1.0 } else { 0.0 })).round() as i32;
+        } else if let (Some(p0), Some(p1)) = (Self::plane_point(a.ray0.o, a.ray0.d, ax, mid[ax]), Self::plane_point(ray.o, ray.d, ax, mid[ax])) {
+            for i in (0..3).filter(|&i| i != ax) {
+                off[i] = (p1[i] - p0[i]).round() as i32;
+            }
+        }
+        let lo = [0, 1, 2].map(|i| content.iter().map(|c| c.0[i]).min().unwrap());
+        let hi = [0, 1, 2].map(|i| content.iter().map(|c| c.0[i]).max().unwrap());
+        let size = e.size;
+        let wrap = |c: [i32; 3]| [0, 1, 2].map(|i| c[i].rem_euclid(size[i]));
+        let inside = |c: &[i32; 3]| (0..3).all(|i| c[i] >= 0 && c[i] < size[i]);
+        let mut out: Vec<([i32; 3], u8)> = match self.opts.transform {
+            TransformKind::Move | TransformKind::Wrap => {
+                let looped = self.opts.transform == TransformKind::Wrap || mods.looped;
+                content
+                    .iter()
+                    .map(|&(c, v)| {
+                        let q = [c[0] + off[0], c[1] + off[1], c[2] + off[2]];
+                        (if looped { wrap(q) } else { q }, v)
+                    })
+                    .collect()
+            }
+            TransformKind::Scale => {
+                // Stretch the content's box by the drag (Shift: from both sides), nearest cell.
+                let two = mods.two_sided;
+                let ext = [0, 1, 2].map(|i| hi[i] - lo[i] + 1);
+                let new_ext = [0, 1, 2].map(|i| (ext[i] + if two { 2 * off[i] } else { off[i] }).max(1));
+                let new_lo = [0, 1, 2].map(|i| if two { lo[i] - off[i] } else { lo[i] });
+                let src: HashMap<[i32; 3], u8> = content.iter().copied().collect();
+                let mut v = vec![];
+                for z in 0..new_ext[2] {
+                    for y in 0..new_ext[1] {
+                        for x in 0..new_ext[0] {
+                            let q = [x, y, z];
+                            let from = [0, 1, 2].map(|i| lo[i] + q[i] * ext[i] / new_ext[i]);
+                            if let Some(&c) = src.get(&from) {
+                                v.push(([new_lo[0] + x, new_lo[1] + y, new_lo[2] + z], c));
+                            }
+                        }
+                    }
+                }
+                v
+            }
+            TransformKind::Rotate => {
+                // Quarter turns about the face's axis, through the content's middle, by how far the
+                // pointer has gone round it.
+                let (u, w) = match ax {
+                    0 => (1, 2),
+                    1 => (0, 2),
+                    _ => (0, 1),
+                };
+                let c2 = [0, 1, 2].map(|i| lo[i] + hi[i]); // twice the middle
+                let ang = |p: Option<[f64; 3]>| p.map(|p| (p[w] - c2[w] as f64 / 2.0 - 0.5).atan2(p[u] - c2[u] as f64 / 2.0 - 0.5));
+                let turns = match (ang(Self::plane_point(a.ray0.o, a.ray0.d, ax, mid[ax])), ang(Self::plane_point(ray.o, ray.d, ax, mid[ax]))) {
+                    (Some(a0), Some(a1)) => {
+                        let mut d = a1 - a0;
+                        while d > std::f64::consts::PI {
+                            d -= std::f64::consts::TAU;
+                        }
+                        while d < -std::f64::consts::PI {
+                            d += std::f64::consts::TAU;
+                        }
+                        (d / std::f64::consts::FRAC_PI_2).round() as i32
+                    }
+                    _ => 0,
+                }
+                .rem_euclid(4);
+                content
+                    .iter()
+                    .map(|&(c, v)| {
+                        // In doubled coordinates about the middle, so odd sizes turn in place.
+                        let (mut x, mut y) = (2 * c[u] - c2[u], 2 * c[w] - c2[w]);
+                        for _ in 0..turns {
+                            (x, y) = (-y, x);
+                        }
+                        let mut q = c;
+                        q[u] = (x + c2[u]).div_euclid(2);
+                        q[w] = (y + c2[w]).div_euclid(2);
+                        (q, v)
+                    })
+                    .collect()
+            }
+        };
+        out.retain(|(c, _)| inside(c));
+        out
+    }
+
+    /// Pointer pressed on `t` (None: off the model, which only Marquee Rect uses, in the view).
+    pub fn press(&mut self, baker: &mut SceneBaker, t: Target, ray: Ray, mods: Mods) -> Vec<GridBox> {
+        let Some(model) = self.editing.as_ref().map(|e| e.model) else { return vec![] };
+        let Some(ray) = self.local_ray(baker, ray) else { return vec![] };
+        let file = &baker.file;
+        let axis = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
+        let anchor = if self.tool.draws() { self.pos(&t) } else { t.hit };
+        let mut active = Active {
+            stroke: Stroke { model, cells: HashMap::new() },
+            start: t,
+            added: HashSet::new(),
+            axis,
+            anchor,
+            ray0: ray,
+            base: self.selection.clone(),
+            content: vec![],
+        };
+        match self.tool {
+            Tool::Pick => {
+                if let Some(e) = &self.editing {
+                    let c = e.color_at(file, t.hit);
+                    if c != 0 {
+                        self.color = c;
+                    }
+                }
+                return vec![];
+            }
+            Tool::RegionSelect => {
+                let r = self.region(file, t.hit);
+                let base = active.base.clone();
+                self.select_into(&base, r, mods, &baker.file);
+                return vec![];
+            }
+            Tool::Marquee => {
+                match self.opts.marquee {
+                    MarqueeKind::Brush => {
+                        let cells = self.voxel_shape(t.hit, axis);
+                        let base = active.base.clone();
+                        self.select_into(&base, cells, mods, &baker.file);
+                        // Keep adding as the brush moves.
+                        active.base = self.selection.clone();
+                    }
+                    MarqueeKind::Box => {
+                        let cells = self.through_box(t.hit, t.hit, axis);
+                        let base = active.base.clone();
+                        self.select_into(&base, cells, mods, &baker.file);
+                    }
+                    MarqueeKind::Rect => {}
+                }
+                self.active = Some(active);
+                return vec![];
+            }
+            Tool::RegionRemove | Tool::RegionReplace => {
+                let ink = if self.tool == Tool::RegionRemove { 0 } else { self.color };
+                let cells: Vec<([i32; 3], u8)> = self.region(file, t.hit).into_iter().map(|c| (c, ink)).collect();
+                let changed = self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added, false);
+                self.active = Some(active);
+                self.release();
+                return self.after(baker, model, changed);
+            }
+            Tool::Transform => {
+                active.content = self.transform_content(file);
+                self.active = Some(active);
+                return vec![];
+            }
+            Tool::Attach | Tool::Erase | Tool::Paint => {}
+        }
+        let cells = self.stroke_cells(file, &active, Some(t), &ray);
+        let changed = self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added, false);
+        self.active = Some(active);
+        self.after(baker, model, changed)
+    }
+
+    /// Pointer dragged: `t` is what it's over now (if anything).
+    pub fn drag(&mut self, baker: &mut SceneBaker, t: Option<Target>, ray: Ray, mods: Mods) -> Vec<GridBox> {
+        let Some(mut active) = self.active.take() else { return vec![] };
+        let Some(ray) = self.local_ray(baker, ray) else {
+            self.active = Some(active);
+            return vec![];
+        };
+        let model = active.stroke.model;
+        let mut changed = None;
+        match self.tool {
+            Tool::Marquee => {
+                match self.opts.marquee {
+                    MarqueeKind::Brush => {
+                        if let Some(t) = t {
+                            let cells = self.voxel_shape(t.hit, (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2));
+                            let base = active.base.clone();
+                            self.select_into(&base, cells, mods, &baker.file);
+                            active.base = self.selection.clone();
+                        }
+                    }
+                    MarqueeKind::Box => {
+                        let q = self.on_start_plane(&active, &ray);
+                        let cells = self.through_box(active.anchor, q, active.axis);
+                        let base = active.base.clone();
+                        self.select_into(&base, cells, mods, &baker.file);
+                    }
+                    MarqueeKind::Rect => {}
+                }
+                self.active = Some(active);
+                return vec![];
+            }
+            Tool::Transform => {
+                changed = self.revert(&mut baker.file, &mut active.stroke);
+                let moved = self.transformed(&active, &ray, mods);
+                // Take the content out, then put it where it goes.
+                let out: Vec<([i32; 3], u8)> = active.content.iter().map(|&(c, _)| (c, 0)).collect();
+                changed = Self::union(changed, self.apply(&mut baker.file, &out, &mut active.stroke, &mut active.added, true));
+                changed = Self::union(changed, self.apply(&mut baker.file, &moved, &mut active.stroke, &mut active.added, true));
+                if !active.base.is_empty() {
+                    self.selection = moved.iter().map(|c| c.0).collect();
+                    self.version += 1;
+                }
+            }
+            Tool::Attach | Tool::Erase | Tool::Paint => {
+                if self.brush != Brush::Voxel && self.brush != Brush::Pattern {
+                    // Reshaped from the start each time.
+                    changed = self.revert(&mut baker.file, &mut active.stroke);
+                    active.added.clear();
+                }
+                let cells = self.stroke_cells(&baker.file, &active, t, &ray);
+                changed = Self::union(changed, self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added, false));
+            }
+            _ => {}
+        }
+        self.active = Some(active);
+        self.after(baker, model, changed)
+    }
+
+    /// The cells the brush would touch at `t` (for drawing a preview of patterns).
+    pub fn brush_cells(&self, _file: &VoxFile, t: Target) -> Vec<[i32; 3]> {
+        let Some(e) = &self.editing else { return vec![] };
+        let mut out = self.pattern_cells(t);
+        self.mirror_cells(e, &mut out);
+        out.into_iter().map(|c| c.0).collect()
+    }
+
+    /// A world ray in the edited model's coordinates.
+    fn local_ray(&self, baker: &SceneBaker, ray: Ray) -> Option<LocalRay> {
+        let p = self.edit_placement(baker)?;
+        let (o, d) = ray_to_local(&baker.file, &p, ray.o, ray.d);
+        Some(LocalRay { o, d, ortho: ray.ortho })
+    }
+
+    /// Select every voxel in a set (Marquee Rect, from the view), from the selection before.
+    pub fn select_cells(&mut self, file: &VoxFile, base: &HashSet<[i32; 3]>, cells: Vec<[i32; 3]>, mods: Mods) {
+        self.select_into(base, cells, mods, file);
     }
 
     pub fn select_all(&mut self, file: &VoxFile) {
@@ -695,101 +1362,6 @@ impl Editor {
             self.clip = Some(clip);
         }
         n
-    }
-
-    /// Apply cells to the edited model, recording them in `stroke`. Returns the changed local box.
-    fn apply(&mut self, file: &mut VoxFile, cells: &[([i32; 3], u8)], stroke: &mut Stroke, added: &mut HashSet<[i32; 3]>) -> Option<([i32; 3], [i32; 3])> {
-        let tool = self.tool;
-        let e = self.editing.as_mut()?;
-        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
-        for &(c, v) in cells {
-            let cur = e.color_at(file, c);
-            // Attach only fills empty cells; erase and paint only touch existing voxels.
-            let ok = match tool {
-                Tool::Attach => cur == 0,
-                Tool::Erase | Tool::Paint => cur != 0,
-                Tool::Select => false,
-            };
-            if !ok {
-                continue;
-            }
-            if let Some(old) = e.set(file, c, v) {
-                if old != v {
-                    stroke.cells.entry(c).and_modify(|x| x.1 = v).or_insert((old, v));
-                    if tool == Tool::Attach {
-                        added.insert(c);
-                    }
-                    for i in 0..3 {
-                        lo[i] = lo[i].min(c[i]);
-                        hi[i] = hi[i].max(c[i]);
-                    }
-                }
-            }
-        }
-        (lo[0] != i32::MAX).then_some((lo, hi))
-    }
-
-    /// Put cells back to the colours they had when the stroke started (for live box previews).
-    fn revert(&mut self, file: &mut VoxFile, stroke: &mut Stroke) -> Option<([i32; 3], [i32; 3])> {
-        let e = self.editing.as_mut()?;
-        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
-        for (c, (old, _)) in stroke.cells.drain() {
-            e.set(file, c, old);
-            for i in 0..3 {
-                lo[i] = lo[i].min(c[i]);
-                hi[i] = hi[i].max(c[i]);
-            }
-        }
-        (lo[0] != i32::MAX).then_some((lo, hi))
-    }
-
-    /// Grid regions to rebuild for a changed local box: every placement of the model.
-    fn refresh(baker: &mut SceneBaker, model: usize, lo: [i32; 3], hi: [i32; 3]) -> Vec<GridBox> {
-        let worlds: Vec<_> = baker.placed().iter().filter(|p| p.model == model).map(|p| local_box_world(&baker.file, p, lo, hi)).collect();
-        let boxes: Vec<GridBox> = worlds.into_iter().filter_map(|(a, b)| baker.grid_box(a, b)).collect();
-        if boxes.is_empty() {
-            return vec![];
-        }
-        baker.refresh(&boxes)
-    }
-
-    fn union(a: Option<([i32; 3], [i32; 3])>, b: Option<([i32; 3], [i32; 3])>) -> Option<([i32; 3], [i32; 3])> {
-        match (a, b) {
-            (Some(a), Some(b)) => Some(([0, 1, 2].map(|i| a.0[i].min(b.0[i])), [0, 1, 2].map(|i| a.1[i].max(b.1[i])))),
-            (a, None) => a,
-            (None, b) => b,
-        }
-    }
-
-    /// Pointer pressed on `t`. Returns grid regions that changed.
-    pub fn press(&mut self, baker: &mut SceneBaker, t: Target) -> Vec<GridBox> {
-        let Some(model) = self.editing.as_ref().map(|e| e.model) else { return vec![] };
-        let mut active = Active { stroke: Stroke { model, cells: HashMap::new() }, start: t, added: HashSet::new() };
-        let cells = self.cells(&baker.file, t, t);
-        let changed = self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added);
-        self.active = Some(active);
-        self.after(baker, model, changed)
-    }
-
-    /// Pointer dragged onto `t`.
-    pub fn drag(&mut self, baker: &mut SceneBaker, t: Target) -> Vec<GridBox> {
-        let Some(mut active) = self.active.take() else { return vec![] };
-        let model = active.stroke.model;
-        let mut changed = None;
-        if self.brush == Brush::Box {
-            // Redraw the box from the start each time.
-            changed = self.revert(&mut baker.file, &mut active.stroke);
-            active.added.clear();
-        }
-        let cells = self.cells(&baker.file, active.start, t);
-        changed = Self::union(changed, self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added));
-        self.active = Some(active);
-        self.after(baker, model, changed)
-    }
-
-    /// The cells the brush would touch at `t` (for drawing a preview of patterns).
-    pub fn brush_cells(&self, file: &VoxFile, t: Target) -> Vec<[i32; 3]> {
-        self.cells(file, t, t).into_iter().map(|c| c.0).collect()
     }
 
     /// Run a whole-model command as one undoable step.
@@ -1261,11 +1833,10 @@ mod tests {
         let mut ed = Editor::new();
         ed.start_editing(&baker, *path.last().unwrap());
         let all = baker.file.models[p.model].voxels.len();
-        // A box from corner to corner on the top face selects everything.
-        ed.tool = Tool::Select;
-        ed.brush = Brush::Box;
-        let top = |x, y| Target { hit: [x, y, 3], normal: [0, 0, 1] };
-        ed.select(&baker.file, top(0, 0), top(9, 8), &HashSet::new(), false, false);
+        // Selecting the whole colour region picks everything (the model is one colour per voxel
+        // group), and Select all certainly does.
+        ed.tool = Tool::RegionSelect;
+        ed.select_all(&baker.file);
         assert_eq!(ed.selection.len(), all);
         assert_eq!(ed.copy(&baker.file), all);
         let clip = ed.clip.clone().unwrap();
@@ -1273,7 +1844,7 @@ mod tests {
         ed.start_editing(&baker, target);
         ed.brush = Brush::Pattern;
         ed.tool = Tool::Attach;
-        ed.press(&mut baker, Target { hit: [16, 16, -1], normal: [0, 0, 1] });
+        ed.press(&mut baker, Target { hit: [16, 16, -1], normal: [0, 0, 1] }, Ray { o: [0.0, 0.0, 100.0], d: [0.0, 0.0, -1.0], ortho: true }, Mods::default());
         ed.release();
         let m = ed.editing.as_ref().unwrap().model;
         assert_eq!(baker.file.models[m].voxels.len(), clip.cells.len());
@@ -1339,6 +1910,137 @@ impl Editor {
         } else {
             self.select_add(node);
         }
+    }
+}
+
+#[cfg(test)]
+mod brush_tests {
+    use super::*;
+
+    /// An empty 16³ model to draw in, and a way to aim world rays at its local cells.
+    fn setup() -> (SceneBaker, Editor, [f64; 3]) {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = crate::objects::add_model(&mut file, &[], [16, 16, 16], [100, 100, 0], 0).unwrap();
+        let baker = SceneBaker::new(file, 0).unwrap();
+        let mut ed = Editor::new();
+        ed.start_editing(&baker, node);
+        let p = ed.edit_placement(&baker).unwrap();
+        let w = transform_voxel(&baker.file, &p, 0, 0, 0);
+        (baker, ed, w.map(|v| v as f64))
+    }
+
+    fn voxels(b: &SceneBaker, ed: &Editor) -> Vec<[i32; 3]> {
+        let mut v: Vec<[i32; 3]> = b.file.models[ed.editing.as_ref().unwrap().model].voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).collect();
+        v.sort();
+        v
+    }
+
+    /// Straight down onto local (x, y).
+    fn down(off: [f64; 3], x: f64, y: f64) -> Ray {
+        Ray { o: [off[0] + x, off[1] + y, off[2] + 100.0], d: [0.0, 0.0, -1.0], ortho: true }
+    }
+
+    fn floor(x: i32, y: i32) -> Target {
+        Target { hit: [x, y, -1], normal: [0, 0, 1] }
+    }
+
+    #[test]
+    fn voxel_brush_sizes() {
+        let (mut b, mut ed, off) = setup();
+        ed.opts.size = 3;
+        ed.opts.round = false;
+        ed.opts.solid = true;
+        ed.press(&mut b, floor(8, 8), down(off, 8.5, 8.5), Mods::default());
+        ed.release();
+        // A 3-cube centred on the floor cell: its bottom layer is under the floor.
+        assert_eq!(voxels(&b, &ed).len(), 18);
+        ed.opts.round = true;
+        ed.opts.solid = false;
+        ed.press(&mut b, floor(2, 2), down(off, 2.5, 2.5), Mods::default());
+        ed.release();
+        // A flat round 3: a plus shape of 5... plus the corners within the circle.
+        assert_eq!(voxels(&b, &ed).len(), 18 + 9);
+    }
+
+    #[test]
+    fn box_face_region_and_transform() {
+        let (mut b, mut ed, off) = setup();
+        // A flat 5 × 3 box on the floor.
+        ed.brush = Brush::Box;
+        ed.press(&mut b, floor(2, 2), down(off, 2.5, 2.5), Mods::default());
+        ed.drag(&mut b, None, down(off, 6.5, 4.5), Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed).len(), 15);
+        assert!(voxels(&b, &ed).iter().all(|v| v[2] == 0));
+        // Pull its top face up three layers: a ray level with z = 3.6 above the face.
+        ed.brush = Brush::Face;
+        let top = Target { hit: [3, 3, 0], normal: [0, 0, 1] };
+        ed.press(&mut b, top, down(off, 3.5, 3.5), Mods::default());
+        let side = Ray { o: [off[0] - 50.0, off[1] + 3.5, off[2] + 3.6], d: [1.0, 0.0, 0.0], ortho: false };
+        ed.drag(&mut b, None, side, Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed).len(), 15 * 4);
+        // Move the whole model 2 across and 1 along.
+        ed.tool = Tool::Transform;
+        let before = voxels(&b, &ed);
+        let top = Target { hit: [4, 3, 3], normal: [0, 0, 1] };
+        ed.press(&mut b, top, down(off, 4.5, 3.5), Mods::default());
+        ed.drag(&mut b, None, down(off, 6.5, 4.5), Mods::default());
+        ed.release();
+        let moved: Vec<[i32; 3]> = before.iter().map(|v| [v[0] + 2, v[1] + 1, v[2]]).collect();
+        assert_eq!(voxels(&b, &ed), moved);
+        // Undo puts it back.
+        ed.undo(&mut b);
+        assert_eq!(voxels(&b, &ed), before);
+        // Region remove takes the colour away.
+        ed.tool = Tool::RegionRemove;
+        ed.press(&mut b, Target { hit: [3, 3, 3], normal: [0, 0, 1] }, down(off, 3.5, 3.5), Mods::default());
+        assert!(voxels(&b, &ed).is_empty());
+    }
+
+    #[test]
+    fn geometry_line_and_rotate() {
+        let (mut b, mut ed, off) = setup();
+        ed.brush = Brush::Geometry;
+        ed.opts.shape = Shape::Line;
+        ed.opts.project = false;
+        ed.press(&mut b, floor(1, 6), down(off, 1.5, 6.5), Mods::default());
+        ed.drag(&mut b, None, down(off, 9.5, 6.5), Mods::default());
+        ed.release();
+        let line = voxels(&b, &ed);
+        assert_eq!(line.len(), 9);
+        assert!(line.iter().all(|v| v[1] == 6 && v[2] == 0));
+        // Turn it a quarter about z: drag round its middle from +x to +y.
+        ed.tool = Tool::Transform;
+        ed.opts.transform = TransformKind::Rotate;
+        ed.press(&mut b, Target { hit: [9, 6, 0], normal: [0, 0, 1] }, down(off, 9.5, 6.5), Mods::default());
+        ed.drag(&mut b, None, down(off, 5.5, 11.5), Mods::default());
+        ed.release();
+        let turned = voxels(&b, &ed);
+        assert_eq!(turned.len(), 9);
+        assert!(turned.iter().all(|v| v[0] == 5), "{turned:?}");
+    }
+
+    #[test]
+    fn region_select_connected_or_colour() {
+        let (mut b, mut ed, off) = setup();
+        // Two separate dots of the same colour.
+        ed.press(&mut b, floor(1, 1), down(off, 1.5, 1.5), Mods::default());
+        ed.release();
+        ed.press(&mut b, floor(5, 5), down(off, 5.5, 5.5), Mods::default());
+        ed.release();
+        ed.tool = Tool::RegionSelect;
+        ed.opts.same_colour = false;
+        ed.press(&mut b, Target { hit: [1, 1, 0], normal: [0, 0, 1] }, down(off, 1.5, 1.5), Mods::default());
+        assert_eq!(ed.selection.len(), 1);
+        ed.opts.same_colour = true;
+        ed.press(&mut b, Target { hit: [1, 1, 0], normal: [0, 0, 1] }, down(off, 1.5, 1.5), Mods::default());
+        assert_eq!(ed.selection.len(), 2);
+        // Shift + Alt takes away.
+        ed.opts.same_colour = false;
+        ed.press(&mut b, Target { hit: [5, 5, 0], normal: [0, 0, 1] }, down(off, 5.5, 5.5), Mods { remove: true, ..Default::default() });
+        assert_eq!(ed.selection.len(), 1);
     }
 }
 
