@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.10
+
+- In the world view the second column shows only what applies there: the Objects buttons (new,
+  edit, duplicate, hide, delete) and a new Display section. The voxel tools appear when you edit
+  a model. The cut / copy / paste buttons and the help paragraph are gone from Objects
+  (Ctrl+X / C / V and the outliner's right-click menu still do it).
+- Display: switch the Model view's grid, ground and voxel edges on and off, like MagicaVoxel's
+  display switches. They only change the Model view, not the render.
+
 ## 0.3.9
 
 - Rectangle select. In the world view, drag on empty space to select every object whose middle
