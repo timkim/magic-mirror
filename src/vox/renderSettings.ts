@@ -132,7 +132,8 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
 
 /** Ids of camera slots the user stored (unused slots have radius 0). */
 export function storedCameraSlots(file: VoxFile): number[] {
-  return file.cameras.filter((c) => Number(c.attrs._radius) > 0 || Number(c.attrs._frustum) > 0).map((c) => c.id).sort((a, b) => a - b);
+  // Unused slots have radius 0 (their frustum isn't 0 in perspective, so it can't tell).
+  return file.cameras.filter((c) => Number(c.attrs._radius) > 0).map((c) => c.id).sort((a, b) => a - b);
 }
 
 /** Offset between MagicaVoxel's stored yaw and our orbit yaw. TODO(match): calibrate with a reference. */

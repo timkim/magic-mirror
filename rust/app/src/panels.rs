@@ -949,7 +949,7 @@ impl MirrorApp {
             if icon(ui, icons::FILE_ARROW_DOWN, "Export the camera (and its keys) to a .json file", false).clicked() {
                 self.export_camera();
             }
-            if icon(ui, icons::FILE_ARROW_UP, "Import a camera .json file", false).clicked() {
+            if icon(ui, icons::FILE_ARROW_UP, "Import a camera: a .json from Export, or a MagicaVoxel camera .txt (its ten slots)", false).clicked() {
                 self.import_camera();
             }
             if icon(ui, icons::COPY, "Copy the camera (and its keys) as text (Ctrl+C over this bar)", false).clicked() {
@@ -1093,7 +1093,31 @@ impl MirrorApp {
 
     /// Load a camera saved by Export camera: the view, and its keys if the file has any.
     pub fn import_camera(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter("Camera", &["json"]).pick_file() else { return };
+        let Some(p) = rfd::FileDialog::new().add_filter("Camera", &["json", "txt"]).pick_file() else { return };
+        // MagicaVoxel's exported camera text: its ten slots, into this file's slots.
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt")) {
+            let text = match std::fs::read_to_string(&p) {
+                Ok(t) => t,
+                Err(e) => return self.say(format!("Couldn't read {}: {e}", p.display())),
+            };
+            let slots = magic_prism::vox_settings::parse_camera_text(&text);
+            let Some(scene) = &mut self.scene else { return };
+            if slots.is_empty() {
+                return self.say(format!("{} has no MagicaVoxel camera slots", p.display()));
+            }
+            for (id, d) in slots {
+                scene.baker.file.cameras.retain(|c| c.0 != id);
+                scene.baker.file.cameras.push((id, d));
+            }
+            scene.baker.file.cameras.sort_by_key(|c| c.0);
+            self.cameras_dirty = true;
+            let stored = magic_prism::vox_settings::stored_camera_slots(&scene.baker.file);
+            let list = stored.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+            if let Some(&first) = stored.first() {
+                self.load_slot(first);
+            }
+            return self.say(format!("Imported MagicaVoxel camera slots ({list}); saved with the .vox"));
+        }
         let doc: serde_json::Value = match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
             Ok(v) => v,
             Err(e) => return self.say(format!("Couldn't read {}: {e}", p.display())),

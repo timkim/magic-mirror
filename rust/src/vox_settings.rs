@@ -166,8 +166,31 @@ fn slot(file: &VoxFile, id: i32) -> Option<&Dict> {
     file.cameras.iter().find(|c| c.0 == id).map(|c| &c.1)
 }
 
+/// A slot someone stored: unused ones have radius 0 (and still a frustum, 0.414 in
+/// perspective, so that can't tell). Stored orthographic slots keep a far radius too.
 fn stored(d: &Dict) -> bool {
-    nums(d.get("_radius")).first().is_some_and(|&r| r > 0.0) || nums(d.get("_frustum")).first().is_some_and(|&f| f > 0.0)
+    nums(d.get("_radius")).first().is_some_and(|&r| r > 0.0)
+}
+
+/// Camera slots from MagicaVoxel's exported camera text (`camera : { _id = '0' _mode = 'orth'
+/// … }`, one block per slot), as (id, attributes) in the order given.
+pub fn parse_camera_text(text: &str) -> Vec<(i32, Dict)> {
+    let mut out = vec![];
+    for block in text.split("camera").skip(1) {
+        let Some(body) = block.split_once('{').and_then(|(_, b)| b.split_once('}')).map(|(b, _)| b) else { continue };
+        let mut d = Dict::new();
+        for line in body.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim().trim_matches(|c| c == '\'' || c == '"'));
+            if k.starts_with('_') {
+                d.insert(k.to_string(), v.to_string());
+            }
+        }
+        if let Some(id) = d.remove("_id").and_then(|v| v.parse::<i32>().ok()) {
+            out.push((id, d));
+        }
+    }
+    out
 }
 
 /// Ids of the camera slots someone stored (unused slots are all zeros).
@@ -222,4 +245,18 @@ pub fn slot_from_camera(s: &crate::settings::Snapshot, existing: Option<&Dict>) 
     out.insert("_frustum".into(), r(s.num("cam.orthoSize", 100.0) / 2.0));
     out.insert("_fov".into(), r(s.num("cam.fov", 45.0)));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn camera_text_slots() {
+        let t = "camera : {\n    _id = '0'\n    _mode = 'orth'\n    _focus = '-1.8 12.5 3.1'\n    _angle = '-54.1 316.8 0'\n    _radius = '3282.07'\n    _frustum = '60.6'\n    _fov = '45'\n}\ncamera : {\n    _id = '2'\n    _mode = 'pers'\n    _focus = '0 0 0'\n    _angle = '0 0 0'\n    _radius = '0'\n    _frustum = '0.414214'\n    _fov = '45'\n}\n";
+        let slots = super::parse_camera_text(t);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].0, 0);
+        assert_eq!(slots[0].1["_frustum"], "60.6");
+        assert!(super::stored(&slots[0].1));
+        assert!(!super::stored(&slots[1].1));
+    }
 }
