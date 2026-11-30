@@ -1,6 +1,6 @@
 [package]
 name = "magic-prism"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Magic Prism: the native renderer and render farm worker behind Magic Mirror (wgpu)"
 license = "MIT"

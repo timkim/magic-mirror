@@ -593,11 +593,10 @@ impl Renderer {
         let write = |i: usize, radius: f64, dir: [f32; 2]| {
             let mut buf = [0u8; 48];
             buf[0..16].copy_from_slice(bytemuck::cast_slice(&[self.width, self.height, bw, bh]));
-            buf[16..44].copy_from_slice(bytemuck::cast_slice(&[samples, p.exposure as f32, p.bloom_threshold as f32, radius as f32, dir[0], dir[1], self.samples.max(1) as f32]));
+            buf[16..40].copy_from_slice(bytemuck::cast_slice(&[samples, p.exposure as f32, p.bloom_threshold as f32, radius as f32, dir[0], dir[1]]));
             self.queue.write_buffer(&self.bloom_uniforms[i], 0, &buf);
         };
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
-        let sums = self.accum.as_ref().unwrap();
         write(0, 0.0, [0.0, 0.0]);
         let prep = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -606,7 +605,6 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: self.bloom_uniforms[0].as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: source.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view(a)) },
-                wgpu::BindGroupEntry { binding: 5, resource: sums.as_entire_binding() },
             ],
         });
         let blur = |u: &wgpu::Buffer, dst: &wgpu::Texture, src: &wgpu::Texture| {
@@ -633,14 +631,15 @@ impl Renderer {
             })
         };
         let mut groups = vec![];
-        for (k, (sx, sy)) in bloom_steps(p.bloom_scale, p.bloom_aspect, bh).into_iter().enumerate() {
+        let weights = bloom_weights(p.bloom_mix, p.bloom_scale);
+        for (k, (sx, sy)) in bloom_steps(p.bloom_aspect, bh).into_iter().enumerate() {
             let (rx, sxs) = stride(sx);
             let (ry, sys) = stride(sy);
             let u = 1 + 3 * k;
             write(u, rx, [sxs, 0.0]);
             write(u + 1, ry, [0.0, sys]);
             // The first level starts the sum (negative weight); the last one ends in d.
-            let w = BLOOM_WEIGHT * BLOOM_GAIN[k];
+            let w = weights[k];
             write(u + 2, if k == 0 { -w } else { w }, [0.0, 0.0]);
             let (dst, prev) = if (BLOOM_LEVELS - 1 - k) % 2 == 0 { (d, c) } else { (c, d) };
             groups.push((blur(&self.bloom_uniforms[u], b, a), blur(&self.bloom_uniforms[u + 1], a, b), add(&self.bloom_uniforms[u + 2], dst, prev)));
@@ -877,25 +876,48 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// Bloom levels and their weights, fitted against MagicaVoxel renders with and without bloom:
-/// the shape (more in the wide levels than the tight ones) from lamp-test.vox and vhs.vox, the
-/// strength from vhs.vox, whose bloom settings are known.
-const BLOOM_LEVELS: usize = 7;
-const BLOOM_WEIGHT: f64 = 0.005;
-const BLOOM_GAIN: [f64; BLOOM_LEVELS] = [1.0, 1.0, 1.5, 2.5, 3.5, 3.5, 2.0];
+/// Bloom, fitted (in scene light, before the tone curve) against MagicaVoxel's renders of
+/// lamp-test.vox at Mix 25-100, Size 1-100 and Aspect 0-100 (test-scenes/reference/bloom/).
+/// Nine levels whose blur doubles each time from a fixed size. MagicaVoxel's glow is mostly in
+/// the middle levels, which Size and Mix both move outwards, plus a faint lift over the whole
+/// image (the last level, as wide as the picture).
+const BLOOM_LEVELS: usize = 9;
+
+/// How much of each level the present pass adds, per unit of Mix (which it multiplies by).
+fn bloom_weights(mix: f64, scale: f64) -> [f64; BLOOM_LEVELS] {
+    let m = mix.clamp(0.01, 1.0);
+    let (lm, ls) = ((m / 0.5).log2(), (scale.max(0.001) / 0.1).log10());
+    let strength = (1.552 + 0.473 * lm + 0.3 * ls).exp();
+    let centre = 2.378 + 0.536 * ls + 0.608 * lm;
+    let lift = (-4.215 + 0.511 * lm).exp() / 0.536;
+    std::array::from_fn(|k| {
+        let w = match k {
+            0..=6 => 0.006 * strength * (-((k as f64 - centre).powi(2)) / (2.0 * 0.948 * 0.948)).exp(),
+            8 => lift,
+            _ => 0.0,
+        };
+        w / m
+    })
+}
 
 /// For each bloom level, the extra blur (Gaussian sigma across and down, in quarter-res pixels)
-/// that takes the previous level to this one: sigmas double per level from scale × 0.107 × height.
-/// Aspect 0.5 is round; higher is wider.
-fn bloom_steps(scale: f64, aspect: f64, height: u32) -> Vec<(f64, f64)> {
-    let base = (scale * 0.107 * height as f64).max(0.5);
-    let mut prev = 0.0f64;
+/// that takes the previous level to this one: sigmas double per level from 0.0031 × height.
+/// Aspect 0.5 is round; towards 1 the glow stretches across and flattens (MagicaVoxel's Aspect
+/// 100 is a line across the image), towards 0 the same upright.
+fn bloom_steps(aspect: f64, height: u32) -> Vec<(f64, f64)> {
+    let base = (0.003127 * height as f64).max(0.5);
+    let b = (2.0 * aspect - 1.0).clamp(-1.0, 1.0);
+    let (long, short) = (1.0 / (1.0 - b.abs()).max(0.02), 1.0 - b.abs());
+    let (fx, fy) = if b >= 0.0 { (long, short) } else { (short, long) };
+    // The last level (the lift over the whole image) is round whatever the aspect.
+    let (mut px, mut py) = (0.0f64, 0.0f64);
     (0..BLOOM_LEVELS)
         .map(|k| {
             let s = base * 2f64.powi(k as i32);
-            let inc = (s * s - prev * prev).max(0.0).sqrt();
-            prev = s;
-            (inc * 2.0 * aspect, inc * 2.0 * (1.0 - aspect))
+            let (tx, ty) = if k == BLOOM_LEVELS - 1 { (px.max(s), py.max(s)) } else { (s * fx, s * fy) };
+            let step = ((tx * tx - px * px).max(0.0).sqrt(), (ty * ty - py * py).max(0.0).sqrt());
+            (px, py) = (tx, ty);
+            step
         })
         .collect()
 }
@@ -913,16 +935,30 @@ mod bloom_tests {
 
     #[test]
     fn bloom_levels_double_and_round_glows_are_round() {
-        let steps = bloom_steps(0.03, 0.5, 480);
+        let steps = bloom_steps(0.5, 480);
         assert_eq!(steps.len(), BLOOM_LEVELS);
         // Adding the extra blurs gives sigmas that double per level.
         let mut total = 0.0;
         for (k, (sx, sy)) in steps.iter().enumerate() {
             assert!((sx - sy).abs() < 1e-9);
             total += sx * sx;
-            let want = 0.03 * 0.107 * 480.0 * 2f64.powi(k as i32);
+            let want = 0.003127 * 480.0 * 2f64.powi(k as i32);
             assert!((total.sqrt() - want).abs() < 1e-6, "level {k}");
         }
+    }
+
+    #[test]
+    fn higher_mix_reaches_further() {
+        let (lo, hi) = (bloom_weights(0.25, 0.1), bloom_weights(1.0, 0.1));
+        assert!(hi[5] / hi[1] > lo[5] / lo[1]);
+        let total = |w: [f64; BLOOM_LEVELS]| w.iter().sum::<f64>();
+        assert!(total(bloom_weights(0.5, 1.0)) > total(bloom_weights(0.5, 0.01)));
+    }
+
+    #[test]
+    fn aspect_stretches_across() {
+        let s = bloom_steps(0.75, 480);
+        assert!(s[0].0 > s[0].1 * 3.9);
     }
 
     #[test]
