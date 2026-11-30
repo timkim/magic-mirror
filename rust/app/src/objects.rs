@@ -55,7 +55,6 @@ pub fn is_animated(file: &VoxFile, node: i32) -> bool {
 }
 
 /// An object's own key frames, sorted.
-#[cfg(test)]
 pub fn key_frames(file: &VoxFile, node: i32) -> Vec<i32> {
     match file.nodes.get(&node) {
         Some(Node::Transform { frames, .. }) => {

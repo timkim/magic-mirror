@@ -59,6 +59,9 @@ pub struct Renderer {
     preview_params: wgpu::Buffer,
     /// The Model view's selected voxels (preview.wgsl.ts `sel`).
     selection: wgpu::Buffer,
+    /// The selection and focus-mask parts of `selection` (see `cell_block`).
+    sel_block: Vec<u32>,
+    focus_block: Vec<u32>,
     focus: wgpu::Buffer,
     preview_buf: Option<wgpu::Buffer>,
     model_target: Option<wgpu::Texture>,
@@ -250,6 +253,8 @@ impl Renderer {
             preview,
             preview_params,
             selection,
+            sel_block: cell_block(&[]),
+            focus_block: vec![],
             focus,
             preview_buf: None,
             model_target: None,
@@ -779,19 +784,22 @@ impl Renderer {
     /// outside a world-voxel box (the open group or the model being edited).
     /// The voxels to show as selected in the Model view (world cells).
     pub fn set_selection(&mut self, cells: &[[i32; 3]]) {
-        let mut words = vec![0u32; 8];
-        if !cells.is_empty() {
-            let lo = [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).min().unwrap());
-            let hi = [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).max().unwrap());
-            let size = [0, 1, 2].map(|i| (hi[i] - lo[i] + 1) as u32);
-            let n = (size[0] * size[1] * size[2]) as usize;
-            words[..6].copy_from_slice(&[lo[0] as u32, lo[1] as u32, lo[2] as u32, size[0], size[1], size[2]]);
-            words.resize(8 + n.div_ceil(32), 0);
-            for c in cells {
-                let d = [0, 1, 2].map(|i| (c[i] - lo[i]) as u32);
-                let k = (d[0] + size[0] * (d[1] + size[1] * d[2])) as usize;
-                words[8 + k / 32] |= 1 << (k % 32);
-            }
+        self.sel_block = cell_block(cells);
+        self.upload_selection();
+    }
+
+    /// The voxels of the model being edited (world cells), or none: other objects inside the
+    /// focus box are then dimmed too, so only the model's own voxels look editable.
+    pub fn set_focus_cells(&mut self, cells: Option<&[[i32; 3]]>) {
+        self.focus_block = cells.map(cell_block).unwrap_or_default();
+        self.upload_selection();
+    }
+
+    fn upload_selection(&mut self) {
+        let mut words = self.sel_block.clone();
+        if !self.focus_block.is_empty() {
+            words[6] = words.len() as u32;
+            words.extend_from_slice(&self.focus_block);
         }
         let bytes: &[u8] = bytemuck::cast_slice(&words);
         if bytes.len() as u64 > self.selection.size() {
@@ -957,6 +965,27 @@ fn stride(sigma: f64) -> (f64, f32) {
     let r = sigma * 2.0;
     let step = (r / 48.0).ceil().max(1.0);
     (r / step, step as f32)
+}
+
+/// World cells as the preview shader's bit set (`inSet` in preview.wgsl.ts): (lo x, y, z,
+/// size x, y, z, 0, 0), then one bit per cell of their box.
+fn cell_block(cells: &[[i32; 3]]) -> Vec<u32> {
+    let mut words = vec![0u32; 8];
+    if cells.is_empty() {
+        return words;
+    }
+    let lo = [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).min().unwrap());
+    let hi = [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).max().unwrap());
+    let size = [0, 1, 2].map(|i| (hi[i] - lo[i] + 1) as u32);
+    let n = (size[0] * size[1] * size[2]) as usize;
+    words[..6].copy_from_slice(&[lo[0] as u32, lo[1] as u32, lo[2] as u32, size[0], size[1], size[2]]);
+    words.resize(8 + n.div_ceil(32), 0);
+    for c in cells {
+        let d = [0, 1, 2].map(|i| (c[i] - lo[i]) as u32);
+        let k = (d[0] + size[0] * (d[1] + size[1] * d[2])) as usize;
+        words[8 + k / 32] |= 1 << (k % 32);
+    }
+    words
 }
 
 #[cfg(test)]
