@@ -743,3 +743,40 @@ pub fn insert(file: &mut VoxFile, focus: &[i32], frag: &Fragment) -> Vec<i32> {
     new
 
 }
+
+#[cfg(test)]
+mod nest_demo {
+    use super::*;
+    use magic_prism::vox::Node;
+
+    /// Writes /tmp/nest.vox: 01-diffuse.vox with the floor's box grown upward so the other
+    /// objects sit inside it (voxels unchanged), for testing picks and edits on nested boxes.
+    #[test]
+    #[ignore]
+    fn make_nest_demo() {
+        let bytes = std::fs::read("../../test-scenes/01-diffuse.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let shapes: Vec<i32> = children_at(&file, &[]).into_iter().filter(|&n| shape_of(&file, n).is_some()).collect();
+        for &n in &shapes {
+            let m = voxel_model_at(&file, n, 0).unwrap();
+            println!("node {n} model {m} size {:?} voxels {}", file.models[m].size, file.models[m].voxels.len());
+        }
+        let floor = *shapes.iter().max_by_key(|&&n| { let s = file.models[voxel_model_at(&file, n, 0).unwrap()].size; s[0] * s[1] }).unwrap();
+        let m = voxel_model_at(&file, floor, 0).unwrap();
+        let tallest = shapes.iter().filter(|&&n| n != floor).map(|&n| file.models[voxel_model_at(&file, n, 0).unwrap()].size[2]).max().unwrap();
+        let old = file.models[m].size[2];
+        let new = old + tallest + 4;
+        file.models[m].size[2] = new;
+        let shift = new / 2 - old / 2;
+        let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&floor) else { panic!("node {floor} isn't a transform") };
+        for f in frames.iter_mut() {
+            f.translation[2] += shift;
+            f.raw.insert("_t".into(), format!("{} {} {}", f.translation[0], f.translation[1], f.translation[2]));
+        }
+        println!("floor node {floor}: model {m} height {old} -> {new}, moved up {shift}");
+        let changes = magic_prism::vox_write::Changes { graph: true, models: [m].into(), ..Default::default() };
+        std::fs::write("/tmp/nest.vox", magic_prism::vox_write::save(&bytes, &file, &changes)).unwrap();
+        let back = magic_prism::vox::parse(&std::fs::read("/tmp/nest.vox").unwrap()).unwrap();
+        assert_eq!(back.models[m].size[2], new);
+    }
+}
