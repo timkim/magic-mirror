@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.3
+
+- Bug reports: Log window → Report a bug… writes a Markdown report (title, what happened, what
+  you expected, steps) with the app's state, the last 300 log lines and a picture of the view,
+  into a bug folder (%APPDATA%\Magic Mirror\bugs on Windows), and adds it to that folder's
+  index.md as a checklist line. Bug folder opens it.
+- The assistant can do the same: report_bug files a report (your words for what happened, its
+  reading of the log in Notes, marked as guesses), list_bugs shows the list. Its instructions now
+  say to read the app's state and log before answering a problem, quote what they show, keep
+  what it saw apart from what it guesses, and turn on the verbose log and ask for a repeat
+  when the log doesn't cover it.
+- The state it reads names each size for what it is: the image's final size, the Render view's
+  preview size and the export size (it used to give the preview size as "output", which is how
+  a log claimed a 1080 × 1920 export was 540 × 960). Also: camera slots (current and stored),
+  whether the Camera row is selected, what's being edited, undo/redo, Model view size and
+  switches, the last export.
+- The log records more: camera keys added and removed (with the values), objects keyed, camera
+  slots stored and loaded, and the export's real size. With Verbose on also selection changes
+  and what each undo or redo undid.
+
 ## 0.5.2
 
 - Save image in the Model view saves the Model view itself, as it's drawn, at its size on screen

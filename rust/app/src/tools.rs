@@ -21,7 +21,13 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
 - Animation: objects move between keyframes with set_object_animation (MagicaVoxel interpolates position linearly). The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. To check a camera move, preview a few frames (set_frame, then render_preview).
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
-- Every scene change is one undoable step. Keep replies short: say what you changed.";
+- Every scene change is one undoable step. Keep replies short: say what you changed.
+
+When the user reports a problem (something looks wrong, didn't work, or seems broken):
+1. Call get_app_log first, before guessing. Report what the state and log actually show: quote the numbers and lines you rely on (sizes, frames, camera values, which slot, what was keyed). Never state a size, count or setting that you didn't read from a tool, and keep what you saw apart from what you think caused it ('The log shows…' / 'My guess is…').
+2. If the log doesn't cover it, say what's missing, turn the verbose log on (get_app_log with verbose true) and ask the user to do it again, then read the log again.
+3. Ask for what you can't see: what they clicked, in which view, what they expected.
+4. Offer to file it with report_bug (title, what happened, expected, steps, and your notes marked as guesses). It saves the state, the log and a picture of the view with the report. list_bugs shows the reports filed so far.";
 
 fn vec3(d: &str) -> Value {
     json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": d })
@@ -32,7 +38,9 @@ fn int(d: &str) -> Value {
 
 pub fn defs() -> Value {
     json!([
-        { "name": "get_app_log", "description": "For debugging: the app's state right now (version, view, frame, camera live and keyed, whether the camera is off its keys, selection, render and export state, output size) and the last lines of its log (files opened and saved, exports with the camera they used, messages, errors; with verbose on also frame changes, camera moves, key edits and tool calls). Use it first when the user reports something wrong.", "inputSchema": { "type": "object", "properties": { "lines": { "type": "integer", "description": "How many log lines (default 150)" }, "verbose": { "type": "boolean", "description": "Turn verbose logging on or off from now on" } } } },
+        { "name": "get_app_log", "description": "For debugging: the app's state right now (version, GPU, file, view, frame, camera live and keyed, camera slots, selection, editing, Model and Render view sizes, output final/preview/export sizes, export state) and the last lines of its log (files opened and saved, exports with the camera they used, messages, errors; with verbose on also frame changes, camera moves, key edits and tool calls). Use it first when the user reports something wrong.", "inputSchema": { "type": "object", "properties": { "lines": { "type": "integer", "description": "How many log lines (default 150)" }, "verbose": { "type": "boolean", "description": "Turn verbose logging on or off from now on" } } } },
+        { "name": "report_bug", "description": "File a bug report: writes a Markdown report with the title, what happened, what was expected and the steps, plus the app's state, the last log lines and a picture of the view, into the bug folder, and adds it to the bug list. Use the user's words for what happened and expected; put your own reading of the state and log in notes, marked as a guess where it is one. Returns the report's path.", "inputSchema": { "type": "object", "properties": { "title": { "type": "string", "description": "Short: what's wrong, e.g. 'Camera ignores keys after orbiting'" }, "what_happened": { "type": "string" }, "expected": { "type": "string" }, "steps": { "type": "array", "items": { "type": "string" }, "description": "Steps to make it happen again, one per item" }, "notes": { "type": "string", "description": "What the state and log show, and your guesses (marked)" }, "log_lines": { "type": "integer", "description": "Log lines to include (default 300)" }, "picture": { "type": "boolean", "description": "Include a picture of the view (default true)" } }, "required": ["title", "what_happened"] } },
+        { "name": "list_bugs", "description": "The bug reports filed so far (the bug list: one line each with date, version, who filed it, title and whether it's ticked off as fixed) and the folder they're in.", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "get_scene", "description": "Short summary of the open scene: counts, bounds, ground height, animation, layers, the top-level objects and groups, palette colours in use, unused palette slots, camera and current frame. Big scenes have thousands of objects: page through them with list_objects.", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "list_objects", "description": "Objects and groups, one per line: id, name, model and size (or member count for groups), world bounds, layer, keyframe count, hidden. By default the top level; group lists one group's members; name searches the whole scene (case-insensitive substring). Paged: offset, limit (default 100, max 300).", "inputSchema": { "type": "object", "properties": { "group": int("Group object id"), "name": { "type": "string" }, "offset": { "type": "integer" }, "limit": { "type": "integer" } } } },
         { "name": "get_object", "description": "One object or group in detail: path of groups, position, rotation, keyframes, model and voxel count, or a group's first members.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id") }, "required": ["object_id"] } },
@@ -182,6 +190,26 @@ impl MirrorApp {
         self.log.detail("tool", format!("{name} {}", { let t = a.to_string(); if t.len() > 200 { format!("{}…", &t[..t.char_indices().nth(200).map(|c| c.0).unwrap_or(t.len())]) } else { t } }));
         if name == "get_app_log" {
             return self.app_log_tool(a);
+        }
+        if name == "report_bug" {
+            let r = crate::bugs::Report {
+                title: a["title"].as_str().unwrap_or("").into(),
+                happened: a["what_happened"].as_str().unwrap_or("").into(),
+                expected: a["expected"].as_str().unwrap_or("").into(),
+                steps: a["steps"].as_array().map(|v| v.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default(),
+                notes: a["notes"].as_str().unwrap_or("").into(),
+                by: "assistant".into(),
+            };
+            let n = a["log_lines"].as_u64().unwrap_or(300).clamp(20, 3000) as usize;
+            let png = if a["picture"].as_bool().unwrap_or(true) { self.view_png() } else { None };
+            return match self.file_bug(&r, n, png) {
+                Ok(p) => text(format!("Filed: {}", p.display())),
+                Err(e) => error(&e),
+            };
+        }
+        if name == "list_bugs" {
+            let idx = crate::bugs::index();
+            return text(format!("Folder: {}\n\n{}", crate::bugs::dir().display(), if idx.is_empty() { "No reports yet." } else { &idx }));
         }
         if self.scene.is_none() && !matches!(name, "farm_status" | "list_settings") {
             return error("No scene is open. Ask the user to open a .vox in Magic Mirror.");
@@ -677,10 +705,37 @@ impl MirrorApp {
             self.log.add("app", format!("Verbose log {}", if v { "on" } else { "off" }));
         }
         let n = a["lines"].as_u64().unwrap_or(150).clamp(1, 3000) as usize;
+        let state = self.debug_state();
+        let lines = self.log.tail(n).join("\n");
+        json!({ "content": [{ "type": "text", "text": format!("State:\n{}\n\nLog (last {n} lines):\n{lines}", serde_json::to_string_pretty(&state).unwrap_or_default()) }] })
+    }
+
+    /// File a bug report with the app's state and the last `lines` of the log.
+    pub fn file_bug(&mut self, r: &crate::bugs::Report, lines: usize, png: Option<Vec<u8>>) -> Result<std::path::PathBuf, String> {
+        let state = self.debug_state();
+        let log: Vec<String> = self.log.tail(lines).into_iter().map(String::from).collect();
+        let refs: Vec<&str> = log.iter().map(|s| s.as_str()).collect();
+        let p = crate::bugs::write(r, &state, &refs, png)?;
+        self.log.add("bug", format!("Filed bug report \"{}\" ({})", r.title.trim(), p.display()));
+        Ok(p)
+    }
+
+    /// The app's state for debugging: what's open, the view, frame, camera (live, keyed, slots),
+    /// selection, render and output sizes (each one named for what it is), export.
+    pub fn debug_state(&self) -> Value {
         let st = &self.settings;
         let keys = self.camera_keys();
-        let (w, h) = magic_prism::settings::output_size(st);
-        let state = json!({
+        let size_at = |k: f64| {
+            let mut s = magic_prism::settings::Snapshot(st.0.clone());
+            s.set("out.previewScale", json!(k));
+            let (w, h) = magic_prism::settings::output_size(&s);
+            json!([w, h])
+        };
+        let file = self.scene.as_ref().map(|s| &s.baker.file);
+        let names = |ids: &[i32]| -> Vec<Value> {
+            ids.iter().map(|&n| json!({ "id": n, "name": file.and_then(|f| f.nodes.get(&n)).and_then(|nd| nd.attrs().get("_name").cloned()).unwrap_or_default() })).collect()
+        };
+        json!({
             "version": env!("CARGO_PKG_VERSION"),
             "gpu": self.renderer.adapter_name,
             "file": self.scene.as_ref().map(|s| s.path.display().to_string()),
@@ -690,22 +745,35 @@ impl MirrorApp {
             "camera": {
                 "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", 0.0), "pitch": st.num("cam.pitch", 0.0),
                 "distance": st.num("cam.distance", 0.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0), "aperture": st.num("cam.aperture", 0.0),
-                "keys": keys.iter().filter_map(|k| k["frame"].as_f64()).collect::<Vec<_>>(),
+                "key_frames": keys.iter().filter_map(|k| k["frame"].as_f64()).collect::<Vec<_>>(),
                 "off_its_keys": self.camera_off_keys(),
-                "note": "Render view and Save image use the live camera; Render animation and the farm follow the camera keys when there are any.",
+                "camera_row_selected": self.tl.camera_selected,
+                "current_slot": self.slot,
+                "stored_slots": file.map(magic_prism::vox_settings::stored_camera_slots).unwrap_or_default(),
+                "note": "With camera keys, changing frame puts the camera where the keys say (an unkeyed move is dropped). The Render view and Save image use the live camera; Render animation and the farm follow the keys.",
             },
-            "selection": self.editor.objects(), "editing_model": self.editor.editing.as_ref().map(|e| e.model), "open_groups": self.editor.focus,
+            "selection": names(&self.editor.objects()),
+            "editing": self.editor.editing.as_ref().map(|e| json!({ "object": e.node, "model": e.model, "selected_voxels": self.editor.selection.len() })),
+            "open_groups": self.editor.focus,
             "selected_keys": self.tl.keys.len(),
-            "render": { "samples": self.renderer.samples, "stop_at": st.num("rt.maxSamples", 1024.0), "size": [self.renderer.width, self.renderer.height], "denoise": st.boolean("dn.enabled", true) },
-            "output": { "size": [w, h], "resolution": st.string("out.resolution", ""), "preview_scale": st.num("out.previewScale", 0.5), "export_scale": self.export_scale, "export_samples": st.num("anim.exportSamples", 256.0) },
+            "undo_steps": [self.editor.can_undo(), self.editor.can_redo()],
+            "model_view": { "size": [self.renderer.model_width, self.renderer.model_height], "grid": st.boolean("view.grid", true), "ground": st.boolean("view.ground", true), "edges": st.boolean("view.edges", true) },
+            "render_view": { "samples_so_far": self.renderer.samples, "stop_at": st.num("rt.maxSamples", 1024.0), "drawn_size": [self.renderer.width, self.renderer.height], "denoise": st.boolean("dn.enabled", true), "ruler": st.boolean("view.ruler", false), "thirds": st.boolean("view.thirds", false) },
+            "output": {
+                "final_size": size_at(1.0),
+                "preview_size": size_at(st.num("out.previewScale", 0.5)),
+                "export_size": size_at(self.export_scale),
+                "resolution_setting": st.string("out.resolution", ""), "preview_scale": st.num("out.previewScale", 0.5), "export_scale": self.export_scale, "export_samples": st.num("anim.exportSamples", 256.0),
+                "note": "final_size is the image's full size; the Render view shows preview_size; Save image and Render animation write export_size.",
+            },
             "exporting": self.export.is_some(),
+            "last_export": self.exported.as_ref().map(|p| p.display().to_string()),
             "message": self.message.as_ref().map(|m| m.0.clone()),
             "error": self.error,
             "verbose_log": self.log.verbose,
             "log_file": self.log.path.display().to_string(),
-        });
-        let lines = self.log.tail(n).join("\n");
-        json!({ "content": [{ "type": "text", "text": format!("State:\n{}\n\nLog (last {n} lines):\n{lines}", serde_json::to_string_pretty(&state).unwrap_or_default()) }] })
+            "bug_folder": crate::bugs::dir().display().to_string(),
+        })
     }
 
     fn scene_summary(&self) -> Value {

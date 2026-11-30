@@ -1668,31 +1668,32 @@ impl Editor {
     /// Call once things have settled (no drag going on): a selection change since the last call
     /// becomes an undo step. Changes made by undo, redo or another step (a delete dropping
     /// deleted objects from the selection) are taken as they are, without a step of their own.
-    pub fn record_selection(&mut self) {
+    pub fn record_selection(&mut self) -> bool {
         let depths = (self.undo.len(), self.redo.len());
         if depths != self.sel_depths || self.active.is_some() {
             self.sel_base = self.selection_state();
             self.sel_depths = depths;
-            return;
+            return false;
         }
         // Cheap checks first: this runs every frame.
         let b = &self.sel_base;
         let same = b.focus == self.focus && b.selected == self.selected && b.also == self.also && b.voxels.len() == self.selection.len() && b.voxels == self.selection;
         if same {
             self.sel_base.editing = self.editing.as_ref().map(|e| e.node);
-            return;
+            return false;
         }
         let now = self.selection_state();
         // Starting or finishing editing a model drops its voxel selection: not a step of its own
         // (undoing it couldn't bring the voxels back without opening the model again).
         if now.editing != b.editing && b.focus == now.focus && b.selected == now.selected && b.also == now.also {
             self.sel_base = now;
-            return;
+            return false;
         }
         let before = std::mem::replace(&mut self.sel_base, now.clone());
         self.undo.push(Step::Selection(Box::new((before, now))));
         self.redo.clear();
         self.sel_depths = (self.undo.len(), 0);
+        true
     }
 
     fn restore_selection(&mut self, st: &SelectionState, file: &VoxFile) {
