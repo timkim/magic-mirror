@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2
+
+- HDR skies: full resolution up to 4096 wide and filtered (they showed as blocks), shown behind the
+  scene at 1/π of the light they give, as MagicaVoxel does.
+- Colours picked in MagicaVoxel for the sun, sky, ground, fog and background are read as linear
+  light (a pink sun on a lavender ground came out pale and green).
+- Bloom stretch read from MagicaVoxel: its 0 is a round glow (the sun was smeared into a streak).
+- Fix: glowing voxels were 4× too dim since 0.3.0.
+
 ## 0.3.1
 
 - The camera-keys bar over the viewport is gone: the timeline's camera row says "Camera · moved"

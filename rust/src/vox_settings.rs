@@ -18,6 +18,15 @@ fn colour(s: Option<&String>) -> Option<Value> {
     Some(json!([n[0] * k, n[1] * k, n[2] * k]))
 }
 
+/// A colour MagicaVoxel picks in its colour picker (sun, sky, ground, fog, background), as the
+/// linear light the renderer works in. Fitted against its render of a pink sun on a lavender
+/// ground: read as plain 0-1 values the ground came out far too green and pale.
+fn light_colour(s: Option<&String>) -> Option<Value> {
+    let c = colour(s)?;
+    let lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    Some(json!([0, 1, 2].map(|i| lin(c[i].as_f64().unwrap_or(0.0)))))
+}
+
 /// Offset between MagicaVoxel's stored yaw and our orbit yaw.
 pub const YAW_OFFSET: f64 = -90.0;
 
@@ -35,7 +44,7 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
     let id = |v: f64| v;
     if let Some(sun) = file.render_object("_inf") {
         num(&mut out, "sun.intensity", sun.get("_i"), &id);
-        if let Some(c) = colour(sun.get("_k")) {
+        if let Some(c) = light_colour(sun.get("_k")) {
             out.insert("sun.color".into(), c);
         }
         let a = nums(sun.get("_angle"));
@@ -50,7 +59,7 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
     }
     if let Some(sky) = file.render_object("_uni") {
         num(&mut out, "sky.intensity", sky.get("_i"), &id);
-        if let Some(c) = colour(sky.get("_k")) {
+        if let Some(c) = light_colour(sky.get("_k")) {
             out.insert("sky.color".into(), c);
         }
     }
@@ -80,14 +89,15 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
     if let Some(fog) = file.render_object("_fog_uni") {
         num(&mut out, "fog.density", fog.get("_d"), &id);
         num(&mut out, "fog.g", fog.get("_g"), &id);
-        if let Some(c) = colour(fog.get("_k")) {
+        if let Some(c) = light_colour(fog.get("_k")) {
             out.insert("fog.color".into(), c);
         }
     }
     if let Some(b) = file.render_object("_bloom") {
         num(&mut out, "bloom.mix", b.get("_mix"), &id);
         num(&mut out, "bloom.scale", b.get("_scale"), &id);
-        num(&mut out, "bloom.aspect", b.get("_aspect"), &id);
+        // MagicaVoxel's _aspect 0 is a round glow; ours is 0.5 (higher = wider).
+        num(&mut out, "bloom.aspect", b.get("_aspect"), &|v| (0.5 + v * 0.5).clamp(0.0, 1.0));
         num(&mut out, "bloom.threshold", b.get("_threshold"), &id);
     }
     if let Some(lens) = file.render_object("_lens") {
@@ -116,11 +126,11 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
             out.insert("bg.mode".into(), json!(if b == "1" { "color" } else { "sky" }));
         }
     }
-    if let Some(c) = file.render_object("_bg").and_then(|bg| colour(bg.get("_color"))) {
+    if let Some(c) = file.render_object("_bg").and_then(|bg| light_colour(bg.get("_color"))) {
         out.insert("bg.color".into(), c);
     }
     if let Some(g) = file.render_object("_ground") {
-        if let Some(c) = colour(g.get("_color")) {
+        if let Some(c) = light_colour(g.get("_color")) {
             out.insert("ground.color".into(), c);
         }
         // MagicaVoxel's _hor 0.1 (its default) is our fade 1.

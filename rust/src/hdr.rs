@@ -160,7 +160,8 @@ pub struct Environment {
 }
 
 pub fn load_environment(bytes: &[u8]) -> Result<Environment, String> {
-    let img = downsample(&parse(bytes)?, 2048);
+    // Up to 4096 wide (64 MB as half floats); the shader filters it, so it stays smooth.
+    let img = downsample(&parse(bytes)?, 4096);
     let mut data = vec![0u16; img.width * img.height * 4];
     for i in 0..img.width * img.height {
         for c in 0..3 {

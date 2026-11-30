@@ -317,12 +317,25 @@ fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
 }
 
 // ---------- sky ----------
+// An HDR sky lights the scene at its pixel values × intensity, but MagicaVoxel shows it behind the
+// scene at about 1/π of that (fitted against its render of one scene). TODO(match): more scenes.
+const HDR_SCALE = 0.318309886;
+const HDR_LIGHT = 1.0;
 fn envLookup(rd: vec3f) -> vec3f {
-  let size = textureDimensions(envTex);
+  let size = vec2i(textureDimensions(envTex));
   let u = fract(atan2(rd.y, rd.x) / (2.0 * PI) + 0.5 + P.env.z / (2.0 * PI));
   let v = acos(clamp(rd.z, -1.0, 1.0)) / PI;
-  let px = min(vec2u(vec2f(u, v) * vec2f(size)), size - vec2u(1u));
-  return textureLoad(envTex, px, 0).rgb * P.env.y;
+  // Bilinear, wrapping around in u (a nearest lookup showed the pixels as blocks).
+  let p = vec2f(u, v) * vec2f(size) - 0.5;
+  let i = vec2i(floor(p));
+  let f = p - floor(p);
+  let x0 = (i.x % size.x + size.x) % size.x;
+  let x1 = (x0 + 1) % size.x;
+  let y0 = clamp(i.y, 0, size.y - 1);
+  let y1 = clamp(i.y + 1, 0, size.y - 1);
+  let c = mix(mix(textureLoad(envTex, vec2i(x0, y0), 0).rgb, textureLoad(envTex, vec2i(x1, y0), 0).rgb, f.x),
+              mix(textureLoad(envTex, vec2i(x0, y1), 0).rgb, textureLoad(envTex, vec2i(x1, y1), 0).rgb, f.x), f.y);
+  return c * P.env.y * HDR_LIGHT;
 }
 
 // Single-scattering sky: Rayleigh + Mie, thicker towards the horizon.
@@ -397,6 +410,7 @@ fn skyRadiance(rd: vec3f) -> vec3f {
 fn backgroundRadiance(rd: vec3f) -> vec3f {
   if (P.bgColor.w > 0.5) { return P.bgColor.rgb; }
   var c = skyRadiance(rd);
+  if (P.env.x > 1.5) { c *= HDR_SCALE / HDR_LIGHT; }
   // MagicaVoxel shows a uniform sky a little darker than the light it gives (fitted).
   if (P.env.x < 0.5) { c *= 0.83; }
   if (P.extra.z > 0.5 && dot(rd, P.sunDir.xyz) > P.sunDir.w) {
@@ -446,7 +460,7 @@ fn lampCount() -> u32 { return u32(lamps[0].x); }
 fn lampPower(m: Material) -> f32 { return dot(m.color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * m.a.w * exp2(m.b.y); }
 // Light leaving a glowing voxel (fitted against MagicaVoxel: how much nearby surfaces receive).
 // TODO(match): _ldr is not used yet.
-const EMIT_SCALE = 3.0;
+const EMIT_SCALE = 12.0;
 fn lampRadiance(m: Material) -> vec3f { return m.color.rgb * m.a.w * exp2(m.b.y) * EMIT_SCALE; }
 // Faces of the voxel at cell centre c that face p, as a bit mask (x-, x+, y-, y+, z-, z+), and their count.
 fn facingFaces(c: vec3f, p: vec3f) -> vec2u {

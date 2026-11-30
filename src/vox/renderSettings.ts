@@ -22,6 +22,14 @@ function colour(s: string | undefined): [number, number, number] | undefined {
   return [n[0] * scale, n[1] * scale, n[2] * scale];
 }
 
+/** A colour picked in MagicaVoxel (sun, sky, ground, fog, background) as linear light (fitted; see vox_settings.rs). */
+function lightColour(s: string | undefined): [number, number, number] | undefined {
+  const c = colour(s);
+  if (!c) return undefined;
+  const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return [lin(c[0]), lin(c[1]), lin(c[2])];
+}
+
 export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   const out: Record<string, SettingValue> = {};
   const setNum = (key: string, s: string | undefined, f = (v: number) => v) => {
@@ -32,7 +40,7 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   const sun = renderObject(file, '_inf');
   if (sun) {
     setNum('sun.intensity', sun._i);
-    const c = colour(sun._k);
+    const c = lightColour(sun._k);
     if (c) out['sun.color'] = c;
     const a = nums(sun._angle);
     if (a.length >= 2) { out['sun.pitch'] = a[0]; out['sun.yaw'] = a[1]; }
@@ -42,7 +50,7 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   const sky = renderObject(file, '_uni');
   if (sky) {
     setNum('sky.intensity', sky._i);
-    const c = colour(sky._k);
+    const c = lightColour(sky._k);
     if (c) out['sky.color'] = c;
   }
   // TODO(match): _env _mode values are inferred: 0 uniform, 1 atmosphere, 2 HDR (a file with
@@ -68,14 +76,15 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   if (fog) {
     setNum('fog.density', fog._d);
     setNum('fog.g', fog._g);
-    const c = colour(fog._k);
+    const c = lightColour(fog._k);
     if (c) out['fog.color'] = c;
   }
   const bloom = renderObject(file, '_bloom');
   if (bloom) {
     setNum('bloom.mix', bloom._mix);
     setNum('bloom.scale', bloom._scale);
-    setNum('bloom.aspect', bloom._aspect);
+    // MagicaVoxel's _aspect 0 is a round glow; ours is 0.5 (higher = wider).
+    if (bloom._aspect !== undefined && Number.isFinite(Number(bloom._aspect))) settings.set('bloom.aspect', Math.min(1, Math.max(0, 0.5 + Number(bloom._aspect) * 0.5)));
     setNum('bloom.threshold', bloom._threshold);
   }
   const lens = renderObject(file, '_lens');
@@ -106,12 +115,12 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   }
   const bg = renderObject(file, '_bg');
   if (bg) {
-    const c = colour(bg._color);
+    const c = lightColour(bg._color);
     if (c) out['bg.color'] = c;
   }
   const ground = renderObject(file, '_ground');
   if (ground) {
-    const c = colour(ground._color);
+    const c = lightColour(ground._color);
     if (c) out['ground.color'] = c;
     // MagicaVoxel's _hor 0.1 (its default) is our fade 1.
     setNum('ground.horizon', ground._hor, (v) => v * 10);
