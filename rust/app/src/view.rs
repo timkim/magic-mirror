@@ -153,7 +153,9 @@ impl MirrorApp {
                 }
                 if self.model_dirty {
                     let focus = self.focus_box().map(|(lo, hi)| (lo.map(|v| v as f32), hi.map(|v| v as f32)));
-                    self.renderer.draw_model(&f, focus);
+                    let st = &self.settings;
+                    let hide = [("view.grid", 1), ("view.ground", 2), ("view.edges", 4)].iter().filter(|(k, _)| !st.boolean(k, true)).fold(0, |a, (_, b)| a | b);
+                    self.renderer.draw_model(&f, focus, hide);
                     self.model_dirty = false;
                 }
                 let size = (self.renderer.model_width, self.renderer.model_height);

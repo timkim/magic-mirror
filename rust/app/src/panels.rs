@@ -367,28 +367,38 @@ impl MirrorApp {
             ui.label(RichText::new("Objects").text_style(egui::TextStyle::Heading));
             let has = self.scene.is_some();
             let sel = self.editor.selected.is_some();
+            let mut enter = false;
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(has, egui::Button::new(RichText::new(icons::PLUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("New model, at the camera's target").clicked() {
+                let button = |ui: &mut egui::Ui, ok: bool, g: &str, tip: &str| ui.add_enabled(ok, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked();
+                if button(ui, has, icons::PLUS, "New model, at the camera's target") {
                     self.new_model();
                 }
-                if ui.add_enabled(sel, egui::Button::new(RichText::new(icons::CARDS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Duplicate (Ctrl+D)").clicked() {
+                if button(ui, sel, icons::PENCIL_SIMPLE, "Edit the selected model's voxels, or open the selected group (double-click)") {
+                    enter = true;
+                }
+                if button(ui, sel, icons::CARDS, "Duplicate (Ctrl+D)") {
                     self.duplicate_selected();
                 }
-                if ui.add_enabled(sel, egui::Button::new(RichText::new(icons::TRASH).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Delete (Del)").clicked() {
-                    self.delete_selected();
-                }
                 let hidden = self.editor.selected.zip(self.scene.as_ref()).is_some_and(|(n, s)| crate::objects::is_hidden(&s.baker.file, n));
-                let g = if hidden { icons::EYE_SLASH } else { icons::EYE };
-                if ui.add_enabled(sel, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Hide or show (H)").clicked() {
+                if button(ui, sel, if hidden { icons::EYE_SLASH } else { icons::EYE }, "Hide or show (H)") {
                     self.toggle_hidden();
                 }
+                if button(ui, sel, icons::TRASH, "Delete (Del)") {
+                    self.delete_selected();
+                }
             });
-            self.clip_buttons(ui, crate::clip::Area::View, sel, self.clips.objects.is_some() || self.editor.clip.is_some(), "objects");
-            ui.label(theme::dim("Shift + click adds to the selection, Ctrl + click adds or removes. Drag on empty space to select with a rectangle. Drag an arrow to move along it, or drag an object to slide it (Alt: up and down); arrow keys and Page Up/Down nudge. Double-click a model to edit its voxels."));
+            if enter {
+                if let (Some(n), Some(s)) = (self.editor.selected, &self.scene) {
+                    self.editor.enter(&s.baker, n);
+                    self.model_dirty = true;
+                }
+            }
             ui.separator();
+            self.model_view_settings(ui);
         }
+        if editing {
         ui.label(RichText::new("Tools").text_style(egui::TextStyle::Heading));
-        ui.add_enabled_ui(editing, |ui| {
+        ui.scope(|ui| {
             ui.label(theme::dim("Mode"));
             ui.horizontal_wrapped(|ui| {
                 for (t, g, tip) in [(Tool::Attach, icons::CUBE, "Attach (A): add voxels"), (Tool::Erase, icons::ERASER, "Erase (E): remove voxels"), (Tool::Paint, icons::PAINT_BRUSH, "Paint (P): recolour voxels"), (Tool::Select, icons::SELECTION_PLUS, "Select (S): pick voxels for commands and copying. Shift adds, Ctrl removes.")] {
@@ -472,6 +482,7 @@ impl MirrorApp {
                 }
             });
         });
+        }
         if editing {
             ui.label(theme::dim("Model"));
             let square = self.editor.editing.as_ref().is_some_and(|e| e.size[0] == e.size[1]);
@@ -523,6 +534,16 @@ impl MirrorApp {
                 self.model_dirty = true;
             }
         }
+    }
+
+    /// How the Model view draws the scene (MagicaVoxel's display switches).
+    fn model_view_settings(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Display").text_style(egui::TextStyle::Heading));
+        let c = schema::show(ui, &mut self.settings, &schema::DISPLAY);
+        if c.render || c.image {
+            self.model_dirty = true;
+        }
+        self.apply(c);
     }
 
     /// Cut, Copy and Paste buttons for `area` (what they act on is named in the tips).

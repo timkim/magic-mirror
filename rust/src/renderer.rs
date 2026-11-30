@@ -773,7 +773,8 @@ impl Renderer {
 
     /// Draw the Model view (flat shading, edges, ground grid). `focus` dims everything
     /// outside a world-voxel box (the open group or the model being edited).
-    pub fn draw_model(&mut self, frame: &Frame, focus: Option<([f32; 3], [f32; 3])>) {
+    /// Draw the Model view. `hide`: what to leave out (bits: 1 grid, 2 ground, 4 voxel edges).
+    pub fn draw_model(&mut self, frame: &Frame, focus: Option<([f32; 3], [f32; 3])>, hide: u32) {
         if self.brick_tex.is_none() || self.accum.is_none() {
             return;
         }
@@ -788,6 +789,7 @@ impl Renderer {
             f[4..7].copy_from_slice(&hi);
             f[7] = 1.0;
         }
+        f[3] = hide as f32;
         self.queue.write_buffer(&self.focus, 0, bytemuck::cast_slice(&f));
         let buf = self.preview_buf.as_ref().unwrap();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

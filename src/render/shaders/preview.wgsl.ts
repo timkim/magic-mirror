@@ -11,7 +11,8 @@ const MARK = '// ---------- materials ----------';
 
 const PREVIEW_MAIN = /* wgsl */ `
 // What's being worked on (the open group, or the model being edited), in world voxels;
-// everything outside it is dimmed. hi.w = 1 when set.
+// everything outside it is dimmed. hi.w = 1 when set. lo.w: what not to draw (bits: 1 grid,
+// 2 ground, 4 edges), so 0 draws everything.
 struct Focus { lo: vec4f, hi: vec4f };
 @group(0) @binding(8) var<uniform> F: Focus;
 
@@ -68,10 +69,11 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
 
   let local = ro - P.gridOrigin.xyz;
   let h = traceGrid(local, rd, BIG, 0u);
-  // The ground is always drawn in the model view, as a reference plane with a grid.
+  // The ground: a reference plane with a grid (unless switched off).
+  let hide = u32(F.lo.w + 0.5);
   let gz = P.gridOrigin.w - P.gridOrigin.z;
   var tg = BIG;
-  if (rd.z < 0.0) { tg = (gz - local.z) / rd.z; }
+  if (rd.z < 0.0 && (hide & 2u) == 0u) { tg = (gz - local.z) / rd.z; }
   if (tg <= 0.0) { tg = BIG; }
 
   var col: vec3f;
@@ -106,7 +108,7 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     col = m.color.rgb * select(face * occl, 1.0, emit);
     // Thin dark edges, faded out where voxels get smaller than a few pixels.
     let pw = pixelWorld(h.t);
-    let edge = gridLine(uv, pw) * (1.0 - smoothstep(0.12, 0.35, pw));
+    let edge = select(gridLine(uv, pw) * (1.0 - smoothstep(0.12, 0.35, pw)), 0.0, (hide & 4u) != 0u);
     col *= 1.0 - 0.35 * edge;
     if (F.hi.w > 0.5) {
       let wc = vec3f(cell) + P.gridOrigin.xyz;
@@ -123,7 +125,7 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     let fade = exp(-tg / (P.extra.x * 4.0 + 64.0));
     // Dark lines on a light ground, light lines on a dark one.
     let ink = select(vec3f(1.0), vec3f(0.0), dot(base, vec3f(0.33)) > 0.25);
-    col = mix(base, ink, (0.12 * minor + 0.22 * major) * fade);
+    col = mix(base, ink, select((0.12 * minor + 0.22 * major) * fade, 0.0, (hide & 1u) != 0u));
     // Outline the grid's footprint.
     let inside = all(p.xy >= vec2f(0.0)) && all(p.xy <= vec2f(P.dims.xy));
     if (!inside) { col *= 0.75; }
