@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.12
+
+- While editing a model, double-clicking anywhere outside its box goes back to the world (or the
+  open group), with any tool, Select included.
+
 ## 0.3.11
 
 - Selected voxels show whitened in the Model view, like MagicaVoxel's, instead of an outline
