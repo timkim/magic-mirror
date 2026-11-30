@@ -955,6 +955,22 @@ impl MirrorApp {
         let Some(s) = &self.scene else { return };
         let stem = s.name.trim_end_matches(".vox").to_string();
         let name = if self.timeline_end() > 0 { format!("{stem}_{:04}.png", self.time) } else { format!("{stem}.png") };
+        // The Model view saves what it shows (at its size on screen, without the UI drawn over
+        // it); the Render view renders the frame at the export size.
+        if self.view == View::Model {
+            let name = name.replace(".png", "_model.png");
+            let Some((w, h, px)) = self.renderer.read_model_pixels() else { return self.say("The Model view hasn't been drawn yet") };
+            if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name(&name).save_file() {
+                match magic_prism::renderer::encode_png(w, h, &px).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+                    Ok(()) => {
+                        self.say(format!("Saved the Model view ({w} × {h}) to {}", p.display()));
+                        self.exported = Some(p);
+                    }
+                    Err(e) => self.say(format!("Couldn't save {}: {e}", p.display())),
+                }
+            }
+            return;
+        }
         if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name(&name).save_file() {
             self.start_export(crate::export::Target::Image(p));
         }

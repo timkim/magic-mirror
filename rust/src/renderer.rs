@@ -727,25 +727,41 @@ impl Renderer {
         let target = self.target.as_ref().unwrap();
         let mut enc = self.device.create_command_encoder(&Default::default());
         self.encode_present(&mut enc, p);
-        let row = (self.width * 4).div_ceil(256) * 256;
+        self.read_texture(enc, target, self.width, self.height)
+    }
+
+    /// The Model view as last drawn, as (width, height, RGBA8 rows), fully opaque.
+    pub fn read_model_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let target = self.model_target.as_ref()?;
+        let enc = self.device.create_command_encoder(&Default::default());
+        let mut px = self.read_texture(enc, target, self.model_width, self.model_height);
+        for a in px.iter_mut().skip(3).step_by(4) {
+            *a = 255;
+        }
+        Some((self.model_width, self.model_height, px))
+    }
+
+    /// Run `enc`, then copy `texture` (RGBA8, width × height) back as tightly packed rows.
+    fn read_texture(&self, mut enc: wgpu::CommandEncoder, texture: &wgpu::Texture, width: u32, height: u32) -> Vec<u8> {
+        let row = (width * 4).div_ceil(256) * 256;
         let read = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: row as u64 * self.height as u64,
+            size: row as u64 * height as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         enc.copy_texture_to_buffer(
-            target.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(self.height) } },
-            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(height) } },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.queue.submit([enc.finish()]);
         read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("GPU poll");
         let data = read.slice(..).get_mapped_range().expect("map readback");
-        let mut out = vec![0u8; (self.width * self.height * 4) as usize];
-        for y in 0..self.height as usize {
-            let w = self.width as usize * 4;
+        let mut out = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height as usize {
+            let w = width as usize * 4;
             out[y * w..(y + 1) * w].copy_from_slice(&data[y * row as usize..y * row as usize + w]);
         }
         out
