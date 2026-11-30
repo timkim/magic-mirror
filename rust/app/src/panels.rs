@@ -759,6 +759,8 @@ impl MirrorApp {
                 if changed {
                     self.model_dirty = true;
                 }
+                ui.add_space(10.0);
+                self.save_image_button(ui);
             }
             View::Render => {
                 toggle(ui, &mut self.settings, "view.ruler", false, icons::RULER, "Ruler", "Pixel rulers along the top and left of the render, in output pixels, with the pointer's position");
@@ -793,19 +795,26 @@ impl MirrorApp {
                 }
                 self.apply(c);
                 let busy = self.export.is_some();
-                if ui.add_enabled(has && !busy, egui::Button::new(RichText::new(icons::CAMERA).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save image: render this frame at the export size (Output) and save a PNG").clicked() {
-                    self.save_image();
-                }
+                self.save_image_button(ui);
                 if ui.add_enabled(has && !busy && self.timeline_end() > 0, egui::Button::new(RichText::new(icons::FILM_STRIP).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Render animation: the frames (Output) to numbered PNGs in a folder, then an MP4 if ffmpeg is installed").clicked() {
                     self.render_animation();
                 }
-                if let Some(e) = &self.export {
-                    ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_width(180.0).desired_height(18.0));
-                    if icon(ui, icons::X, "Cancel the export", false).clicked() {
-                        e.cancel();
-                    }
-                }
             }
+        }
+        if let Some(e) = &self.export {
+            ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_width(180.0).desired_height(18.0));
+            if icon(ui, icons::X, "Cancel the export", false).clicked() {
+                e.cancel();
+            }
+        }
+    }
+
+    /// Save image: the path-traced render of this frame at the export size, as a PNG (in either
+    /// view; the Model view's drawing isn't what's saved).
+    fn save_image_button(&mut self, ui: &mut egui::Ui) {
+        let can = self.scene.is_some() && self.export.is_none();
+        if ui.add_enabled(can, egui::Button::new(RichText::new(icons::CAMERA).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save image: render this frame through the camera at the export size (Output, in the Render view) and save a PNG").clicked() {
+            self.save_image();
         }
     }
 

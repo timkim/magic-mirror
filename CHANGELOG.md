@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Save image (the camera button) is on the Model view's toolbar too. In either view it saves the
+  path-traced render through the camera at the export size. Export progress shows on the
+  toolbar in both views.
+
 ## 0.5.0
 
 - A view toolbar next to Model / Render:
