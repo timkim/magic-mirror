@@ -641,6 +641,10 @@ impl MirrorApp {
             crate::edit::Undone::Voxels(boxes) => self.upload(&boxes),
             crate::edit::Undone::Graph => self.graph_changed(true),
             crate::edit::Undone::Palette => self.palette_changed(),
+            crate::edit::Undone::Selection => {
+                self.tl.camera_selected = false;
+                self.model_dirty = true;
+            }
         }
     }
 
@@ -993,8 +997,10 @@ impl MirrorApp {
     fn keys(&mut self, ctx: &egui::Context) {
         let typing = ctx.memory(|m| m.focused().is_some());
         let k = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
-        let cmd = ctx.input(|i| i.modifiers.command);
-        let shift = ctx.input(|i| i.modifiers.shift);
+        // Ctrl (Cmd): held now, or held for a key pressed this frame (a quick Ctrl+key can land
+        // in one frame, with the modifier state not caught up yet).
+        let cmd = ctx.input(|i| i.modifiers.command || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.command)));
+        let shift = ctx.input(|i| i.modifiers.shift || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.shift)));
         if cmd && k(egui::Key::O) {
             self.pick_file();
         }
@@ -1041,6 +1047,26 @@ impl MirrorApp {
         }
         if paste {
             self.clipboard(area, crate::clip::Cmd::Paste, text.as_deref());
+        }
+        // Ctrl+A in the world: every visible object in the open group (or at the top level);
+        // Ctrl+Shift+A: none.
+        if let (false, Some(s)) = (self.editor.editing.is_some(), &self.scene) {
+            if cmd && k(egui::Key::A) {
+                let file = &s.baker.file;
+                self.editor.select_only(None);
+                if !shift {
+                    let all: Vec<i32> = crate::objects::children_at(file, &self.editor.focus)
+                        .into_iter()
+                        .filter(|n| !crate::objects::is_hidden(file, *n))
+                        .filter(|n| !matches!(file.nodes.get(n), Some(magic_prism::vox::Node::Transform { layer, .. }) if file.hidden_layers.contains(layer)))
+                        .collect();
+                    for n in all.into_iter().rev() {
+                        self.editor.select_add(n);
+                    }
+                }
+                self.tl.camera_selected = false;
+                self.model_dirty = true;
+            }
         }
         if let (true, Some(s)) = (self.editor.editing.is_some(), &self.scene) {
             if cmd && k(egui::Key::A) {
@@ -1228,6 +1254,10 @@ impl eframe::App for MirrorApp {
         self.finish_export(&ctx);
         self.handle_close(&ctx);
         self.keys(&ctx);
+        // Selection changes become undo steps once the pointer is let go (a marquee drag is one).
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.editor.record_selection();
+        }
         // Tool calls from the assistant run here, between frames.
         for call in self.assistant.pending() {
             let r = self.run_tool(&call.name, &call.args);

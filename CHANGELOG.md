@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.5
+
+- Ctrl+A in the world selects every visible object in the open group (or at the top level);
+  objects that are hidden, or on a hidden layer, are left out. Ctrl+Shift+A selects none.
+  While editing a model, Ctrl+A still selects all its voxels.
+- Selection is part of undo: Ctrl+Z / Ctrl+Shift+Z step back and forth through what was
+  selected (objects, the open group, and voxels while editing a model), in order with edits.
+  A drag (marquee) is one step. Opening or leaving a model, and a delete removing deleted
+  objects from the selection, aren't steps of their own.
+- Ctrl shortcuts no longer miss a quick Ctrl+key that lands in a single frame.
+
 ## 0.4.4
 
 - Timeline rows no longer have their own + and −: keying is the bar's + and − (selected

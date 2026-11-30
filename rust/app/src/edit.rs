@@ -285,7 +285,20 @@ enum Step {
     Voxels(Stroke),
     Graph(GraphStep),
     Palette(PaletteStep),
+    /// A selection change (objects, or voxels of the model being edited): before, after.
+    Selection(Box<(SelectionState, SelectionState)>),
 }
+
+/// What is selected: the open group, the objects, and (while editing `editing`) its voxels.
+#[derive(Clone, PartialEq, Default)]
+pub struct SelectionState {
+    focus: Vec<i32>,
+    selected: Option<i32>,
+    also: Vec<i32>,
+    editing: Option<i32>,
+    voxels: HashSet<[i32; 3]>,
+}
+
 
 /// Taken before a scene graph change; see `Editor::commit_graph`.
 pub struct Snapshot {
@@ -299,6 +312,7 @@ pub enum Undone {
     Voxels(Vec<GridBox>),
     Graph,
     Palette,
+    Selection,
 }
 
 struct Active {
@@ -348,6 +362,10 @@ pub struct Editor {
     pub version: u64,
     pending_reenter: Option<i32>,
     palette_sealed: bool,
+    /// The selection as last recorded for undo, and the undo/redo depths then (see
+    /// `record_selection`).
+    sel_base: SelectionState,
+    sel_depths: (usize, usize),
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -483,6 +501,8 @@ impl Editor {
             version: 0,
             pending_reenter: None,
             palette_sealed: true,
+            sel_base: SelectionState::default(),
+            sel_depths: (0, 0),
         }
     }
 
@@ -1640,8 +1660,62 @@ impl Editor {
         self.palette_sealed = true;
     }
 
+    /// The current selection.
+    pub fn selection_state(&self) -> SelectionState {
+        SelectionState { focus: self.focus.clone(), selected: self.selected, also: self.also.clone(), editing: self.editing.as_ref().map(|e| e.node), voxels: self.selection.clone() }
+    }
+
+    /// Call once things have settled (no drag going on): a selection change since the last call
+    /// becomes an undo step. Changes made by undo, redo or another step (a delete dropping
+    /// deleted objects from the selection) are taken as they are, without a step of their own.
+    pub fn record_selection(&mut self) {
+        let depths = (self.undo.len(), self.redo.len());
+        if depths != self.sel_depths || self.active.is_some() {
+            self.sel_base = self.selection_state();
+            self.sel_depths = depths;
+            return;
+        }
+        // Cheap checks first: this runs every frame.
+        let b = &self.sel_base;
+        let same = b.focus == self.focus && b.selected == self.selected && b.also == self.also && b.voxels.len() == self.selection.len() && b.voxels == self.selection;
+        if same {
+            self.sel_base.editing = self.editing.as_ref().map(|e| e.node);
+            return;
+        }
+        let now = self.selection_state();
+        // Starting or finishing editing a model drops its voxel selection: not a step of its own
+        // (undoing it couldn't bring the voxels back without opening the model again).
+        if now.editing != b.editing && b.focus == now.focus && b.selected == now.selected && b.also == now.also {
+            self.sel_base = now;
+            return;
+        }
+        let before = std::mem::replace(&mut self.sel_base, now.clone());
+        self.undo.push(Step::Selection(Box::new((before, now))));
+        self.redo.clear();
+        self.sel_depths = (self.undo.len(), 0);
+    }
+
+    fn restore_selection(&mut self, st: &SelectionState, file: &VoxFile) {
+        self.focus = st.focus.iter().copied().filter(|n| file.nodes.contains_key(n)).collect();
+        self.selected = st.selected.filter(|n| file.nodes.contains_key(n));
+        self.also = st.also.iter().copied().filter(|n| file.nodes.contains_key(n)).collect();
+        if self.selected.is_none() {
+            self.selected = self.also.pop();
+        }
+        // Voxels only for the model they were selected in, while it's still being edited.
+        if self.editing.as_ref().map(|e| e.node) == st.editing {
+            self.selection = st.voxels.clone();
+        }
+        self.version += 1;
+    }
+
     fn step(&mut self, baker: &mut SceneBaker, s: &Step, forward: bool) -> Undone {
         match s {
+            Step::Selection(b) => {
+                let st = if forward { b.1.clone() } else { b.0.clone() };
+                self.restore_selection(&st, &baker.file);
+                Undone::Selection
+            }
             Step::Palette(p) => {
                 let (c, m) = if forward { &p.after } else { &p.before };
                 baker.file.palette[p.index] = *c;
@@ -1707,6 +1781,33 @@ impl Editor {
 mod tests {
     use super::*;
     use magic_prism::scene::SceneBaker;
+
+    /// Selecting objects is undone and redone like an edit; a delete's pruning isn't a step.
+    #[test]
+    fn selection_is_undoable() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let objs = crate::objects::children_at(&baker.file, &[]);
+        assert!(objs.len() >= 2);
+        let mut ed = Editor::new();
+        ed.record_selection();
+        ed.select_only(Some(objs[0]));
+        ed.record_selection();
+        ed.select_add(objs[1]);
+        ed.record_selection();
+        ed.record_selection(); // nothing changed: no step
+        assert_eq!(ed.objects().len(), 2);
+        ed.undo(&mut baker);
+        ed.record_selection();
+        assert_eq!(ed.objects(), vec![objs[0]]);
+        ed.undo(&mut baker);
+        ed.record_selection();
+        assert!(ed.objects().is_empty());
+        ed.redo(&mut baker);
+        ed.record_selection();
+        assert_eq!(ed.objects(), vec![objs[0]]);
+        assert!(ed.can_redo());
+    }
 
     /// Rays straight down onto every voxel of every rotated model land on that voxel.
     #[test]
