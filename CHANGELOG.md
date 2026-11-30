@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.9
+
+- Rectangle select. In the world view, drag on empty space to select every object whose middle
+  falls inside the rectangle (in the open group). While editing a model, the Select tool's
+  Rectangle option (R) selects every voxel inside it, front to back, and a Select drag that
+  starts off the model does the same. Shift adds, Ctrl takes away.
+- The colour and material editor sits under the palette, in the first column.
+- The Layers panel is gone: layers are on the timeline.
+
 ## 0.3.8
 
 - Cut, copy and paste work on whatever the mouse is over, with Ctrl+X / C / V, buttons and

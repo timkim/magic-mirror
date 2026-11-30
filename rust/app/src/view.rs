@@ -92,6 +92,14 @@ impl Arrow {
     }
 }
 
+/// A selection rectangle being dragged out on screen: where it started, and what was selected
+/// then (Shift adds to that, Ctrl takes away from it).
+pub struct Marquee {
+    start: Pos2,
+    voxels: std::collections::HashSet<[i32; 3]>,
+    objects: Vec<i32>,
+}
+
 /// Where a ray meets the horizontal plane at height z.
 fn plane_hit(o: [f64; 3], d: [f64; 3], z: f64) -> Option<[f64; 2]> {
     if d[2].abs() < 1e-6 {
@@ -237,6 +245,32 @@ impl MirrorApp {
             });
             if self.editor.tool == edit::Tool::Select {
                 let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                // Rectangle select: with the Rectangle option, or a drag that starts off the model.
+                if response.drag_started_by(PointerButton::Primary) && (self.editor.select_rect || target.is_none()) {
+                    if let Some(p) = response.interact_pointer_pos() {
+                        self.marquee = Some(Marquee { start: p, voxels: self.editor.selection.clone(), objects: vec![] });
+                    }
+                }
+                if self.marquee.is_some() {
+                    if ui.input(|i| i.pointer.primary_released()) {
+                        let m = self.marquee.take().unwrap();
+                        if let Some(end) = response.interact_pointer_pos().or(response.hover_pos()) {
+                            let r = Rect::from_two_pos(m.start, end);
+                            let inside = self.voxels_in(lens, r);
+                            let mut sel = if shift || ctrl { m.voxels } else { Default::default() };
+                            for c in inside {
+                                if ctrl {
+                                    sel.remove(&c);
+                                } else {
+                                    sel.insert(c);
+                                }
+                            }
+                            self.editor.selection = sel;
+                            self.editor.version += 1;
+                        }
+                    }
+                    return;
+                }
                 if response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && self.select_start.is_none()) {
                     if let Some(t) = target {
                         self.select_start = Some((t, self.editor.selection.clone()));
@@ -292,6 +326,12 @@ impl MirrorApp {
                     }
                 }
                 let grabbed = arrow.as_ref().map(|a| a.axis).is_some() || picked.is_some();
+                if !grabbed {
+                    // A drag on empty space selects with a rectangle.
+                    let mut objects = self.editor.objects();
+                    objects.retain(|_| shift || ctrl);
+                    self.marquee = Some(Marquee { start, voxels: Default::default(), objects });
+                }
                 if grabbed {
                     let scene = self.scene.as_ref().unwrap();
                     let z = picked.or(self.editor.selected).and_then(|n| scene.bounds.get(&n)).map(|b| b.0[2] as f64).unwrap_or(0.0);
@@ -333,6 +373,29 @@ impl MirrorApp {
                 }
             }
         }
+        if self.marquee.is_some() {
+            if ui.input(|i| i.pointer.primary_released()) {
+                let m = self.marquee.take().unwrap();
+                if let Some(end) = response.interact_pointer_pos().or(response.hover_pos()) {
+                    let r = Rect::from_two_pos(m.start, end);
+                    let inside = self.objects_in(lens, r);
+                    let mut sel = m.objects;
+                    for n in inside {
+                        if ctrl {
+                            sel.retain(|&o| o != n);
+                        } else if !sel.contains(&n) {
+                            sel.push(n);
+                        }
+                    }
+                    self.editor.select_only(sel.first().copied());
+                    self.editor.also = sel.iter().skip(1).copied().collect();
+                    self.model_dirty = true;
+                    let n = sel.len();
+                    self.say(format!("{n} object{} selected", if n == 1 { "" } else { "s" }));
+                }
+            }
+            return;
+        }
         if self.moving.is_some() && ui.input(|i| i.pointer.primary_released()) {
             let m = self.moving.take().unwrap();
             if m.moved != [0; 3] {
@@ -372,6 +435,12 @@ impl MirrorApp {
     fn overlays(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
         let Some(scene) = &self.scene else { return };
         let painter = ui.painter_at(lens.rect);
+        if let (Some(m), Some(p)) = (&self.marquee, response.hover_pos().or(response.interact_pointer_pos())) {
+            let r = Rect::from_two_pos(m.start, p);
+            let c = if self.editor.editing.is_some() { Color32::from_rgb(0xff, 0xd8, 0x4a) } else { theme::LIVE };
+            painter.rect_filled(r, 0.0, c.gamma_multiply(0.08));
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, c), egui::StrokeKind::Inside);
+        }
         let file = &scene.baker.file;
         // The selected objects (the main one brighter), and the move arrows.
         if self.editor.editing.is_none() {
@@ -476,7 +545,7 @@ impl MirrorApp {
         let hint = if self.editor.editing.is_some() {
             "Left: brush · Right: rotate · Esc: done"
         } else {
-            "Click: select · Shift/Ctrl + click: add/remove · Drag an arrow: move · Double-click: open or edit"
+            "Click: select · Shift/Ctrl + click: add/remove · Drag on empty space: rectangle select · Drag an arrow: move · Double-click: open or edit"
         };
         painter.text(lens.rect.left_bottom() + egui::vec2(14.0, -12.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(11.0), theme::DIM);
         if let Some(depth) = go_to {
@@ -485,6 +554,39 @@ impl MirrorApp {
             self.editor.select_only(None);
             self.model_dirty = true;
         }
+    }
+
+    /// The edited model's voxels whose centres are inside a screen rectangle, front and back.
+    fn voxels_in(&self, lens: &Lens, r: Rect) -> Vec<[i32; 3]> {
+        let Some(scene) = &self.scene else { return vec![] };
+        let (Some(e), Some(pl)) = (&self.editor.editing, self.editor.edit_placement(&scene.baker)) else { return vec![] };
+        let file = &scene.baker.file;
+        file.models[e.model]
+            .voxels
+            .iter()
+            .map(|v| [v[0] as i32, v[1] as i32, v[2] as i32])
+            .filter(|c| {
+                let w = transform_voxel(file, &pl, c[0], c[1], c[2]);
+                lens.project(w.map(|v| v as f64 + 0.5)).is_some_and(|p| r.contains(p))
+            })
+            .collect()
+    }
+
+    /// The objects in the open group (or at the top level) whose middles are inside a screen
+    /// rectangle. Hidden ones are left out.
+    fn objects_in(&self, lens: &Lens, r: Rect) -> Vec<i32> {
+        let Some(scene) = &self.scene else { return vec![] };
+        let file = &scene.baker.file;
+        crate::objects::children_at(file, &self.editor.focus)
+            .into_iter()
+            .filter(|n| !crate::objects::is_hidden(file, *n))
+            .filter(|n| {
+                scene.bounds.get(n).is_some_and(|(lo, hi)| {
+                    let c = [0, 1, 2].map(|i| (lo[i] as f64 + hi[i] as f64 + 1.0) / 2.0);
+                    lens.project(c).is_some_and(|p| r.contains(p))
+                })
+            })
+            .collect()
     }
 
     /// The move arrows for the selected objects, from the centre of their box. Arrows pointing

@@ -260,6 +260,16 @@ pub fn duplicate(file: &mut VoxFile, path: &[i32]) -> Option<i32> {
     Some(copy)
 }
 
+/// The objects directly in the group at the end of `focus` (or the top level).
+pub fn children_at(file: &VoxFile, focus: &[i32]) -> Vec<i32> {
+    let mut probe = focus.to_vec();
+    probe.push(-1);
+    match parent_group(file, &probe).and_then(|g| file.nodes.get(&g)) {
+        Some(Node::Group { children, .. }) => children.clone(),
+        _ => vec![],
+    }
+}
+
 /// Take an object out of the scene (its nodes are dropped when the file is saved).
 pub fn delete(file: &mut VoxFile, path: &[i32]) {
     let (Some(&node), Some(group)) = (path.last(), parent_group(file, path)) else { return };
