@@ -131,6 +131,8 @@ pub struct MirrorApp {
     pub keys_dirty: bool,
     /// The timeline panel's open rows and key cache.
     pub tl: crate::timeline::State,
+    /// Cut, copy and paste (clip.rs).
+    pub clips: crate::clip::Clips,
     pub log: crate::log::Log,
     pub log_open: bool,
     /// Whether the camera was off its keys last frame (to log the change).
@@ -219,6 +221,7 @@ impl MirrorApp {
             moving: None,
             export: None,
             over_view: false,
+            clips: Default::default(),
             newer: crate::update::check(),
             exported: None,
             export_scale: 1.0,
@@ -1014,33 +1017,26 @@ impl MirrorApp {
         // (the assistant's replies, labels) copies the text.
         // With the clipboard on, egui turns Ctrl+C / X / V into Copy / Cut / Paste events rather
         // than key presses, so look for both.
-        let (copy, cut, paste) = ctx.input(|i| {
+        let (copy, cut, paste, text) = ctx.input(|i| {
             let ev = |f: &dyn Fn(&egui::Event) -> bool| i.events.iter().any(f);
+            let text = i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None });
             (
                 (cmd && i.key_pressed(egui::Key::C)) || ev(&|e| matches!(e, egui::Event::Copy)),
                 (cmd && i.key_pressed(egui::Key::X)) || ev(&|e| matches!(e, egui::Event::Cut)),
-                (cmd && i.key_pressed(egui::Key::V)) || ev(&|e| matches!(e, egui::Event::Paste(_))),
+                (cmd && i.key_pressed(egui::Key::V)) || text.is_some(),
+                text,
             )
         });
-        // Away from the view, they copy and paste timeline keys.
-        if !self.over_view && copy && !self.tl.keys.is_empty() {
-            self.copy_keys();
-            // Something on the system clipboard, so the next Ctrl+V comes through as a paste.
-            ctx.copy_text(format!("{} Magic Mirror keys", self.tl.clip.len()));
+        // They act on whatever the mouse is over (clip.rs).
+        let area = self.clip_area();
+        if copy {
+            self.clipboard(area, crate::clip::Cmd::Copy, None);
         }
-        if !self.over_view && paste && !self.tl.clip.is_empty() {
-            self.paste_keys();
+        if cut {
+            self.clipboard(area, crate::clip::Cmd::Cut, None);
         }
-        if self.over_view && copy {
-            self.copy();
-            ctx.copy_text("Magic Mirror voxels".into());
-        }
-        if self.over_view && cut {
-            self.cut();
-            ctx.copy_text("Magic Mirror voxels".into());
-        }
-        if self.over_view && paste {
-            self.paste();
+        if paste {
+            self.clipboard(area, crate::clip::Cmd::Paste, text.as_deref());
         }
         if let (true, Some(s)) = (self.editor.editing.is_some(), &self.scene) {
             if cmd && k(egui::Key::A) {
@@ -1204,6 +1200,7 @@ impl MirrorApp {
 
 impl eframe::App for MirrorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.clips.begin_frame();
         self.measure();
         self.finish_loading();
         self.finish_hdr();
@@ -1231,20 +1228,29 @@ impl eframe::App for MirrorApp {
         egui::Panel::top("toolbar").exact_size(44.0).frame(bar).show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").exact_size(30.0).frame(bar).show(ui, |ui| self.status_bar(ui));
         let mut open = !self.folded.left;
-        egui::Panel::left("palette").default_size(288.0).size_range(240.0..=420.0).frame(side).show_collapsible(ui, &mut open, |ui| self.left_column(ui));
+        egui::Panel::left("palette").default_size(200.0).size_range(120.0..=420.0).frame(side).show_collapsible(ui, &mut open, |ui| self.left_column(ui));
         let mut open = !self.folded.tools;
-        egui::Panel::left("tools").exact_size(148.0).resizable(false).frame(side).show_collapsible(ui, &mut open, |ui| self.tool_column(ui));
+        egui::Panel::left("tools").default_size(290.0).size_range(220.0..=480.0).resizable(true).frame(side).show_collapsible(ui, &mut open, |ui| self.tool_column(ui));
         let mut open = !self.folded.right;
         egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| self.right_column(ui));
         let mut open = !self.folded.assistant;
         egui::Panel::right("assistant").default_size(340.0).size_range(260.0..=600.0).frame(side).show_collapsible(ui, &mut open, |ui| self.assistant.ui(ui));
         let mut open = !self.folded.timeline;
         let tl_frame = egui::Frame::new().fill(theme::BENCH).inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 4 }).stroke(egui::Stroke::new(1.0, theme::RULE));
-        egui::Panel::bottom("timeline").default_size(230.0).size_range(90.0..=640.0).resizable(true).frame(tl_frame).show_collapsible(ui, &mut open, |ui| self.timeline_panel(ui));
+        egui::Panel::bottom("timeline").default_size(230.0).size_range(90.0..=640.0).resizable(true).frame(tl_frame).show_collapsible(ui, &mut open, |ui| {
+            self.clips.hover(ui, crate::clip::Area::Timeline);
+            self.timeline_panel(ui)
+        });
         let mut open = !self.folded.rail;
-        egui::Panel::bottom("rail").frame(side).show_collapsible(ui, &mut open, |ui| self.camera_rail(ui));
+        egui::Panel::bottom("rail").frame(side).show_collapsible(ui, &mut open, |ui| {
+            self.clips.hover(ui, crate::clip::Area::Camera);
+            self.camera_rail(ui)
+        });
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui, frame));
         self.log_window(&ctx);
+        if let Some(t) = self.clips.outgoing.take() {
+            ctx.copy_text(t);
+        }
     }
 }
 

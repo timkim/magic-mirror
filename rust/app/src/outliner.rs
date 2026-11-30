@@ -53,6 +53,17 @@ pub enum Action {
     Select(Vec<i32>),
     /// Open the group, or start editing the model.
     Enter(Vec<i32>),
+    /// A command from the item's right-click menu (the item is selected first).
+    Command(Vec<i32>, Command),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Command {
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    Delete,
 }
 
 pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<i32>, path: &mut Vec<i32>, out: &mut Option<Action>) {
@@ -75,6 +86,14 @@ pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<i32>, path: &mut
         } else if response.clicked() {
             *out = Some(Action::Select(path.clone()));
         }
+        response.context_menu(|ui| {
+            for (c, label, key) in [(Command::Cut, "Cut", "Ctrl+X"), (Command::Copy, "Copy", "Ctrl+C"), (Command::Paste, "Paste", "Ctrl+V"), (Command::Duplicate, "Duplicate", "Ctrl+D"), (Command::Delete, "Delete", "Del")] {
+                if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() {
+                    *out = Some(Action::Command(path.clone(), c));
+                    ui.close();
+                }
+            }
+        });
         path.pop();
     }
 }

@@ -13,6 +13,7 @@
 
 mod app;
 mod camera;
+mod clip;
 mod edit;
 mod export;
 mod farm;

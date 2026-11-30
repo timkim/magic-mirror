@@ -641,7 +641,7 @@ impl Renderer {
             // The first level starts the sum (negative weight); the last one ends in d.
             let w = weights[k];
             write(u + 2, if k == 0 { -w } else { w }, [0.0, 0.0]);
-            let (dst, prev) = if (BLOOM_LEVELS - 1 - k) % 2 == 0 { (d, c) } else { (c, d) };
+            let (dst, prev) = if (BLOOM_LEVELS - 1 - k).is_multiple_of(2) { (d, c) } else { (c, d) };
             groups.push((blur(&self.bloom_uniforms[u], b, a), blur(&self.bloom_uniforms[u + 1], a, b), add(&self.bloom_uniforms[u + 2], dst, prev)));
         }
         let mut pass = enc.begin_compute_pass(&Default::default());

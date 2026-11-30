@@ -121,6 +121,21 @@ impl MirrorApp {
             if keyed && icon(ui, icons::TRASH, "Delete this camera key", false).clicked() {
                 self.delete_camera_key();
             }
+            ui.add_space(8.0);
+            {
+                use crate::clip::{Area, Cmd};
+                let sel = !self.tl.keys.is_empty();
+                let copied = !self.tl.clip.is_empty();
+                if ui.add_enabled_ui(sel, |ui| icon(ui, icons::SCISSORS, "Cut the selected keys (Ctrl+X over the timeline)", false)).inner.clicked() {
+                    self.clipboard(Area::Timeline, Cmd::Cut, None);
+                }
+                if ui.add_enabled_ui(sel, |ui| icon(ui, icons::COPY, "Copy the selected keys (Ctrl+C over the timeline)", false)).inner.clicked() {
+                    self.clipboard(Area::Timeline, Cmd::Copy, None);
+                }
+                if ui.add_enabled_ui(copied, |ui| icon(ui, icons::CLIPBOARD, "Paste the copied keys at the current frame (Ctrl+V over the timeline)", false)).inner.clicked() {
+                    self.clipboard(Area::Timeline, Cmd::Paste, None);
+                }
+            }
             ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0), |ui| {
                 ui.set_min_width(260.0);
                 let c = schema::show(ui, &mut self.settings, &schema::ANIMATION);
@@ -131,32 +146,36 @@ impl MirrorApp {
         });
     }
 
+    /// The first column: the palette, as big as the column allows (like MagicaVoxel's).
     pub fn left_column(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            section(ui, "Palette", true, |ui| self.palette(ui));
-            let mut c = Changed::default();
-            section(ui, "Sun", true, |ui| c |= schema::show(ui, &mut self.settings, &schema::SUN));
-            section(ui, "Sky", true, |ui| {
-                c |= schema::show(ui, &mut self.settings, &schema::SKY);
-                if self.settings.string("sky.mode", "uniform") == "hdr" {
-                    ui.horizontal(|ui| {
-                        if ui.button("Open HDR…").clicked() {
-                            self.open_hdr();
-                        }
-                        let name = self.hdr.as_ref().map(|h| h.0.clone()).unwrap_or_else(|| "none (atmosphere until one is open)".into());
-                        ui.label(theme::dim(name));
-                    });
-                }
-            });
-            section(ui, "Ground and fog", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::GROUND));
-            section(ui, "Sampling", false, |ui| {
-                ui.label(theme::dim("Bounce"));
-                c |= schema::show(ui, &mut self.settings, &schema::BOUNCE);
-                ui.label(theme::dim("Sample"));
-                c |= schema::show(ui, &mut self.settings, &schema::SAMPLE);
-            });
-            self.apply(c);
+        self.clips.hover(ui, crate::clip::Area::Palette);
+        self.palette(ui);
+    }
+
+    /// Light and sampling settings (the second column, in the Render view).
+    fn settings_sections(&mut self, ui: &mut egui::Ui) {
+        let mut c = Changed::default();
+        section(ui, "Sun", true, |ui| c |= schema::show(ui, &mut self.settings, &schema::SUN));
+        section(ui, "Sky", true, |ui| {
+            c |= schema::show(ui, &mut self.settings, &schema::SKY);
+            if self.settings.string("sky.mode", "uniform") == "hdr" {
+                ui.horizontal(|ui| {
+                    if ui.button("Open HDR…").clicked() {
+                        self.open_hdr();
+                    }
+                    let name = self.hdr.as_ref().map(|h| h.0.clone()).unwrap_or_else(|| "none (atmosphere until one is open)".into());
+                    ui.label(theme::dim(name));
+                });
+            }
         });
+        section(ui, "Ground and fog", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::GROUND));
+        section(ui, "Sampling", false, |ui| {
+            ui.label(theme::dim("Bounce"));
+            c |= schema::show(ui, &mut self.settings, &schema::BOUNCE);
+            ui.label(theme::dim("Sample"));
+            c |= schema::show(ui, &mut self.settings, &schema::SAMPLE);
+        });
+        self.apply(c);
     }
 
     fn palette(&mut self, ui: &mut egui::Ui) {
@@ -166,14 +185,29 @@ impl MirrorApp {
         };
         let file = &mut scene.baker.file;
         let used: std::collections::HashSet<u8> = file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect();
-        let size = ((ui.available_width() - 2.0) / 16.0).floor().clamp(10.0, 20.0);
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(size * 16.0, size * 16.0), Sense::click());
+        // As many columns as make the biggest cells in the space (8 × 32 in a tall column, like
+        // MagicaVoxel), leaving a line at the bottom for the colour's number.
+        let avail = ui.available_size() - egui::vec2(2.0, 24.0);
+        let (cols, size) = [4usize, 8, 16, 32]
+            .into_iter()
+            .map(|c| (c, (avail.x / c as f32).min(avail.y / 255usize.div_ceil(c) as f32).floor()))
+            // Ties go to 8 columns, MagicaVoxel's layout.
+            .max_by(|a, b| a.1.total_cmp(&b.1).then((b.0 as i32 - 8).abs().cmp(&(a.0 as i32 - 8).abs())))
+            .unwrap();
+        let size = size.max(6.0);
+        let rows = 255usize.div_ceil(cols);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(size * cols as f32, size * rows as f32), Sense::click());
         let painter = ui.painter_at(rect);
         let mut picked = None;
+        let cell_at = |p: egui::Pos2| -> Option<usize> {
+            let (x, y) = (((p.x - rect.left()) / size).floor(), ((p.y - rect.top()) / size).floor());
+            let k = y as usize * cols + x as usize;
+            (x >= 0.0 && y >= 0.0 && (x as usize) < cols && k < 255).then_some(k + 1)
+        };
         #[allow(clippy::needless_range_loop)]
         for i in 1..256usize {
             let k = i - 1;
-            let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % 16) as f32 * size, (k / 16) as f32 * size), egui::vec2(size, size));
+            let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % cols) as f32 * size, (k / cols) as f32 * size), egui::vec2(size, size));
             let c = file.palette[i];
             painter.rect_filled(cell.shrink(0.5), 1.0, Color32::from_rgb(c[0], c[1], c[2]));
             // A corner mark for materials other than diffuse.
@@ -197,22 +231,62 @@ impl MirrorApp {
             if self.editor.color as usize == i {
                 painter.rect_stroke(cell.shrink(0.5), 1.0, egui::Stroke::new(2.0, theme::INK), egui::StrokeKind::Inside);
             }
-            if response.clicked() && response.interact_pointer_pos().is_some_and(|p| cell.contains(p)) {
-                picked = Some(i as u8);
-            }
+        }
+        // Left or right click picks a colour; right click also opens Copy / Paste.
+        if response.clicked() || response.secondary_clicked() {
+            picked = response.interact_pointer_pos().and_then(cell_at).map(|i| i as u8);
         }
         if let Some(i) = picked {
             self.editor.color = i;
             self.editor.seal_palette();
         }
-        if let Some(i) = response.hover_pos().and_then(|p| {
-            let k = (((p.y - rect.top()) / size).floor() * 16.0 + ((p.x - rect.left()) / size).floor()) as usize;
-            (k < 255).then_some(k + 1)
-        }) {
-            response.on_hover_text(format!("Colour {i}{}", if used.contains(&(i as u8)) { "" } else { " (unused)" }));
+        let i = self.editor.color as usize;
+        let c = file.palette[i];
+        ui.label(theme::dim(format!("Colour {i} · #{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
+        let mut menu = None;
+        let response = match response.hover_pos().and_then(cell_at) {
+            Some(i) => response.on_hover_text(format!("Colour {i}{}", if used.contains(&(i as u8)) { "" } else { " (unused)" })),
+            None => response,
+        };
+        response.context_menu(|ui| {
+            if ui.add(egui::Button::new("Copy colour").shortcut_text("Ctrl+C")).clicked() {
+                menu = Some(crate::clip::Cmd::Copy);
+                ui.close();
+            }
+            if ui.add(egui::Button::new("Paste colour").shortcut_text("Ctrl+V")).clicked() {
+                menu = Some(crate::clip::Cmd::Paste);
+                ui.close();
+            }
+        });
+        if let Some(cmd) = menu {
+            let text = if cmd == crate::clip::Cmd::Paste { clipboard_text() } else { None };
+            self.clipboard(crate::clip::Area::Palette, cmd, text.as_deref());
         }
+    }
 
-        // The selected colour: its RGB and material.
+    /// The selected palette colour: its RGB and material (the second column).
+    fn material_editor(&mut self, ui: &mut egui::Ui) {
+        if self.scene.is_none() {
+            ui.label(theme::dim("Open a scene to edit its colours"));
+            return;
+        }
+        {
+            use crate::clip::{Area, Cmd};
+            let mut cmd = None;
+            ui.horizontal(|ui| {
+                if icon(ui, icons::COPY, "Copy this colour and its material (Ctrl+C over the palette)", false).clicked() {
+                    cmd = Some(Cmd::Copy);
+                }
+                if icon(ui, icons::CLIPBOARD, "Paste a copied colour (and material) onto this one (Ctrl+V over the palette); #rrggbb text works too", false).clicked() {
+                    cmd = Some(Cmd::Paste);
+                }
+            });
+            if let Some(c) = cmd {
+                let text = if c == Cmd::Paste { clipboard_text() } else { None };
+                self.clipboard(Area::Palette, c, text.as_deref());
+            }
+        }
+        let file = &mut self.scene.as_mut().unwrap().baker.file;
         let i = self.editor.color as usize;
         let mut color = file.palette[i];
         let mut mat = file.materials.get(&(i as i32)).cloned().unwrap_or_default();
@@ -271,12 +345,27 @@ impl MirrorApp {
         }
     }
 
+    /// The second column, like MagicaVoxel's: in the Model view the object and voxel tools, in
+    /// the Render view the light settings; both with the selected colour's material and layers.
     pub fn tool_column(&mut self, ui: &mut egui::Ui) {
-        // Up to three icon buttons per row.
         ui.spacing_mut().button_padding = egui::vec2(4.0, 4.0);
         ui.spacing_mut().item_spacing.x = 6.0;
-        let editing = self.editor.editing.is_some();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if self.view == crate::app::View::Render {
+                section(ui, "Colour", true, |ui| self.material_editor(ui));
+                self.settings_sections(ui);
+            } else {
+                self.edit_tools(ui);
+                ui.separator();
+                section(ui, "Colour", true, |ui| self.material_editor(ui));
+            }
+            ui.separator();
+            self.layers(ui);
+        });
+    }
+
+    fn edit_tools(&mut self, ui: &mut egui::Ui) {
+        let editing = self.editor.editing.is_some();
         if !editing {
             ui.label(RichText::new("Objects").text_style(egui::TextStyle::Heading));
             let has = self.scene.is_some();
@@ -285,7 +374,7 @@ impl MirrorApp {
                 if ui.add_enabled(has, egui::Button::new(RichText::new(icons::PLUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("New model, at the camera's target").clicked() {
                     self.new_model();
                 }
-                if ui.add_enabled(sel, egui::Button::new(RichText::new(icons::COPY).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Duplicate (Ctrl+D)").clicked() {
+                if ui.add_enabled(sel, egui::Button::new(RichText::new(icons::CARDS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Duplicate (Ctrl+D)").clicked() {
                     self.duplicate_selected();
                 }
                 if ui.add_enabled(sel, egui::Button::new(RichText::new(icons::TRASH).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Delete (Del)").clicked() {
@@ -297,6 +386,7 @@ impl MirrorApp {
                     self.toggle_hidden();
                 }
             });
+            self.clip_buttons(ui, crate::clip::Area::View, sel, self.clips.objects.is_some() || self.editor.clip.is_some(), "objects");
             ui.label(theme::dim("Shift + click adds to the selection, Ctrl + click adds or removes. Drag an arrow to move along it, or drag an object to slide it (Alt: up and down); arrow keys and Page Up/Down nudge. Double-click a model to edit its voxels."));
             ui.separator();
         }
@@ -310,6 +400,7 @@ impl MirrorApp {
                     }
                 }
             });
+            self.clip_buttons(ui, crate::clip::Area::View, true, self.editor.clip.is_some(), "voxels (the selection, or the whole model)");
             ui.label(theme::dim("Brush"));
             ui.horizontal_wrapped(|ui| {
                 for (b, g, tip) in [(Brush::Voxel, icons::SQUARE, "Voxel (V): one at a time, drag to keep going"), (Brush::Face, icons::PAINT_BUCKET, "Face (G): the connected face of one colour"), (Brush::Box, icons::BOUNDING_BOX, "Box (B): drag out a box (in Select, all the way through)"), (Brush::Pattern, icons::STAMP, "Pattern (T): stamp the copied voxels (Ctrl+C, then Ctrl+V)")] {
@@ -341,7 +432,7 @@ impl MirrorApp {
                 ui.label(theme::dim(format!("Selection: {}", self.editor.selection.len())));
                 let mut act = None;
                 ui.horizontal_wrapped(|ui| {
-                    for (name, tip, k) in [("All", "Select every voxel (Ctrl+A)", 0), ("None", "Deselect (Ctrl+Shift+A, Esc)", 1), ("Invert", "Swap selected and unselected (Ctrl+I)", 2), ("Copy", "Copy (Ctrl+C)", 3), ("Cut", "Cut (Ctrl+X)", 4), ("Delete", "Delete the selected voxels (Del)", 5)] {
+                    for (name, tip, k) in [("All", "Select every voxel (Ctrl+A)", 0), ("None", "Deselect (Ctrl+Shift+A, Esc)", 1), ("Invert", "Swap selected and unselected (Ctrl+I)", 2), ("Delete", "Delete the selected voxels (Del)", 5)] {
                         if ui.add(egui::Button::new(name).min_size(egui::vec2(0.0, 26.0))).on_hover_text(tip).clicked() {
                             act = Some(k);
                         }
@@ -359,8 +450,6 @@ impl MirrorApp {
                             self.editor.invert_selection(&s.baker.file);
                         }
                     }
-                    Some(3) => self.copy(),
-                    Some(4) => self.cut(),
                     Some(5) => self.run_command(crate::edit::Command::Clear),
                     _ => {}
                 }
@@ -430,9 +519,22 @@ impl MirrorApp {
                 self.model_dirty = true;
             }
         }
-        ui.separator();
-        self.layers(ui);
+    }
+
+    /// Cut, Copy and Paste buttons for `area` (what they act on is named in the tips).
+    fn clip_buttons(&mut self, ui: &mut egui::Ui, area: crate::clip::Area, can_copy: bool, can_paste: bool, what: &str) {
+        use crate::clip::Cmd;
+        let mut cmd = None;
+        ui.horizontal_wrapped(|ui| {
+            for (c, g, name, key, ok) in [(Cmd::Cut, icons::SCISSORS, "Cut", "X", can_copy), (Cmd::Copy, icons::COPY, "Copy", "C", can_copy), (Cmd::Paste, icons::CLIPBOARD, "Paste", "V", can_paste)] {
+                if ui.add_enabled(ok, egui::Button::new(RichText::new(g).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(format!("{name} {what} (Ctrl+{key})")).clicked() {
+                    cmd = Some(c);
+                }
+            }
         });
+        if let Some(c) = cmd {
+            self.clipboard(area, c, None);
+        }
     }
 
     fn layers(&mut self, ui: &mut egui::Ui) {
@@ -562,7 +664,8 @@ impl MirrorApp {
         ui.label(theme::dim(format!("{} items · double-click to open or edit", outliner::count(&s.outline))));
         let current = self.editor.editing.as_ref().map(|e| e.node).or(self.editor.selected);
         let mut action = None;
-        egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| outliner::show(ui, &s.outline, current, &mut vec![], &mut action));
+        let shown = egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| outliner::show(ui, &s.outline, current, &mut vec![], &mut action));
+        self.clips.hover_rect(ui, shown.inner_rect, crate::clip::Area::Outliner);
         let Some(action) = action else { return };
         let s = self.scene.as_ref().unwrap();
         match action {
@@ -570,6 +673,23 @@ impl MirrorApp {
                 self.editor.editing = None;
                 self.editor.focus = path[..path.len() - 1].to_vec();
                 self.editor.select_only(path.last().copied());
+            }
+            outliner::Action::Command(path, c) => {
+                self.editor.editing = None;
+                self.editor.focus = path[..path.len() - 1].to_vec();
+                // Right-clicking one of several selected objects acts on them all.
+                let last = *path.last().unwrap();
+                if !self.editor.objects().contains(&last) {
+                    self.editor.select_only(Some(last));
+                }
+                use crate::clip::{Area, Cmd};
+                match c {
+                    outliner::Command::Cut => self.clipboard(Area::Outliner, Cmd::Cut, None),
+                    outliner::Command::Copy => self.clipboard(Area::Outliner, Cmd::Copy, None),
+                    outliner::Command::Paste => self.clipboard(Area::Outliner, Cmd::Paste, None),
+                    outliner::Command::Duplicate => self.duplicate_selected(),
+                    outliner::Command::Delete => self.delete_selected(),
+                }
             }
             outliner::Action::Enter(path) => {
                 self.editor.editing = None;
@@ -671,6 +791,13 @@ impl MirrorApp {
             }
             if icon(ui, icons::FILE_ARROW_UP, "Import a camera .json file", false).clicked() {
                 self.import_camera();
+            }
+            if icon(ui, icons::COPY, "Copy the camera (and its keys) as text (Ctrl+C over this bar)", false).clicked() {
+                self.copy_camera();
+            }
+            if icon(ui, icons::CLIPBOARD, "Paste a copied camera (Ctrl+V over this bar)", false).clicked() {
+                let text = clipboard_text();
+                self.paste_camera(text.as_deref());
             }
             if narrow {
                 return;
@@ -779,15 +906,20 @@ impl MirrorApp {
     /// The camera fields saved by Export camera.
     const CAMERA_KEYS: [&'static str; 9] = ["cam.projection", "cam.target", "cam.yaw", "cam.pitch", "cam.distance", "cam.fov", "cam.orthoSize", "cam.aperture", "cam.focus"];
 
-    /// Save the camera (and its keys) as JSON.
-    pub fn export_camera(&mut self) {
+    /// The camera (and its keys) as the JSON that Export camera saves and Copy camera copies.
+    pub fn camera_doc(&self) -> serde_json::Value {
         let mut cam = serde_json::Map::new();
         for k in Self::CAMERA_KEYS {
             if let Some(v) = self.settings.0.get(k) {
                 cam.insert(k.trim_start_matches("cam.").into(), v.clone());
             }
         }
-        let doc = json!({ "magic_mirror_camera": 1, "camera": cam, "keys": self.camera_keys() });
+        json!({ "magic_mirror_camera": 1, "camera": cam, "keys": self.camera_keys() })
+    }
+
+    /// Save the camera (and its keys) as JSON.
+    pub fn export_camera(&mut self) {
+        let doc = self.camera_doc();
         let stem = self.scene.as_ref().map(|s| s.name.trim_end_matches(".vox").to_string()).unwrap_or_else(|| "camera".into());
         let Some(p) = rfd::FileDialog::new().add_filter("Camera", &["json"]).set_file_name(format!("{stem}-camera.json")).save_file() else { return };
         match std::fs::write(&p, serde_json::to_string_pretty(&doc).unwrap_or_default()) {
@@ -803,7 +935,15 @@ impl MirrorApp {
             Ok(v) => v,
             Err(e) => return self.say(format!("Couldn't read {}: {e}", p.display())),
         };
-        let Some(cam) = doc["camera"].as_object() else { return self.say(format!("{} isn't a Magic Mirror camera file", p.display())) };
+        if !doc["camera"].is_object() {
+            return self.say(format!("{} isn't a Magic Mirror camera file", p.display()));
+        }
+        self.apply_camera_doc(&doc);
+    }
+
+    /// Use a camera from Export / Copy camera: the view, and its keys if it has any.
+    pub fn apply_camera_doc(&mut self, doc: &serde_json::Value) {
+        let Some(cam) = doc["camera"].as_object() else { return };
         for k in Self::CAMERA_KEYS {
             if let Some(v) = cam.get(k.trim_start_matches("cam.")) {
                 self.settings.set(k, v.clone());
@@ -888,4 +1028,9 @@ pub fn group_digits(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// The system clipboard's text, for Paste buttons (Ctrl+V brings it with the key press).
+pub fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
 }
