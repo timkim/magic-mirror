@@ -467,6 +467,32 @@ mod tests {
         set_hidden(&mut f, obj, true);
         assert!(count(&f) < base);
     }
+
+    #[test]
+    fn cut_and_paste_objects() {
+        let mut f = load();
+        let count = |f: &VoxFile| SceneBaker::new(f.clone(), 0).unwrap().grid.voxel_count;
+        let base = count(&f);
+        let objs = top_level(&f)[..2].to_vec();
+        let bounds = |f: &VoxFile, n: i32| magic_prism::scene::node_bounds(f, 0)[&n];
+        let was = bounds(&f, objs[0]);
+        let frag = extract(&f, &objs);
+        for &o in &objs {
+            delete(&mut f, &[o]);
+        }
+        assert!(count(&f) < base);
+        let new = insert(&mut f, &[], &frag);
+        assert_eq!(new.len(), 2);
+        assert_eq!(count(&f), base);
+        assert_eq!(bounds(&f, new[0]), was);
+        // Pasting again makes a second copy with its own ids and models.
+        let models = f.models.len();
+        let again = insert(&mut f, &[], &frag);
+        assert!(again.iter().all(|n| !new.contains(n)));
+        assert!(f.models.len() > models);
+        // In the same place as the first paste, so the voxels overlap.
+        assert!(again.iter().all(|n| top_level(&f).contains(n)));
+    }
 }
 
 #[cfg(test)]
@@ -530,4 +556,90 @@ mod key_tests {
         assert_eq!(pose(&g, n, 10).unwrap(), before);
         assert!(parked_keys(&g, n).is_empty());
     }
+
+}
+
+/// Objects taken out of a scene for the clipboard: their nodes and the models they use, with the
+/// ids they had. Pasting gives them new ids, so one copy can be pasted any number of times.
+#[derive(Clone, Default)]
+pub struct Fragment {
+    nodes: std::collections::HashMap<i32, Node>,
+    models: Vec<Model>,
+    /// The copied objects' transform nodes, in order.
+    pub roots: Vec<i32>,
+}
+
+/// Copy objects (and everything under them) out of the scene.
+pub fn extract(file: &VoxFile, roots: &[i32]) -> Fragment {
+    let mut frag = Fragment { roots: roots.to_vec(), ..Default::default() };
+    let mut model_map = std::collections::HashMap::new();
+    let mut stack: Vec<(i32, u32)> = roots.iter().map(|&r| (r, 0)).collect();
+    while let Some((id, depth)) = stack.pop() {
+        if depth > 256 || frag.nodes.contains_key(&id) {
+            continue;
+        }
+        let Some(node) = file.nodes.get(&id) else { continue };
+        let node = match node.clone() {
+            Node::Transform { attrs, child, layer, frames } => {
+                stack.push((child, depth + 1));
+                Node::Transform { attrs, child, layer, frames }
+            }
+            Node::Group { attrs, children } => {
+                stack.extend(children.iter().map(|&c| (c, depth + 1)));
+                Node::Group { attrs, children }
+            }
+            Node::Shape { attrs, models, model_attrs } => {
+                let models = models
+                    .iter()
+                    .map(|&(m, f)| {
+                        let k = *model_map.entry(m).or_insert_with(|| {
+                            frag.models.push(file.models.get(m as usize).cloned().unwrap_or(Model { size: [1, 1, 1], voxels: vec![] }));
+                            (frag.models.len() - 1) as i32
+                        });
+                        (k, f)
+                    })
+                    .collect();
+                Node::Shape { attrs, models, model_attrs }
+            }
+        };
+        frag.nodes.insert(id, node);
+    }
+    frag
+}
+
+/// Put copied objects into the group at the end of `focus` (or the top level), where they were
+/// relative to their old group. Returns their new transform nodes.
+pub fn insert(file: &mut VoxFile, focus: &[i32], frag: &Fragment) -> Vec<i32> {
+    let mut probe = focus.to_vec();
+    probe.push(-1);
+    let Some(group) = parent_group(file, &probe) else { return vec![] };
+    let base = file.models.len() as i32;
+    file.models.extend(frag.models.iter().cloned());
+    fn put(file: &mut VoxFile, frag: &Fragment, id: i32, base: i32, depth: u32) -> Option<i32> {
+        if depth > 256 {
+            return None;
+        }
+        let node = frag.nodes.get(&id)?.clone();
+        let new = next_id(file);
+        file.nodes.insert(new, node.clone());
+        let node = match node {
+            Node::Transform { attrs, child, layer, frames } => {
+                let c = put(file, frag, child, base, depth + 1).unwrap_or(-1);
+                Node::Transform { attrs, child: c, layer, frames }
+            }
+            Node::Group { attrs, children } => {
+                let kids = children.iter().filter_map(|&c| put(file, frag, c, base, depth + 1)).collect();
+                Node::Group { attrs, children: kids }
+            }
+            Node::Shape { attrs, models, model_attrs } => Node::Shape { attrs, models: models.iter().map(|&(m, f)| (m + base, f)).collect(), model_attrs },
+        };
+        file.nodes.insert(new, node);
+        Some(new)
+    }
+    let new: Vec<i32> = frag.roots.iter().filter_map(|&r| put(file, frag, r, base, 0)).collect();
+    if let Some(Node::Group { children, .. }) = file.nodes.get_mut(&group) {
+        children.extend(new.iter().copied());
+    }
+    new
+
 }

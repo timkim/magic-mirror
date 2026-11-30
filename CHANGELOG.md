@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.8
+
+- Cut, copy and paste work on whatever the mouse is over, with Ctrl+X / C / V, buttons and
+  right-click menus:
+  - Objects (view or outliner): whole objects with their groups, animation and models. Paste
+    puts them back in the same place, inside the open group; paste again for more copies.
+  - Voxels while editing a model (as before), now also with buttons in the Tools panel.
+  - Palette: a colour and its material onto the selected colour. It also goes on the system
+    clipboard as #rrggbb, and #rrggbb text pastes in too.
+  - Timeline keys: buttons beside the camera key, and Cut now works too.
+  - Camera bar: the camera and its keys, as text you can paste into another Magic Mirror.
+  - Text fields keep their own cut, copy and paste.
+- The palette has the first column to itself and fills it (8 × 32 in a tall column, like
+  MagicaVoxel). The colour and material editor, and in the Render view the sun, sky, ground and
+  sampling settings, are in the second column, which is now wider and resizable.
+
 ## 0.3.7
 
 - Bloom refitted against nine MagicaVoxel renders of lamp-test.vox at different Mix, Size and

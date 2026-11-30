@@ -1,6 +1,6 @@
 [package]
 name = "magic-mirror"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2021"
 description = "Magic Mirror: MagicaVoxel-compatible voxel editor and path tracer"
 license = "MIT"
@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 magic-prism = { path = ".." }
+arboard = { version = "3.7", default-features = false }
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11", "accesskit", "clipboard", "links"] }
 egui-wgpu = "0.37"
 wgpu = "30"
