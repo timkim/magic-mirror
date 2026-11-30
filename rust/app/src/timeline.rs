@@ -3,7 +3,7 @@
 //! one row until it's opened. Diamonds are keys; a closed row shows the keys of everything inside
 //! it as ticks. + and − on a row key or unkey it at the current frame, as in MagicaVoxel. The
 //! zoom slider in the bar above (or Ctrl + wheel) zooms the frames; Shift + wheel pans. Rows are drawn only as they scroll into view, and objects without keys are hidden
-//! unless "All objects" is on, so a group of thousands of pieces costs one row.
+//! unless "All objects" is on (it is by default), so a group of thousands of pieces can cost one row.
 
 use crate::app::MirrorApp;
 use crate::{icons, theme};
@@ -73,7 +73,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: true, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false }
     }
 }
 
@@ -377,7 +377,9 @@ impl MirrorApp {
             // Bring a newly selected object's row into view (only once, so scrolling stays free).
             if let Some(t) = self.tl.scroll_to.take() {
                 if let Some(i) = rows.iter().position(|r| r.key == RowKey::Node(t)) {
-                    area_scroll = area_scroll.vertical_scroll_offset((i as f32 * ROW - body.height() / 2.0).max(0.0));
+                    // show_rows spaces rows by their height plus the item spacing.
+                    let pitch = ROW + ui.spacing().item_spacing.y;
+                    area_scroll = area_scroll.vertical_scroll_offset((i as f32 * pitch - (body.height() - ROW) / 2.0).max(0.0));
                 }
             }
             area_scroll.show_rows(ui, ROW, rows.len(), |ui, range| {
