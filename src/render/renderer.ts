@@ -142,6 +142,8 @@ export class Renderer {
   private previewPipeline: GPUComputePipeline;
   private previewParams: GPUBuffer;
   private previewFocus: GPUBuffer;
+  /** Selected voxels for the model view (none in the web app yet). */
+  private previewSelection: GPUBuffer;
   private previewBuf: GPUBuffer | null = null;
   /** The model view's own size: it fills the viewport, whatever the render's resolution. */
   modelWidth = 1;
@@ -202,6 +204,7 @@ export class Renderer {
     this.params = device.createBuffer({ size: PARAMS_BYTES, usage: U.UNIFORM | U.COPY_DST });
     this.previewParams = device.createBuffer({ size: PARAMS_BYTES, usage: U.UNIFORM | U.COPY_DST });
     this.previewFocus = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
+    this.previewSelection = device.createBuffer({ size: 64, usage: U.STORAGE | U.COPY_DST });
     this.post = device.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
     this.bloomUniforms = Array.from({ length: 1 + 3 * BLOOM_LEVELS }, () => device.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST }));
     this.materials = device.createBuffer({ size: 256 * 64, usage: U.STORAGE | U.COPY_DST });
@@ -433,6 +436,7 @@ export class Renderer {
         { binding: 3, resource: { buffer: this.materials } },
         { binding: 4, resource: { buffer: this.previewBuf! } },
         { binding: 8, resource: { buffer: this.previewFocus } },
+        { binding: 10, resource: { buffer: this.previewSelection } },
       ],
     });
     this.presentPreview = d.createBindGroup({

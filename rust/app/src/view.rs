@@ -151,6 +151,7 @@ impl MirrorApp {
                     self.renderer.resize_model(w, h);
                     self.model_dirty = true;
                 }
+                self.update_selection_highlight();
                 if self.model_dirty {
                     let focus = self.focus_box().map(|(lo, hi)| (lo.map(|v| v as f32), hi.map(|v| v as f32)));
                     let st = &self.settings;
@@ -475,21 +476,9 @@ impl MirrorApp {
             if let Some((lo, hi)) = scene.bounds.get(&e.node) {
                 lens.cells(&painter, *lo, *hi, Stroke::new(1.0, theme::DIM));
             }
-            if let (false, Some(pl)) = (self.editor.selection.is_empty(), self.editor.edit_placement(&scene.baker)) {
-                let sel = &self.editor.selection;
-                let stroke = Stroke::new(1.0, Color32::from_rgb(0xff, 0xd8, 0x4a));
-                if sel.len() <= 1500 {
-                    for c in sel {
-                        let w = transform_voxel(file, &pl, c[0], c[1], c[2]);
-                        lens.cells(&painter, w, w, stroke);
-                    }
-                } else {
-                    let lo = [0, 1, 2].map(|i| sel.iter().map(|p| p[i]).min().unwrap());
-                    let hi = [0, 1, 2].map(|i| sel.iter().map(|p| p[i]).max().unwrap());
-                    let (a, b) = (transform_voxel(file, &pl, lo[0], lo[1], lo[2]), transform_voxel(file, &pl, hi[0], hi[1], hi[2]));
-                    lens.cells(&painter, [0, 1, 2].map(|i| a[i].min(b[i])), [0, 1, 2].map(|i| a[i].max(b[i])), Stroke::new(1.5, stroke.color));
-                }
-                painter.text(lens.rect.right_top() + egui::vec2(-14.0, 12.0), egui::Align2::RIGHT_TOP, format!("{} selected", sel.len()), egui::FontId::proportional(12.0), stroke.color);
+            // Selected voxels are drawn whitened by the Model view itself; just the count here.
+            if !self.editor.selection.is_empty() {
+                painter.text(lens.rect.right_top() + egui::vec2(-14.0, 12.0), egui::Align2::RIGHT_TOP, format!("{} selected", self.editor.selection.len()), egui::FontId::proportional(12.0), theme::INK);
             }
             if let Some(p) = response.hover_pos() {
                 let (o, d) = lens.ray(p);
@@ -556,6 +545,25 @@ impl MirrorApp {
             self.editor.select_only(None);
             self.model_dirty = true;
         }
+    }
+
+    /// Send the voxel selection to the Model view when it changed (it draws them whitened).
+    fn update_selection_highlight(&mut self) {
+        let Some(scene) = &self.scene else { return };
+        let key = (self.editor.version, self.editor.editing.as_ref().map(|e| e.node), self.time);
+        if self.sel_shown == Some(key) {
+            return;
+        }
+        self.sel_shown = Some(key);
+        let cells: Vec<[i32; 3]> = match self.editor.edit_placement(&scene.baker) {
+            Some(pl) if !self.editor.selection.is_empty() => {
+                let file = &scene.baker.file;
+                self.editor.selection.iter().map(|c| transform_voxel(file, &pl, c[0], c[1], c[2])).collect()
+            }
+            _ => vec![],
+        };
+        self.renderer.set_selection(&cells);
+        self.model_dirty = true;
     }
 
     /// The edited model's voxels whose centres are inside a screen rectangle, front and back.

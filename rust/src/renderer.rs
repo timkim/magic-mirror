@@ -57,6 +57,8 @@ pub struct Renderer {
     // Model view (preview.wgsl.ts): one flat-shaded pass at the window's size.
     preview: wgpu::ComputePipeline,
     preview_params: wgpu::Buffer,
+    /// The Model view's selected voxels (preview.wgsl.ts `sel`).
+    selection: wgpu::Buffer,
     focus: wgpu::Buffer,
     preview_buf: Option<wgpu::Buffer>,
     model_target: Option<wgpu::Texture>,
@@ -185,6 +187,7 @@ impl Renderer {
         };
         let params = uniform(PARAMS_BYTES);
         let preview_params = uniform(PARAMS_BYTES);
+        let selection = device.create_buffer(&wgpu::BufferDescriptor { label: Some("selection"), size: 64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let focus = uniform(32);
         let post = uniform(32);
         let bloom_uniforms: Vec<wgpu::Buffer> = (0..1 + 3 * BLOOM_LEVELS).map(|_| uniform(48)).collect();
@@ -246,6 +249,7 @@ impl Renderer {
             target: None,
             preview,
             preview_params,
+            selection,
             focus,
             preview_buf: None,
             model_target: None,
@@ -773,6 +777,29 @@ impl Renderer {
 
     /// Draw the Model view (flat shading, edges, ground grid). `focus` dims everything
     /// outside a world-voxel box (the open group or the model being edited).
+    /// The voxels to show as selected in the Model view (world cells).
+    pub fn set_selection(&mut self, cells: &[[i32; 3]]) {
+        let mut words = vec![0u32; 8];
+        if !cells.is_empty() {
+            let lo = [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).min().unwrap());
+            let hi = [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).max().unwrap());
+            let size = [0, 1, 2].map(|i| (hi[i] - lo[i] + 1) as u32);
+            let n = (size[0] * size[1] * size[2]) as usize;
+            words[..6].copy_from_slice(&[lo[0] as u32, lo[1] as u32, lo[2] as u32, size[0], size[1], size[2]]);
+            words.resize(8 + n.div_ceil(32), 0);
+            for c in cells {
+                let d = [0, 1, 2].map(|i| (c[i] - lo[i]) as u32);
+                let k = (d[0] + size[0] * (d[1] + size[1] * d[2])) as usize;
+                words[8 + k / 32] |= 1 << (k % 32);
+            }
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&words);
+        if bytes.len() as u64 > self.selection.size() {
+            self.selection = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("selection"), size: (bytes.len() as u64).next_power_of_two(), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        }
+        self.queue.write_buffer(&self.selection, 0, bytes);
+    }
+
     /// Draw the Model view. `hide`: what to leave out (bits: 1 grid, 2 ground, 4 voxel edges).
     pub fn draw_model(&mut self, frame: &Frame, focus: Option<([f32; 3], [f32; 3])>, hide: u32) {
         if self.brick_tex.is_none() || self.accum.is_none() {
@@ -802,6 +829,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: self.materials.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 8, resource: self.focus.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: self.selection.as_entire_binding() },
             ],
         });
         // Present it as-is: one "sample", no tone mapping, gamma 2.2.

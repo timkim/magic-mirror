@@ -156,6 +156,8 @@ pub struct MirrorApp {
     pub select_start: Option<(crate::edit::Target, std::collections::HashSet<[i32; 3]>)>,
     /// A rectangle being dragged out to select with (view.rs).
     pub marquee: Option<crate::view::Marquee>,
+    /// What the Model view's selection highlight was last made from (editor version, model).
+    pub sel_shown: Option<(u64, Option<i32>, i32)>,
     title: String,
     confirm_close: bool,
 }
@@ -230,6 +232,7 @@ impl MirrorApp {
             export_range: (0, -1),
             select_start: None,
             marquee: None,
+            sel_shown: None,
             title: String::new(),
             confirm_close: false,
         };
