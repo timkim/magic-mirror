@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3
+
+- The timeline's "Show unkeyed" box is gone: the timeline always lists every object. Layers and
+  groups still collapse to keep long lists short.
+
 ## 0.6.2
 
 - Double-click an object's name on the timeline to go into it: a model starts editing its

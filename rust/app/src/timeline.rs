@@ -53,8 +53,6 @@ pub struct State {
     pub key_drag: Option<(f32, i32)>,
     /// Copied keys: source row, frames after the first copied key, and the value.
     pub clip: Vec<(RowKey, i32, KeyValue)>,
-    /// Show objects without keys too.
-    pub all_objects: bool,
     /// The Camera row is selected: the bar's + and − key the camera (while no object is
     /// selected; selecting an object hands them back to the objects).
     pub camera_selected: bool,
@@ -83,7 +81,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: true, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, last_editing: None }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, last_editing: None }
     }
 }
 
@@ -198,9 +196,6 @@ impl MirrorApp {
         rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None });
         let Some(s) = &self.scene else { return rows };
         let file = &s.baker.file;
-        // The groups a selected object sits in show even without keys, so its row can be reached.
-        let selected = self.editor.objects();
-        let reveal: HashSet<i32> = selected.iter().flat_map(|&o| self.object_path(o).unwrap_or_default()).collect();
         for (id, name, objects) in &c.layers {
             let open = st.open.contains(&RowKey::Layer(*id));
             rows.push(Row {
@@ -219,9 +214,6 @@ impl MirrorApp {
             let mut stack: Vec<(i32, usize)> = objects.iter().rev().map(|&o| (o, 1)).collect();
             while let Some((id, depth)) = stack.pop() {
                 let all = c.all.get(&id).cloned().unwrap_or_default();
-                if !st.all_objects && all.is_empty() && !selected.contains(&id) && !reveal.contains(&id) {
-                    continue;
-                }
                 let kids = c.children.get(&id).cloned().unwrap_or_default();
                 let open = st.open.contains(&RowKey::Node(id));
                 rows.push(Row {
@@ -342,18 +334,12 @@ impl MirrorApp {
             }
             f += every;
         }
-        // Names-column header: show objects without keys, and the zoom.
-        let mut toggle_all = false;
+        // Names-column header: the zoom.
         let mut new_zoom = None;
         let geo_zoom = self.tl.zoom;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ruler.min + egui::vec2(6.0, 0.0), egui::vec2(NAMES - 12.0, 20.0))), |ui| {
             ui.horizontal_centered(|ui| {
-                let mut all = self.tl.all_objects;
-                if ui.checkbox(&mut all, egui::RichText::new("Show unkeyed").size(11.0)).on_hover_text("List objects that have no keys too. Untick to list only animated objects (and the selected one).").changed() {
-                    toggle_all = true;
-                }
                 // Zoom into the frames (Ctrl + wheel over the keys does the same; Shift + wheel pans).
-                ui.add_space(6.0);
                 ui.label(egui::RichText::new(icons::MAGNIFYING_GLASS).size(12.0).color(theme::DIM)).on_hover_text("Zoom the timeline");
                 let mut z = geo_zoom;
                 ui.spacing_mut().slider_width = ui.available_width().max(40.0);
@@ -362,9 +348,6 @@ impl MirrorApp {
                 }
             });
         });
-        if toggle_all {
-            self.tl.all_objects = !self.tl.all_objects;
-        }
         if let Some(z) = new_zoom {
             // Keep the playhead where it is on screen (applied from the next frame).
             let t = self.time as f32;
