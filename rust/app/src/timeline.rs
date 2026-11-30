@@ -51,6 +51,9 @@ pub struct State {
     pub clip: Vec<(RowKey, i32, KeyValue)>,
     /// Show objects without keys too.
     pub all_objects: bool,
+    /// The Camera row is selected: the bar's + and − key the camera (while no object is
+    /// selected; selecting an object hands them back to the objects).
+    pub camera_selected: bool,
     pub cache: Cache,
     /// Bumped whenever the scene graph changes, to rebuild the cache.
     pub generation: u64,
@@ -64,7 +67,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1 }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], all_objects: false, camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1 }
     }
 }
 
@@ -404,7 +407,29 @@ impl MirrorApp {
                     let d = self.tl.key_drag.take().map(|k| k.1).unwrap_or(0);
                     self.move_selected_keys(d);
                 }
+                Action::SelectCamera => {
+                    self.tl.camera_selected = true;
+                    self.editor.editing = None;
+                    self.editor.select_only(None);
+                    self.model_dirty = true;
+                }
+                Action::SelectLayer(id) => {
+                    // A layer: all its objects (Shift/Ctrl adds them to the selection).
+                    let objects = self.tl.cache.layers.iter().find(|l| l.0 == id).map(|l| l.2.clone()).unwrap_or_default();
+                    let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                    self.tl.camera_selected = false;
+                    self.editor.editing = None;
+                    if !self.editor.focus.is_empty() || !add {
+                        self.editor.focus = vec![];
+                        self.editor.select_only(None);
+                    }
+                    for o in objects.into_iter().rev() {
+                        self.editor.select_add(o);
+                    }
+                    self.model_dirty = true;
+                }
                 Action::Select(n) => {
+                    self.tl.camera_selected = false;
                     let anc = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
                     self.editor.editing = None;
                     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
@@ -453,7 +478,11 @@ impl MirrorApp {
         let area_width = geo.width;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(area_width, ROW), Sense::click_and_drag());
         let p = ui.painter();
-        let sel = matches!(row.key, RowKey::Node(n) if selected.contains(&n));
+        let sel = match row.key {
+            RowKey::Node(n) => selected.contains(&n),
+            RowKey::Camera => self.tl.camera_selected && selected.is_empty(),
+            RowKey::Layer(_) => false,
+        };
         if sel {
             p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.18));
         } else if resp.hovered() {
@@ -613,10 +642,10 @@ impl MirrorApp {
                         }
                     }
                 }
-                if let RowKey::Node(n) = row.key {
-                    actions.push(Action::Select(n));
-                } else if p.x <= track.left() && row.can_open {
-                    actions.push(Action::Toggle(row.key));
+                match row.key {
+                    RowKey::Node(n) => actions.push(Action::Select(n)),
+                    RowKey::Camera => actions.push(Action::SelectCamera),
+                    RowKey::Layer(id) => actions.push(Action::SelectLayer(id)),
                 }
             }
         }
@@ -628,6 +657,10 @@ enum Action {
     Hide(i32, bool),
     Seek(i32),
     Select(i32),
+    /// The Camera row: the bar's + and − then key the camera.
+    SelectCamera,
+    /// A layer row: select all its objects.
+    SelectLayer(i32),
     CameraBack,
     /// + on a row: key (or re-key) this frame.
     AddKey(RowKey),
@@ -644,7 +677,7 @@ enum Action {
 
 impl MirrorApp {
     /// Change object keys with one undo step.
-    fn edit_keys(&mut self, f: impl FnOnce(&mut VoxFile, i32)) {
+    pub(crate) fn edit_keys(&mut self, f: impl FnOnce(&mut VoxFile, i32)) {
         let time = self.time;
         self.log.detail("key", format!("Key edit at frame {time}"));
         let Some(s) = &mut self.scene else { return };

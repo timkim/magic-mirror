@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.3
+
+- While editing a model, other objects inside its box are dimmed like those outside it, so only
+  the model's own voxels look editable (editing a floor under other objects showed them at full
+  brightness).
+- The timeline bar's + and − key the selected objects (all of them) at the current frame. They
+  key the camera only when the Camera row is selected; selecting an object hands them back.
+  With nothing selected they're off. The + and − on each row still key that row.
+- Clicking a layer row selects all of its objects (Shift/Ctrl + click adds them). Open or
+  close a layer with its arrow.
+- The outliner highlights every selected object, not only the main one.
+
 ## 0.4.2
 
 - Camera bar: everything starts from the left again, in groups with a gap between them

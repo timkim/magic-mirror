@@ -611,6 +611,16 @@ impl MirrorApp {
             _ => vec![],
         };
         self.renderer.set_selection(&cells);
+        // While editing a model, only its own voxels are bright: other objects inside its box
+        // are dimmed like those outside, so they don't look editable.
+        let own: Option<Vec<[i32; 3]>> = match (&self.editor.editing, self.editor.edit_placement(&scene.baker)) {
+            (Some(e), Some(pl)) => {
+                let file = &scene.baker.file;
+                Some(file.models[e.model].voxels.iter().map(|v| transform_voxel(file, &pl, v[0] as i32, v[1] as i32, v[2] as i32)).collect())
+            }
+            _ => None,
+        };
+        self.renderer.set_focus_cells(own.as_deref());
         self.model_dirty = true;
     }
 

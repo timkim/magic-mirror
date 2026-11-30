@@ -96,9 +96,18 @@ impl MirrorApp {
                 self.set_time(end);
             }
             ui.add_space(8.0);
-            let keys = self.camera_keys();
-            let frames: Vec<i32> = keys.iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
-            let keyed = frames.contains(&self.time);
+            // + and − work on the selected objects, or on the camera when its row is selected.
+            let objs = self.editor.objects();
+            // Selecting an object anywhere hands + and − back to the objects.
+            if !objs.is_empty() {
+                self.tl.camera_selected = false;
+            }
+            let cam = self.tl.camera_selected;
+            let keyed = match &self.scene {
+                _ if cam => self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)),
+                Some(s) => objs.iter().any(|&n| crate::objects::key_frames(&s.baker.file, n).contains(&self.time)),
+                None => false,
+            };
             // Current frame and end frame, both editable (drag or click to type).
             let mut t = self.time;
             if ui.add(egui::DragValue::new(&mut t).range(0..=end).speed(0.25)).on_hover_text("Current frame").changed() {
@@ -113,15 +122,25 @@ impl MirrorApp {
                     self.set_time(e);
                 }
             }
-            // + and −, as in MagicaVoxel: key the camera at this frame, or remove its key.
-            let has = self.scene.is_some();
+            // + and −, as in MagicaVoxel: key the selection (or the camera) at this frame, or
+            // remove its key.
+            let can = self.scene.is_some() && (cam || !objs.is_empty());
             ui.add_space(4.0);
-            let tip = if keyed { "Update the camera key at this frame" } else { "Key the camera at this frame: playback moves the camera between keys" };
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
-                self.key_camera();
+            let what = if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
+            let tip = if !can { "Select an object (or the Camera row in the timeline) to key it".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
+            if ui.add_enabled(can, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
+                if cam {
+                    self.key_camera();
+                } else {
+                    self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::add_key(file, n, t)));
+                }
             }
-            if ui.add_enabled(keyed, egui::Button::new(RichText::new(icons::MINUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Remove the camera key at this frame").clicked() {
-                self.delete_camera_key();
+            if ui.add_enabled(can && keyed, egui::Button::new(RichText::new(icons::MINUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(format!("Remove the key of {what} at this frame")).clicked() {
+                if cam {
+                    self.delete_camera_key();
+                } else {
+                    self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::delete_key(file, n, t)));
+                }
             }
             ui.add_space(8.0);
             {
@@ -787,9 +806,12 @@ impl MirrorApp {
             return;
         };
         ui.label(theme::dim(format!("{} items · double-click to open or edit", outliner::count(&s.outline))));
-        let current = self.editor.editing.as_ref().map(|e| e.node).or(self.editor.selected);
+        let current: Vec<i32> = match &self.editor.editing {
+            Some(e) => vec![e.node],
+            None => self.editor.objects(),
+        };
         let mut action = None;
-        let shown = egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| outliner::show(ui, &s.outline, current, &mut vec![], &mut action));
+        let shown = egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| outliner::show(ui, &s.outline, &current, &mut vec![], &mut action));
         self.clips.hover_rect(ui, shown.inner_rect, crate::clip::Area::Outliner);
         let Some(action) = action else { return };
         let s = self.scene.as_ref().unwrap();

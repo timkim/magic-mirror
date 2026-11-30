@@ -66,18 +66,18 @@ pub enum Command {
     Delete,
 }
 
-pub fn show(ui: &mut egui::Ui, items: &[Item], selected: Option<i32>, path: &mut Vec<i32>, out: &mut Option<Action>) {
+pub fn show(ui: &mut egui::Ui, items: &[Item], selected: &[i32], path: &mut Vec<i32>, out: &mut Option<Action>) {
     for it in items {
         path.push(it.id);
         let text = if it.hidden { egui::RichText::new(&it.name).color(theme::DIM).italics() } else { egui::RichText::new(&it.name) };
-        let text = if selected == Some(it.id) { text.color(theme::LIVE) } else { text };
+        let text = if selected.contains(&it.id) { text.color(theme::LIVE) } else { text };
         let response = if it.children.is_empty() {
-            ui.selectable_label(selected == Some(it.id), text)
+            ui.selectable_label(selected.contains(&it.id), text)
         } else {
             let id = ui.make_persistent_id(("outline", it.id));
             let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
             let (_, header, _) = state
-                .show_header(ui, |ui| ui.selectable_label(selected == Some(it.id), text))
+                .show_header(ui, |ui| ui.selectable_label(selected.contains(&it.id), text))
                 .body(|ui| show(ui, &it.children, selected, path, out));
             header.inner
         };

@@ -19,14 +19,18 @@ struct Focus { lo: vec4f, hi: vec4f };
 // cell of the box's low corner, [3..5] its size, then one bit per cell, x fastest.
 @group(0) @binding(10) var<storage, read> sel: array<u32>;
 
-fn selected(w: vec3i) -> bool {
-  let lo = vec3i(i32(sel[0]), i32(sel[1]), i32(sel[2]));
-  let size = vec3i(i32(sel[3]), i32(sel[4]), i32(sel[5]));
+// A set of world cells in \`sel\` starting at word \`base\`: (lo x, y, z, size x, y, z, -, -), then
+// one bit per cell of the box. The selection starts at 0; sel[6] is where the focus mask starts
+// (0 = none): the voxels of the model being edited, so other objects inside its box are dimmed.
+fn inSet(base: u32, w: vec3i) -> bool {
+  let lo = vec3i(i32(sel[base]), i32(sel[base + 1u]), i32(sel[base + 2u]));
+  let size = vec3i(i32(sel[base + 3u]), i32(sel[base + 4u]), i32(sel[base + 5u]));
   let d = w - lo;
   if (any(d < vec3i(0)) || any(d >= size)) { return false; }
   let k = u32(d.x + size.x * (d.y + size.y * d.z));
-  return (sel[8u + k / 32u] & (1u << (k % 32u))) != 0u;
+  return (sel[base + 8u + k / 32u] & (1u << (k % 32u))) != 0u;
 }
+fn selected(w: vec3i) -> bool { return inSet(0u, w); }
 
 // Palette index at a grid cell (0 = empty or outside the grid).
 fn voxelAt(c: vec3i) -> u32 {
@@ -129,7 +133,8 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     }
     if (F.hi.w > 0.5) {
       let wc = vec3f(cell) + P.gridOrigin.xyz;
-      if (any(wc < F.lo.xyz) || any(wc > F.hi.xyz)) { col = mix(col, vec3f(0.03), 0.72); }
+      let mask = sel[6];
+      if (any(wc < F.lo.xyz) || any(wc > F.hi.xyz) || (mask != 0u && !inSet(mask, vec3i(wc)))) { col = mix(col, vec3f(0.03), 0.72); }
     }
   } else if (tg < BIG) {
     let p = local + rd * tg;
