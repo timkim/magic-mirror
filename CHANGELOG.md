@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.6
+
+- 7 stores the view in the current camera slot (the one last loaded or stored; 0 at first),
+  and 8 loads that slot back.
+- Render view: a Ruler option (Display, at the top of the Render settings) puts pixel rulers
+  along the top and left of the render, in the final image's pixels, with the pointer marked
+  on both and its pixel shown in the corner (as the web app had).
+
 ## 0.4.5
 
 - Ctrl+A in the world selects every visible object in the open group (or at the top level);

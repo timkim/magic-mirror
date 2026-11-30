@@ -198,13 +198,22 @@ impl MirrorApp {
                     self.renderer.present(&settings::post(&self.settings));
                     self.image_dirty = false;
                 }
+                // With the ruler on, leave room for it along the top and left.
+                let ruler = self.settings.boolean("view.ruler", false);
+                let room = if ruler { Rect::from_min_max(rect.min + egui::vec2(RULER + 4.0, RULER + 4.0), rect.max) } else { rect };
                 let aspect = w as f32 / h as f32;
-                let fit = if rect.width() / rect.height() > aspect { egui::vec2(rect.height() * aspect, rect.height()) } else { egui::vec2(rect.width(), rect.width() / aspect) };
-                let image = Rect::from_center_size(rect.center(), fit * 0.96);
+                let fit = if room.width() / room.height() > aspect { egui::vec2(room.height() * aspect, room.height()) } else { egui::vec2(room.width(), room.width() / aspect) };
+                let image = Rect::from_center_size(room.center(), fit * 0.96);
                 if let Some(id) = Self::show_texture(frame, &mut self.render_tex, self.renderer.output_view(), (w, h), eframe::wgpu::FilterMode::Linear) {
                     ui.painter().image(id, image, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
                 ui.painter().rect_stroke(image, 0.0, Stroke::new(1.0, theme::RULE), egui::StrokeKind::Outside);
+                if ruler {
+                    // In the final image's pixels, not the preview's.
+                    let k = self.settings.num("out.previewScale", 0.5).max(1e-3);
+                    let full = ((w as f64 / k).round() as u32, (h as f64 / k).round() as u32);
+                    draw_ruler(ui, image, full, response.hover_pos());
+                }
             }
         }
         if let Some(t) = self.loading_label() {
@@ -682,5 +691,59 @@ impl MirrorApp {
             .collect();
         let longest = all.iter().map(|a| a.per_voxel.length()).fold(0.0, f32::max);
         all.into_iter().filter(|a| a.per_voxel.length() > 0.2 * longest).collect()
+    }
+}
+
+/// Width of the Render view's rulers.
+const RULER: f32 = 18.0;
+
+/// Pixel rulers along the top and left of the render `image` (output size `out`), in output
+/// pixels: a tick every few pixels and a number every fifth tick, the pointer marked on both,
+/// and its pixel read out in the corner.
+fn draw_ruler(ui: &egui::Ui, image: Rect, out: (u32, u32), pointer: Option<Pos2>) {
+    let p = ui.painter();
+    let scale = image.width() / out.0 as f32;
+    let step = [1u32, 2, 5, 10, 20, 50, 100, 200, 500, 1000].into_iter().find(|s| *s as f32 * scale >= 8.0).unwrap_or(1000);
+    let top = Rect::from_min_max(Pos2::new(image.left(), image.top() - RULER), Pos2::new(image.right(), image.top()));
+    let left = Rect::from_min_max(Pos2::new(image.left() - RULER, image.top()), Pos2::new(image.left(), image.bottom()));
+    let corner = Rect::from_min_max(Pos2::new(image.left() - RULER, image.top() - RULER), image.min);
+    for r in [top, left, corner] {
+        p.rect_filled(r, 0.0, theme::SLAB);
+    }
+    let font = egui::FontId::proportional(9.0);
+    let (major, minor) = (theme::DIM, theme::DIM.gamma_multiply(0.55));
+    let mut px = 0;
+    while px <= out.0 {
+        let x = image.left() + px as f32 * scale;
+        let big = px % (step * 5) == 0;
+        p.line_segment([Pos2::new(x, top.bottom() - if big { 12.0 } else { 6.0 }), Pos2::new(x, top.bottom())], Stroke::new(1.0, if big { major } else { minor }));
+        if big {
+            p.text(Pos2::new(x + 2.0, top.top() + 1.0), egui::Align2::LEFT_TOP, px.to_string(), font.clone(), major);
+        }
+        px += step;
+    }
+    let mut py = 0;
+    while py <= out.1 {
+        let y = image.top() + py as f32 * scale;
+        let big = py % (step * 5) == 0;
+        p.line_segment([Pos2::new(left.right() - if big { 12.0 } else { 6.0 }, y), Pos2::new(left.right(), y)], Stroke::new(1.0, if big { major } else { minor }));
+        if big {
+            // Numbers read upwards along the left edge.
+            let g = ui.painter().layout_no_wrap(py.to_string(), font.clone(), major);
+            let at = Pos2::new(left.left() + 1.0, y + 2.0 + g.size().x);
+            p.add(egui::epaint::TextShape::new(at, g, major).with_angle(-std::f32::consts::FRAC_PI_2));
+        }
+        py += step;
+    }
+    p.text(corner.center(), egui::Align2::CENTER_CENTER, "px", font.clone(), major);
+    if let Some(c) = pointer.filter(|c| image.contains(*c)) {
+        p.line_segment([Pos2::new(c.x, top.top()), Pos2::new(c.x, top.bottom())], Stroke::new(1.5, theme::LIVE));
+        p.line_segment([Pos2::new(left.left(), c.y), Pos2::new(left.right(), c.y)], Stroke::new(1.5, theme::LIVE));
+        let at = [((c.x - image.left()) / scale).floor() as i32, ((c.y - image.top()) / scale).floor() as i32];
+        let label = format!("{}, {}", at[0].clamp(0, out.0 as i32 - 1), at[1].clamp(0, out.1 as i32 - 1));
+        let g = p.layout_no_wrap(label, egui::FontId::proportional(10.0), theme::INK);
+        let r = Rect::from_min_size(image.min + egui::vec2(4.0, 4.0), g.size() + egui::vec2(8.0, 4.0));
+        p.rect_filled(r, 3.0, theme::SLAB.gamma_multiply(0.9));
+        p.galley(r.min + egui::vec2(4.0, 2.0), g, theme::INK);
     }
 }

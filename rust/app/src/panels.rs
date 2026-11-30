@@ -181,6 +181,7 @@ impl MirrorApp {
     /// Light and sampling settings (the second column, in the Render view).
     fn settings_sections(&mut self, ui: &mut egui::Ui) {
         let mut c = Changed::default();
+        section(ui, "Display", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::RENDER_DISPLAY));
         section(ui, "Sun", true, |ui| c |= schema::show(ui, &mut self.settings, &schema::SUN));
         section(ui, "Sky", true, |ui| {
             c |= schema::show(ui, &mut self.settings, &schema::SKY);
