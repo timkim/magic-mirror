@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.0
+
+The asset library.
+
+- A Library section in the right column browses an asset library folder (choose it with
+  Folder…; it's remembered): category tabs, search, and a picture of each asset. Clicking an
+  asset puts it into the scene at the camera's target, inside the open group, selected. Its
+  colours are matched into the scene's palette: exact matches reused, others put in unused
+  slots (the nearest colour when the palette is full). One undo step.
+- `magic-mirror --assets inventory <scene.vox> <dir>` lists a scene's objects with a picture of
+  each, and `--assets extract <scene.vox> <out.vox> <paths>... --name N` writes objects into an
+  asset .vox of their own (animation, palette and materials kept, centred on the origin, standing
+  on z = 0). Used to build the library from finished scenes.
+
 ## 0.8.5
 
 - A Save as button next to Save in the top bar (Ctrl+Shift+S still works). Save's tooltip

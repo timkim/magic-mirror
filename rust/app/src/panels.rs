@@ -759,6 +759,7 @@ impl MirrorApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             section(ui, "Outliner", true, |ui| self.outliner(ui));
             section(ui, "Selection", true, |ui| self.selection(ui));
+            section(ui, "Library", false, |ui| self.library_panel(ui));
             let mut c = Changed::default();
             section(ui, "Camera", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::CAMERA));
             self.apply(c);
