@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.2
+
+Palette and colour editing.
+
+- Select several palette colours: Shift + click a run, Ctrl + click to add or take out.
+- The palette's right-click menu has MagicaVoxel's actions: copy and paste colour codes, select
+  all / inverse / none, sort palette (by hue, saturation or brightness; voxels are recoloured so
+  nothing changes on screen), random voxel colours, select voxels by colour, flag the colours
+  the selected voxels use, and mask unused colours. Plus copy and paste of colour + material, and
+  of the material alone, onto every selected colour. Each is one undo step.
+- The colour editor: a colour code field (type or paste #rrggbb or r, g, b), RGB or HSV sliders,
+  and numbers shown as 0-255 or hex (click a number to switch).
+- Mode buttons are in MagicaVoxel's order: Box, Face, Voxel, then Geometry and Pattern.
+- Move in the Transform tool always loops: what goes past the model's edge comes back on the
+  other side, on whichever axes it moves along. (Wrap, which did the same, is gone.)
+- A scene with no animation no longer shows as changed as soon as it opens (the end-frame box
+  turned its 0 into 1).
+
 ## 0.7.1
 
 - The Model view's tool column is narrower, with its buttons three to a row (objects, modes,

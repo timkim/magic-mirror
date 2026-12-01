@@ -22,6 +22,7 @@ mod bugs;
 mod log;
 mod objects;
 mod outliner;
+mod palette;
 mod panels;
 mod schema;
 mod assistant;

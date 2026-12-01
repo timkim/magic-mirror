@@ -134,6 +134,7 @@ pub struct MirrorApp {
     pub tl: crate::timeline::State,
     /// Cut, copy and paste (clip.rs).
     pub clips: crate::clip::Clips,
+    pub pal: crate::palette::PaletteUi,
     pub log: crate::log::Log,
     pub log_open: bool,
     /// The Report a bug form, while it's open: title, what happened, expected, steps (one a line).
@@ -217,6 +218,7 @@ impl MirrorApp {
             layers_dirty: false,
             keys_dirty: false,
             tl: Default::default(),
+            pal: Default::default(),
             log: Default::default(),
             log_open: false,
             bug_form: None,
