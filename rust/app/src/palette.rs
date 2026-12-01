@@ -146,7 +146,7 @@ impl MirrorApp {
     }
 
     /// Change several palette entries as one undo step.
-    fn set_palette_entries(&mut self, entries: Vec<(u8, [u8; 4], Option<Dict>)>) {
+    pub fn set_palette_entries(&mut self, entries: Vec<(u8, [u8; 4], Option<Dict>)>) {
         let Some(s) = &mut self.scene else { return };
         let len = self.editor.undo_len();
         for (i, c, m) in entries {
@@ -180,11 +180,7 @@ impl MirrorApp {
                 self.say(format!("Pasted {} onto {n} colour{}", code(rgb), plural(n)));
             }
             MenuAct::CopyColour => self.copy_colour(),
-            MenuAct::PasteColour => {
-                let Some((c, m)) = self.clips.colour.clone() else { return self.say("No colour copied yet") };
-                self.set_palette_entries(targets.iter().map(|&i| (i, c, m.clone())).collect());
-                self.say(format!("Pasted the colour and material onto {n} colour{}", plural(n)));
-            }
+            MenuAct::PasteColour => self.paste_colour(None),
             MenuAct::CopyMaterial => {
                 let i = self.editor.color;
                 let m = file.materials.get(&(i as i32)).cloned();
@@ -335,8 +331,8 @@ impl MirrorApp {
         ui.separator();
         item(ui, "Copy material", "Just the material (type and settings), not the colour", true, MenuAct::CopyMaterial);
         item(ui, "Paste material", "Onto every selected colour, keeping their colours", self.pal.material.is_some(), MenuAct::PasteMaterial);
-        item(ui, "Copy colour and material", "Ctrl+C over the palette", true, MenuAct::CopyColour);
-        item(ui, "Paste colour and material", "Onto every selected colour (Ctrl+V over the palette pastes onto one)", self.clips.colour.is_some(), MenuAct::PasteColour);
+        item(ui, "Copy colours and materials", "The selected colours, with their materials (Ctrl+C over the palette)", true, MenuAct::CopyColour);
+        item(ui, "Paste colours and materials", "One copied colour: onto every selected colour. Several: onto as many selected colours in order, or as a run from the first selected (Ctrl+V over the palette)", !self.clips.colours.is_empty(), MenuAct::PasteColour);
         ui.separator();
         item(ui, "Select all", "Every palette colour", true, MenuAct::SelectAll);
         item(ui, "Select inverse", "The colours not selected", true, MenuAct::SelectInverse);
