@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.3
+
+- Removing a layer deletes its objects with it (Ctrl+Z brings them back).
+- Renaming a layer opens a small Rename layer box in the middle of the window (Enter renames,
+  Esc cancels), instead of a field in the right-click menu that could lose focus.
+- Shift + click in the timeline and the outliner selects everything from the last object
+  clicked to this one.
+
 ## 0.8.2
 
 Layers. MagicaVoxel always has 16 (0-15); the timeline lists the ones in use.

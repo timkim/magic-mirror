@@ -1164,22 +1164,23 @@ impl MirrorApp {
         self.say(format!("Added Layer {id}: right-click it to rename it or move the selected objects onto it"));
     }
 
-    /// Stop using a layer; its objects move to the nearest layer in use (one undo step).
+    /// Stop using a layer, deleting its objects (one undo step).
     pub fn remove_layer(&mut self, id: i32) {
         let Some(s) = &mut self.scene else { return };
         let len = self.editor.undo_len();
         let snap = self.editor.snapshot(&s.baker.file);
         let before = crate::edit::layer_state(&s.baker.file);
-        let Some(target) = crate::objects::remove_layer(&mut s.baker.file, id) else {
-            return self.say("That's the only layer in use: add another before removing it");
-        };
+        let n = crate::objects::remove_layer(&mut s.baker.file, id);
+        self.editor.editing = None;
+        self.editor.focus.clear();
+        self.editor.select_only(None);
         self.editor.commit_graph(snap, &s.baker.file);
         self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
         self.editor.join_since(len);
         self.layers_dirty = true;
         self.graph_changed(true);
-        self.log.add("layers", format!("Removed layer {id}; its objects moved to layer {target}"));
-        self.say(format!("Removed layer {id}; its objects are on layer {target} now"));
+        self.log.add("layers", format!("Removed layer {id} and its {n} objects"));
+        self.say(format!("Removed layer {id} and its {n} object{} (Ctrl+Z brings them back)", if n == 1 { "" } else { "s" }));
     }
 
     pub fn rename_layer(&mut self, id: i32, name: &str) {
