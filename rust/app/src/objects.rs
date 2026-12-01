@@ -888,6 +888,35 @@ pub struct Fragment {
     pub roots: Vec<i32>,
 }
 
+impl Fragment {
+    /// The colours its voxels use.
+    pub fn colours(&self) -> std::collections::BTreeSet<u8> {
+        self.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect()
+    }
+
+    /// Recolour every voxel through `map` (old colour index -> new).
+    pub fn remap_colours(&mut self, map: &[u8; 256]) {
+        for m in &mut self.models {
+            for v in &mut m.voxels {
+                v[3] = map[v[3] as usize];
+            }
+        }
+    }
+}
+
+/// Move objects (every key) by `d`.
+pub fn offset_roots(file: &mut VoxFile, roots: &[i32], d: [i32; 3]) {
+    for r in roots {
+        if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(r) {
+            for f in frames.iter_mut() {
+                for (t, s) in f.translation.iter_mut().zip(d) {
+                    *t += s;
+                }
+            }
+        }
+    }
+}
+
 /// Copy objects (and everything under them) out of the scene.
 pub fn extract(file: &VoxFile, roots: &[i32]) -> Fragment {
     let mut frag = Fragment { roots: roots.to_vec(), ..Default::default() };

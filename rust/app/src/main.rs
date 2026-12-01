@@ -12,6 +12,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod assets;
 mod camera;
 mod clip;
 mod edit;
@@ -19,6 +20,7 @@ mod export;
 mod farm;
 mod icons;
 mod bugs;
+mod library;
 mod log;
 mod objects;
 mod outliner;
@@ -37,6 +39,14 @@ use std::sync::Arc;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Command-line tools for building the asset library (no window).
+    if args.first().map(String::as_str) == Some("--assets") {
+        if let Err(e) = assets::run(&args[1..]) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let render = args.iter().any(|a| a == "--render");
     let path = args.into_iter().find(|a| !a.starts_with("--"));
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
