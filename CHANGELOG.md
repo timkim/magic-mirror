@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- Library assets land on the surface under the camera's target (just above the highest voxel
+  under their footprint) instead of at the very bottom of the scene, where in a scene like the
+  pond they ended up buried under the terrain.
+- In a file with no object list (very old MagicaVoxel files), adding an asset says so instead
+  of adding only its colours.
+
 ## 0.9.0
 
 The asset library.

@@ -189,6 +189,32 @@ impl MirrorApp {
 
     /// Put an asset into the scene (into the open group) at the camera's target, on the ground:
     /// one undo step, palette changes included.
+    /// The height an asset of this size should stand on at (x, y): just above the highest voxel
+    /// under the middle of its footprint (a 5 × 5 sample up to 4 voxels round the target, so a
+    /// tall neighbour at the footprint's edge doesn't lift it), or the bottom of the scene if
+    /// there's nothing there.
+    fn surface_under(&self, x: i32, y: i32, size: [i64; 3]) -> i32 {
+        let floor = self.ground() as i32;
+        let Some(s) = &self.scene else { return floor };
+        let g = &s.baker.grid;
+        let half = [((size[0] / 2) as i32).min(4), ((size[1] / 2) as i32).min(4)];
+        let mut top = None;
+        for i in 0..5 {
+            for j in 0..5 {
+                let wx = x - half[0] + half[0] * i / 2;
+                let wy = y - half[1] + half[1] * j / 2;
+                let (gx, gy) = (wx - g.origin[0], wy - g.origin[1]);
+                if gx < 0 || gy < 0 {
+                    continue;
+                }
+                if let Some(z) = (0..g.dims[2]).rev().find(|&z| g.get(gx as usize, gy as usize, z) != 0) {
+                    top = top.max(Some(g.origin[2] + z as i32 + 1));
+                }
+            }
+        }
+        top.unwrap_or(floor)
+    }
+
     pub fn place_asset(&mut self, e: &Entry) {
         if self.editor.editing.is_some() {
             return self.say("Leave the model (Esc) to add an asset");
@@ -231,8 +257,14 @@ impl MirrorApp {
             }
         }
         frag.remap_colours(&map);
+        let mut probe = self.editor.focus.clone();
+        probe.push(-1);
+        if crate::objects::parent_group(file, &probe).is_none() {
+            return self.say("This scene has no object list to add to: save it from MagicaVoxel 0.99+ first");
+        }
         let t = self.settings.vec("cam.target", [0.0; 3]);
-        let at = [t[0].round() as i32, t[1].round() as i32, self.ground() as i32];
+        let (tx, ty) = (t[0].round() as i32, t[1].round() as i32);
+        let at = [tx, ty, self.surface_under(tx, ty, e.size)];
         let len = self.editor.undo_len();
         let added = new_entries.len();
         if added > 0 {
