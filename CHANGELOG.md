@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.5
+
+- A Save as button next to Save in the top bar (Ctrl+Shift+S still works). Save's tooltip
+  names the file it writes over; after Save as, the status says which file you're working on.
+
 ## 0.8.4
 
 - Renaming a layer is a small field right over the layer's name on the timeline (Enter or a
