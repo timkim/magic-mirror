@@ -688,6 +688,10 @@ impl MirrorApp {
                 self.tl.camera_selected = false;
                 self.model_dirty = true;
             }
+            crate::edit::Undone::Layers => {
+                self.layers_dirty = true;
+                self.graph_changed(false);
+            }
             crate::edit::Undone::Multi(all) => {
                 for r in all {
                     self.undone(r);
@@ -1146,6 +1150,67 @@ impl MirrorApp {
         }
     }
 
+    /// Bring the next unused layer into use (MagicaVoxel has 16).
+    pub fn add_layer(&mut self) {
+        let Some(s) = &mut self.scene else { return };
+        let before = crate::edit::layer_state(&s.baker.file);
+        let Some(id) = crate::objects::add_layer(&mut s.baker.file) else {
+            return self.say("All 16 layers are in use (MagicaVoxel has 16)");
+        };
+        self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
+        self.layers_dirty = true;
+        self.graph_changed(false);
+        self.log.add("layers", format!("Added layer {id}"));
+        self.say(format!("Added Layer {id}: right-click it to rename it or move the selected objects onto it"));
+    }
+
+    /// Stop using a layer; its objects move to the nearest layer in use (one undo step).
+    pub fn remove_layer(&mut self, id: i32) {
+        let Some(s) = &mut self.scene else { return };
+        let len = self.editor.undo_len();
+        let snap = self.editor.snapshot(&s.baker.file);
+        let before = crate::edit::layer_state(&s.baker.file);
+        let Some(target) = crate::objects::remove_layer(&mut s.baker.file, id) else {
+            return self.say("That's the only layer in use: add another before removing it");
+        };
+        self.editor.commit_graph(snap, &s.baker.file);
+        self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
+        self.editor.join_since(len);
+        self.layers_dirty = true;
+        self.graph_changed(true);
+        self.log.add("layers", format!("Removed layer {id}; its objects moved to layer {target}"));
+        self.say(format!("Removed layer {id}; its objects are on layer {target} now"));
+    }
+
+    pub fn rename_layer(&mut self, id: i32, name: &str) {
+        let Some(s) = &mut self.scene else { return };
+        let before = crate::edit::layer_state(&s.baker.file);
+        crate::objects::rename_layer(&mut s.baker.file, id, name);
+        self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
+        self.layers_dirty = true;
+        self.graph_changed(false);
+    }
+
+    /// Move the selected top-level objects onto a layer.
+    pub fn move_selected_to_layer(&mut self, id: i32) {
+        if !self.editor.focus.is_empty() {
+            return self.say("Objects inside a group follow the group's layer: move the group instead");
+        }
+        let objs = self.editor.objects();
+        if objs.is_empty() {
+            return self.say("Select the objects to move onto this layer first");
+        }
+        let Some(s) = &mut self.scene else { return };
+        let snap = self.editor.snapshot(&s.baker.file);
+        for &o in &objs {
+            crate::objects::set_layer(&mut s.baker.file, o, id);
+        }
+        self.editor.commit_graph(snap, &s.baker.file);
+        self.graph_changed(true);
+        self.log.add("layers", format!("Moved objects {objs:?} to layer {id}"));
+        self.say(format!("Moved {} object{} to layer {id}", objs.len(), if objs.len() == 1 { "" } else { "s" }));
+    }
+
     pub fn set_layer_hidden(&mut self, layer: i32, hidden: bool) {
         if let Some(s) = &mut self.scene {
             crate::objects::set_layer_hidden(&mut s.baker.file, layer, hidden);
@@ -1593,5 +1658,6 @@ fn undone_name(r: &crate::edit::Undone) -> &'static str {
         crate::edit::Undone::CameraKeys(_) => "camera keys",
         crate::edit::Undone::CameraSlots => "camera slots",
         crate::edit::Undone::Multi(_) => "change",
+        crate::edit::Undone::Layers => "layers",
     }
 }

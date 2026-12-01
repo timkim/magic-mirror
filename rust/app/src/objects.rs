@@ -656,6 +656,59 @@ pub fn set_hidden(file: &mut VoxFile, node: i32, hidden: bool) {
     }
 }
 
+/// MagicaVoxel always has 16 layers (0-15). The ones in use: a top-level object is on it, or it
+/// has a name.
+pub fn layers_in_use(file: &VoxFile) -> Vec<i32> {
+    let mut ids: std::collections::BTreeSet<i32> = children_at(file, &[]).iter().filter_map(|c| match file.nodes.get(c) {
+        Some(Node::Transform { layer, .. }) => Some(*layer),
+        _ => None,
+    }).collect();
+    for (id, d) in &file.layers {
+        if d.get("_name").is_some_and(|n| !n.is_empty()) {
+            ids.insert(*id);
+        }
+    }
+    ids.into_iter().collect()
+}
+
+fn layer_dict(file: &mut VoxFile, id: i32) -> &mut Dict {
+    if !file.layers.iter().any(|(l, _)| *l == id) {
+        file.layers.push((id, Dict::new()));
+        file.layers.sort_by_key(|l| l.0);
+    }
+    &mut file.layers.iter_mut().find(|(l, _)| *l == id).unwrap().1
+}
+
+/// Bring the first unused of the 16 layers into use, named "Layer N". None when all 16 are used.
+pub fn add_layer(file: &mut VoxFile) -> Option<i32> {
+    let used = layers_in_use(file);
+    let id = (0..16).find(|i| !used.contains(i))?;
+    layer_dict(file, id).insert("_name".into(), format!("Layer {id}"));
+    Some(id)
+}
+
+pub fn rename_layer(file: &mut VoxFile, id: i32, name: &str) {
+    layer_dict(file, id).insert("_name".into(), name.into());
+}
+
+/// Stop using a layer: its top-level objects move to the nearest layer in use above it in the
+/// list (else below), and it loses its name and hidden flag. Returns where they went, or None
+/// when it's the only layer in use.
+pub fn remove_layer(file: &mut VoxFile, id: i32) -> Option<i32> {
+    let used = layers_in_use(file);
+    let target = used.iter().rev().find(|&&l| l < id).or_else(|| used.iter().find(|&&l| l > id)).copied()?;
+    for c in children_at(file, &[]) {
+        if matches!(file.nodes.get(&c), Some(Node::Transform { layer, .. }) if *layer == id) {
+            set_layer(file, c, target);
+        }
+    }
+    let d = layer_dict(file, id);
+    d.remove("_name");
+    d.remove("_hidden");
+    file.hidden_layers.retain(|&l| l != id);
+    Some(target)
+}
+
 pub fn set_layer_hidden(file: &mut VoxFile, layer: i32, hidden: bool) {
     file.hidden_layers.retain(|&l| l != layer);
     if hidden {
@@ -1097,5 +1150,33 @@ mod group_tests {
         assert!(!children_at(&file, &[]).contains(&g));
         assert_eq!(world(&file), moved);
         let _ = placements(&file, 0);
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    #[test]
+    fn add_and_remove_layers() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let used = layers_in_use(&file);
+        let id = add_layer(&mut file).unwrap();
+        assert!(!used.contains(&id));
+        assert_eq!(layers_in_use(&file).len(), used.len() + 1);
+        // Move an object onto the new layer, then remove the layer: it goes back to a used one.
+        let obj = children_at(&file, &[])[0];
+        set_layer(&mut file, obj, id);
+        let target = remove_layer(&mut file, id).unwrap();
+        assert_ne!(target, id);
+        assert!(matches!(file.nodes.get(&obj), Some(Node::Transform { layer, .. }) if *layer == target));
+        assert_eq!(layers_in_use(&file), used);
+        // All 16 in use: no more.
+        for _ in 0..16 {
+            add_layer(&mut file);
+        }
+        assert_eq!(layers_in_use(&file).len(), 16);
+        assert!(add_layer(&mut file).is_none());
     }
 }
