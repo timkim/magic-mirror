@@ -74,7 +74,6 @@ pub enum MarqueeKind {
 pub enum TransformKind {
     Move,
     Scale,
-    Wrap,
     Rotate,
 }
 
@@ -1125,7 +1124,7 @@ impl Editor {
     }
 
     /// Where the Transform puts its content for the drag so far: (cell, colour) pairs, already
-    /// inside the model (wrapped for Loop and Wrap, else clipped).
+    /// inside the model (Move wraps round the edges, the others clip).
     fn transformed(&self, a: &Active, ray: &LocalRay, mods: Mods) -> Vec<([i32; 3], u8)> {
         let Some(e) = &self.editing else { return vec![] };
         let content = &a.content;
@@ -1152,8 +1151,11 @@ impl Editor {
         let wrap = |c: [i32; 3]| [0, 1, 2].map(|i| c[i].rem_euclid(size[i]));
         let inside = |c: &[i32; 3]| (0..3).all(|i| c[i] >= 0 && c[i] < size[i]);
         let mut out: Vec<([i32; 3], u8)> = match self.opts.transform {
-            TransformKind::Move | TransformKind::Wrap => {
-                let looped = self.opts.transform == TransformKind::Wrap || mods.looped;
+            TransformKind::Move => {
+                // Moving always loops round the model's edges on the axes it moves along, as
+                // MagicaVoxel's move does.
+                let _ = mods.looped;
+                let looped = true;
                 content
                     .iter()
                     .map(|&(c, v)| {

@@ -156,8 +156,9 @@ impl MirrorApp {
                 self.set_time(t);
             }
             ui.label(theme::dim("/"));
-            let mut e = end;
-            if ui.add(egui::DragValue::new(&mut e).range(1..=100_000).speed(0.25)).on_hover_text("End frame: the last frame of the animation, for playback and rendering").changed() {
+            // (A scene with no animation has end 0: shown as 1, and not saved as a change.)
+            let mut e = end.max(1);
+            if ui.add(egui::DragValue::new(&mut e).range(1..=100_000).speed(0.25)).on_hover_text("End frame: the last frame of the animation, for playback and rendering").changed() && e != end.max(1) {
                 self.settings.set("anim.end", json!(e));
                 self.keys_dirty = true;
                 if self.time > e {
@@ -292,7 +293,10 @@ impl MirrorApp {
             return;
         };
         let file = &mut scene.baker.file;
-        let used: std::collections::HashSet<u8> = file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect();
+        let used: std::collections::HashSet<u8> = match &self.editor.editing {
+            Some(e) if self.pal.mask => file.models[e.model].voxels.iter().map(|v| v[3]).collect(),
+            _ => file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect(),
+        };
         // As many columns as make the biggest cells in the space (8 × 32 in a tall column, like
         // MagicaVoxel).
         let avail = ui.available_size() - egui::vec2(2.0, 4.0);
@@ -317,7 +321,11 @@ impl MirrorApp {
             let k = i - 1;
             let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % cols) as f32 * size, (k / cols) as f32 * size), egui::vec2(size, size));
             let c = file.palette[i];
-            painter.rect_filled(cell.shrink(0.5), 1.0, Color32::from_rgb(c[0], c[1], c[2]));
+            let mut fill = Color32::from_rgb(c[0], c[1], c[2]);
+            if self.pal.mask && !used.contains(&(i as u8)) {
+                fill = fill.gamma_multiply(0.15);
+            }
+            painter.rect_filled(cell.shrink(0.5), 1.0, fill);
             // A corner mark for materials other than diffuse.
             let ty = file.materials.get(&(i as i32)).and_then(|m| m.get("_type")).map(|t| t.as_str()).unwrap_or("_diffuse");
             let mark = match ty {
@@ -338,35 +346,32 @@ impl MirrorApp {
             }
             if self.editor.color as usize == i {
                 painter.rect_stroke(cell.shrink(0.5), 1.0, egui::Stroke::new(2.0, theme::INK), egui::StrokeKind::Inside);
+            } else if self.pal.sel.contains(&(i as u8)) {
+                // Other selected colours: a thinner outline.
+                painter.rect_stroke(cell.shrink(0.5), 1.0, egui::Stroke::new(1.2, theme::LIVE), egui::StrokeKind::Inside);
             }
         }
-        // Left or right click picks a colour; right click also opens Copy / Paste.
-        if response.clicked() || response.secondary_clicked() {
-            picked = response.interact_pointer_pos().and_then(cell_at).map(|i| i as u8);
+        // Click picks a colour (Shift: a run, Ctrl: add or take out); right click opens the menu
+        // (on a colour not selected, it picks it first).
+        let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        if response.clicked() {
+            picked = response.interact_pointer_pos().and_then(cell_at).map(|i| (i as u8, shift, ctrl));
         }
-        if let Some(i) = picked {
-            self.editor.color = i;
-            self.editor.seal_palette();
+        if response.secondary_clicked() {
+            if let Some(i) = response.interact_pointer_pos().and_then(cell_at).map(|i| i as u8) {
+                if !self.palette_targets().contains(&i) {
+                    picked = Some((i, false, false));
+                }
+            }
         }
-        let mut menu = None;
+        if let Some((i, shift, ctrl)) = picked {
+            self.palette_click(i, shift, ctrl);
+        }
         let response = match response.hover_pos().and_then(cell_at) {
-            Some(i) => response.on_hover_text(format!("Colour {i}{}", if used.contains(&(i as u8)) { "" } else { " (unused)" })),
+            Some(i) => response.on_hover_text(format!("Colour {i}{}. Shift/Ctrl + click: select several; right-click: menu", if used.contains(&(i as u8)) { "" } else { " (unused)" })),
             None => response,
         };
-        response.context_menu(|ui| {
-            if ui.add(egui::Button::new("Copy colour").shortcut_text("Ctrl+C")).clicked() {
-                menu = Some(crate::clip::Cmd::Copy);
-                ui.close();
-            }
-            if ui.add(egui::Button::new("Paste colour").shortcut_text("Ctrl+V")).clicked() {
-                menu = Some(crate::clip::Cmd::Paste);
-                ui.close();
-            }
-        });
-        if let Some(cmd) = menu {
-            let text = if cmd == crate::clip::Cmd::Paste { clipboard_text() } else { None };
-            self.clipboard(crate::clip::Area::Palette, cmd, text.as_deref());
-        }
+        response.context_menu(|ui| self.palette_menu(ui));
     }
 
     /// The selected palette colour: its RGB and material (the second column).
@@ -391,25 +396,18 @@ impl MirrorApp {
                 self.clipboard(Area::Palette, c, text.as_deref());
             }
         }
-        let file = &mut self.scene.as_mut().unwrap().baker.file;
         let i = self.editor.color as usize;
-        let mut color = file.palette[i];
-        let mut mat = file.materials.get(&(i as i32)).cloned().unwrap_or_default();
+        let (mut color, mut mat) = {
+            let file = &self.scene.as_ref().unwrap().baker.file;
+            (file.palette[i], file.materials.get(&(i as i32)).cloned().unwrap_or_default())
+        };
+        let n = self.palette_targets().len();
+        ui.label(theme::dim(if n > 1 { format!("Colour {i} ({n} selected: the menu's paste and sort act on all)") } else { format!("Colour {i}") }));
+        let mut changed = self.colour_editor(ui, &mut color);
+        ui.add_space(4.0);
         let ty = mat.get("_type").cloned().unwrap_or_else(|| "_diffuse".into());
-        let mut changed = false;
         let mut done = false;
         egui::Grid::new("material").num_columns(2).spacing([10.0, 6.0]).min_col_width(56.0).show(ui, |ui| {
-            ui.label(theme::dim(format!("Colour {i}")));
-            ui.horizontal(|ui| {
-                let mut rgb = [color[0], color[1], color[2]];
-                let r = ui.color_edit_button_srgb(&mut rgb).on_hover_text("Change this palette colour (saved with the .vox)");
-                if r.changed() {
-                    color = [rgb[0], rgb[1], rgb[2], color[3]];
-                    changed = true;
-                }
-                ui.label(theme::dim(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])));
-            });
-            ui.end_row();
             ui.label(theme::dim("Material"));
             let mut pick = ty.clone();
             let types = [("_diffuse", "Diffuse"), ("_metal", "Metal"), ("_glass", "Glass"), ("_emit", "Emit"), ("_blend", "Blend"), ("_media", "Cloud / media")];
@@ -555,10 +553,10 @@ impl MirrorApp {
         ui.label(RichText::new("Mode").text_style(egui::TextStyle::Heading));
         {
             let mut modes = vec![
-                (Brush::Geometry, icons::LINE_SEGMENT, "Geometry (L): lines, rectangles and circles"),
-                (Brush::Voxel, icons::SQUARE, "Voxel (V): a brush of any size, square or round, flat or solid. - and + change its size"),
-                (Brush::Face, icons::ARROW_FAT_LINES_UP, "Face (F): a flat face of the model; drag to pull it out (Attach) or push it in (Erase)"),
                 (Brush::Box, icons::CUBE, "Box (B): drag a flat box out on a face, corner to corner"),
+                (Brush::Face, icons::ARROW_FAT_LINES_UP, "Face (F): a flat face of the model; drag to pull it out (Attach) or push it in (Erase)"),
+                (Brush::Voxel, icons::SQUARE, "Voxel (V): a brush of any size, square or round, flat or solid. - and + change its size"),
+                (Brush::Geometry, icons::LINE_SEGMENT, "Geometry (L): lines, rectangles and circles"),
             ];
             if self.editor.clip.is_some() {
                 modes.push((Brush::Pattern, icons::STAMP, "Pattern (T): stamp the copied voxels (Ctrl+C, then Ctrl+V)"));
@@ -641,9 +639,8 @@ impl MirrorApp {
                 ui.label(theme::dim("Transform"));
                 {
                     let kinds = [
-                        (TransformKind::Move, icons::ARROWS_OUT_CARDINAL, "Move: drag across the face (Shift: along it; Ctrl: loop round the model's edges)"),
+                        (TransformKind::Move, icons::ARROWS_OUT_CARDINAL, "Move: drag across the face (Shift: along it). What goes past an edge comes back on the other side"),
                         (TransformKind::Scale, icons::ARROWS_OUT, "Scale: drag to stretch (Shift: from both sides)"),
-                        (TransformKind::Wrap, icons::REPEAT, "Wrap: drag to shift, wrapping round the model's edges (Shift: along the face)"),
                         (TransformKind::Rotate, icons::ARROW_CLOCKWISE, "Rotate: drag round to turn a quarter at a time about the face's axis"),
                     ];
                     if let Some(i) = button_rows(ui, kinds.iter().map(|(k, g, tip)| btn(*g, *tip).on(o.transform == *k)).collect()) {
