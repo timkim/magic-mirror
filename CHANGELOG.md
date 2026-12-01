@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.4
+
+- Renaming a layer is a small field right over the layer's name on the timeline (Enter or a
+  click elsewhere renames, Esc cancels), instead of a box in the middle of the window.
+
 ## 0.8.3
 
 - Removing a layer deletes its objects with it (Ctrl+Z brings them back).

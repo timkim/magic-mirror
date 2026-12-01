@@ -75,8 +75,9 @@ pub struct State {
     reveal: Option<RowKey>,
     /// The rows' scroll offset last frame.
     scroll_y: f32,
-    /// A layer being renamed: its id, the name typed so far, and whether to focus the box.
-    pub rename: Option<(i32, String, bool)>,
+    /// A layer being renamed: its id, the name typed so far, whether to focus the field, and
+    /// where its row is on screen (the field goes over the row's name).
+    pub rename: Option<(i32, String, bool, Pos2)>,
     /// The view follows the camera keys when the frame changes. Off: move the view freely while
     /// editing (renders and exports still use the keys).
     pub camera_follow: bool,
@@ -443,7 +444,7 @@ impl MirrorApp {
                 }
                 Action::Seek(f) => self.set_time(f),
                 Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
-                Action::StartRename(id, name) => self.tl.rename = Some((id, name, true)),
+                Action::StartRename(id, name, at) => self.tl.rename = Some((id, name, true, at)),
                 Action::RemoveLayer(id) => self.remove_layer(id),
                 Action::LayerHere(id) => self.move_selected_to_layer(id),
                 Action::Enter(n) => {
@@ -738,7 +739,7 @@ impl MirrorApp {
         if let RowKey::Layer(id) = row.key {
             resp.context_menu(|ui| {
                 if ui.button("Rename\u{2026}").clicked() {
-                    actions.push(Action::StartRename(id, row.name.clone()));
+                    actions.push(Action::StartRename(id, row.name.clone(), Pos2::new(rect.left() + 40.0, rect.top())));
                     ui.close();
                 }
                 ui.separator();
@@ -851,7 +852,7 @@ enum Action {
     /// Set the ease of the selected keys (and this one, the key right-clicked).
     Ease(RowKey, i32, &'static str),
     /// Open the rename box for a layer (with its current name).
-    StartRename(i32, String),
+    StartRename(i32, String, Pos2),
     RemoveLayer(i32),
     /// Move the selected objects onto this layer.
     LayerHere(i32),
@@ -873,38 +874,37 @@ impl MirrorApp {
         self.graph_changed(false);
     }
 
-    /// The Rename layer box: Enter or Rename applies, Esc or Cancel closes.
+    /// Renaming a layer: a small field over its row's name. Enter (or a click elsewhere)
+    /// renames, Esc cancels.
     fn rename_window(&mut self, ctx: &egui::Context) {
-        let Some((id, mut name, focus)) = self.tl.rename.take() else { return };
-        let mut keep = true;
-        let mut apply = false;
-        egui::Window::new("Rename layer").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0).margin(egui::vec2(8.0, 6.0)));
-            if focus {
-                r.request_focus();
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                apply = true;
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                keep = false;
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Rename").clicked() {
-                    apply = true;
+        let Some((id, mut name, focus, at)) = self.tl.rename.take() else { return };
+        let mut done = None;
+        let area = egui::Area::new(egui::Id::unique("layer-rename")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0).margin(egui::vec2(6.0, 3.0)));
+                if focus {
+                    r.request_focus();
                 }
-                if ui.button("Cancel").clicked() {
-                    keep = false;
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = Some(false);
+                } else if r.lost_focus() {
+                    done = Some(true);
                 }
             });
         });
-        if apply {
-            let n = name.trim().to_string();
-            if !n.is_empty() {
-                self.rename_layer(id, &n);
+        let outside = ctx.input(|i| i.pointer.any_pressed()) && !area.response.rect.contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
+        if outside && done.is_none() {
+            done = Some(true);
+        }
+        match done {
+            Some(true) => {
+                let n = name.trim().to_string();
+                if !n.is_empty() {
+                    self.rename_layer(id, &n);
+                }
             }
-        } else if keep {
-            self.tl.rename = Some((id, name, false));
+            Some(false) => {}
+            None => self.tl.rename = Some((id, name, false, at)),
         }
     }
 
