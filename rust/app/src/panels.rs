@@ -908,7 +908,8 @@ impl MirrorApp {
                 if focus == self.editor.focus && ctrl {
                     self.editor.select_toggle(node);
                 } else if focus == self.editor.focus && shift {
-                    self.editor.select_add(node);
+                    let sibs = self.scene.as_ref().map(|s| crate::objects::children_at(&s.baker.file, &focus)).unwrap_or_default();
+                    self.editor.select_range(&sibs, node);
                 } else {
                     self.editor.focus = focus;
                     self.editor.select_only(Some(node));

@@ -75,6 +75,8 @@ pub struct State {
     reveal: Option<RowKey>,
     /// The rows' scroll offset last frame.
     scroll_y: f32,
+    /// A layer being renamed: its id, the name typed so far, and whether to focus the box.
+    pub rename: Option<(i32, String, bool)>,
     /// The view follows the camera keys when the frame changes. Off: move the view freely while
     /// editing (renders and exports still use the keys).
     pub camera_follow: bool,
@@ -84,7 +86,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, camera_follow: true, last_editing: None }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, rename: None, camera_follow: true, last_editing: None }
     }
 }
 
@@ -358,6 +360,7 @@ impl MirrorApp {
         if add_layer {
             self.add_layer();
         }
+        self.rename_window(ui.ctx());
         if let Some(z) = new_zoom {
             // Keep the playhead where it is on screen (applied from the next frame).
             let t = self.time as f32;
@@ -440,7 +443,7 @@ impl MirrorApp {
                 }
                 Action::Seek(f) => self.set_time(f),
                 Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
-                Action::RenameLayer(id, name) => self.rename_layer(id, &name),
+                Action::StartRename(id, name) => self.tl.rename = Some((id, name, true)),
                 Action::RemoveLayer(id) => self.remove_layer(id),
                 Action::LayerHere(id) => self.move_selected_to_layer(id),
                 Action::Enter(n) => {
@@ -536,7 +539,10 @@ impl MirrorApp {
                     } else if ctrl {
                         self.editor.select_toggle(n);
                     } else if shift {
-                        self.editor.select_add(n);
+                        // Shift: everything from the last one clicked to this one, in the
+                        // timeline's order.
+                        let sibs = self.scene.as_ref().map(|s| crate::objects::children_at(&s.baker.file, &self.editor.focus)).unwrap_or_default();
+                        self.editor.select_range(&sibs, n);
                     } else {
                         self.editor.select_only(Some(n));
                     }
@@ -730,18 +736,9 @@ impl MirrorApp {
         }
         // Right-click a layer: rename, remove, or move the selected objects onto it.
         if let RowKey::Layer(id) = row.key {
-            let name_id = ui.make_persistent_id("timeline").with(("layer-name", id));
-            if resp.secondary_clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(name_id, row.name.clone()));
-            }
-            // (Stays open while typing the name: closes on a click outside or a button.)
-            egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                ui.label(egui::RichText::new("Name").color(theme::DIM).size(11.0));
-                let mut name: String = ui.ctx().data(|d| d.get_temp(name_id)).unwrap_or_else(|| row.name.clone());
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0));
-                ui.ctx().data_mut(|d| d.insert_temp(name_id, name.clone()));
-                if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Rename").clicked() {
-                    actions.push(Action::RenameLayer(id, name.trim().to_string()));
+            resp.context_menu(|ui| {
+                if ui.button("Rename\u{2026}").clicked() {
+                    actions.push(Action::StartRename(id, row.name.clone()));
                     ui.close();
                 }
                 ui.separator();
@@ -749,7 +746,7 @@ impl MirrorApp {
                     actions.push(Action::LayerHere(id));
                     ui.close();
                 }
-                if ui.button("Remove layer").on_hover_text("Its objects move to the nearest layer above it (or below); Ctrl+Z undoes").clicked() {
+                if ui.button("Remove layer").on_hover_text("Deletes the layer's objects with it; Ctrl+Z brings them back").clicked() {
                     actions.push(Action::RemoveLayer(id));
                     ui.close();
                 }
@@ -853,7 +850,8 @@ enum Action {
     KeyDrop,
     /// Set the ease of the selected keys (and this one, the key right-clicked).
     Ease(RowKey, i32, &'static str),
-    RenameLayer(i32, String),
+    /// Open the rename box for a layer (with its current name).
+    StartRename(i32, String),
     RemoveLayer(i32),
     /// Move the selected objects onto this layer.
     LayerHere(i32),
@@ -873,6 +871,41 @@ impl MirrorApp {
         f(&mut s.baker.file, time);
         self.editor.commit_graph(snap, &s.baker.file);
         self.graph_changed(false);
+    }
+
+    /// The Rename layer box: Enter or Rename applies, Esc or Cancel closes.
+    fn rename_window(&mut self, ctx: &egui::Context) {
+        let Some((id, mut name, focus)) = self.tl.rename.take() else { return };
+        let mut keep = true;
+        let mut apply = false;
+        egui::Window::new("Rename layer").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0).margin(egui::vec2(8.0, 6.0)));
+            if focus {
+                r.request_focus();
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                apply = true;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                keep = false;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Rename").clicked() {
+                    apply = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
+        });
+        if apply {
+            let n = name.trim().to_string();
+            if !n.is_empty() {
+                self.rename_layer(id, &n);
+            }
+        } else if keep {
+            self.tl.rename = Some((id, name, false));
+        }
     }
 
     /// How a key moves to the next: camera keys default to "smooth", object keys to "linear".

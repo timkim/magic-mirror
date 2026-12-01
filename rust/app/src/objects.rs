@@ -691,22 +691,18 @@ pub fn rename_layer(file: &mut VoxFile, id: i32, name: &str) {
     layer_dict(file, id).insert("_name".into(), name.into());
 }
 
-/// Stop using a layer: its top-level objects move to the nearest layer in use above it in the
-/// list (else below), and it loses its name and hidden flag. Returns where they went, or None
-/// when it's the only layer in use.
-pub fn remove_layer(file: &mut VoxFile, id: i32) -> Option<i32> {
-    let used = layers_in_use(file);
-    let target = used.iter().rev().find(|&&l| l < id).or_else(|| used.iter().find(|&&l| l > id)).copied()?;
-    for c in children_at(file, &[]) {
-        if matches!(file.nodes.get(&c), Some(Node::Transform { layer, .. }) if *layer == id) {
-            set_layer(file, c, target);
-        }
+/// Stop using a layer, deleting the objects on it; it loses its name and hidden flag. Returns
+/// how many top-level objects went with it.
+pub fn remove_layer(file: &mut VoxFile, id: i32) -> usize {
+    let on: Vec<i32> = children_at(file, &[]).into_iter().filter(|c| matches!(file.nodes.get(c), Some(Node::Transform { layer, .. }) if *layer == id)).collect();
+    for &c in &on {
+        delete(file, &[c]);
     }
     let d = layer_dict(file, id);
     d.remove("_name");
     d.remove("_hidden");
     file.hidden_layers.retain(|&l| l != id);
-    Some(target)
+    on.len()
 }
 
 pub fn set_layer_hidden(file: &mut VoxFile, layer: i32, hidden: bool) {
@@ -1165,12 +1161,13 @@ mod layer_tests {
         let id = add_layer(&mut file).unwrap();
         assert!(!used.contains(&id));
         assert_eq!(layers_in_use(&file).len(), used.len() + 1);
-        // Move an object onto the new layer, then remove the layer: it goes back to a used one.
+        // Move an object onto the new layer, then remove the layer: the object goes with it.
         let obj = children_at(&file, &[])[0];
         set_layer(&mut file, obj, id);
-        let target = remove_layer(&mut file, id).unwrap();
-        assert_ne!(target, id);
-        assert!(matches!(file.nodes.get(&obj), Some(Node::Transform { layer, .. }) if *layer == target));
+        let n = children_at(&file, &[]).len();
+        assert_eq!(remove_layer(&mut file, id), 1);
+        assert!(!children_at(&file, &[]).contains(&obj));
+        assert_eq!(children_at(&file, &[]).len(), n - 1);
         assert_eq!(layers_in_use(&file), used);
         // All 16 in use: no more.
         for _ in 0..16 {

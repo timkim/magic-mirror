@@ -2167,6 +2167,20 @@ impl Editor {
         }
     }
 
+    /// Shift + click: everything in `sibs` from the last one clicked to `node` (which ends up
+    /// the last one clicked), added to the selection.
+    pub fn select_range(&mut self, sibs: &[i32], node: i32) {
+        let from = self.selected.and_then(|a| sibs.iter().position(|&c| c == a));
+        if let (Some(a), Some(b)) = (from, sibs.iter().position(|&c| c == node)) {
+            for &c in &sibs[a.min(b)..=a.max(b)] {
+                if c != node {
+                    self.select_add(c);
+                }
+            }
+        }
+        self.select_add(node);
+    }
+
     /// Ctrl + click: add it, or take it out if it's already selected.
     pub fn select_toggle(&mut self, node: i32) {
         if self.selected == Some(node) {
