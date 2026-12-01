@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- In edit mode, Left and Right shift the voxels the other way round.
+
 ## 0.8.0
 
 - Ungrouping a group that has keys of its own merges its motion into its objects' keys: keys
