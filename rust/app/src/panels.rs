@@ -96,8 +96,12 @@ impl MirrorApp {
                 self.pick_file();
             }
             let has = self.scene.is_some();
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::FLOPPY_DISK).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save (Ctrl+S). Ctrl+Shift+S saves as a new file.").clicked() {
+            let over = self.scene.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::FLOPPY_DISK).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(format!("Save over {over} (Ctrl+S)")).clicked() {
                 self.save(false);
+            }
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::FILE_PLUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save as a new file\u{2026} (Ctrl+Shift+S). Magic Mirror then works on the new file; the original is left as it was.").clicked() {
+                self.save(true);
             }
             if let Some(s) = &self.scene {
                 let name = if self.unsaved() { format!("{} •", s.name) } else { s.name.clone() };

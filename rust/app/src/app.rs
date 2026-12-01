@@ -422,7 +422,7 @@ impl MirrorApp {
         self.layers_dirty = false;
         self.keys_dirty = false;
         let name = scene.name.clone();
-        self.say(format!("Saved {name}"));
+        self.say(if as_new { format!("Saved as {name}: you're working on {name} now") } else { format!("Saved {name}") });
         true
     }
 
