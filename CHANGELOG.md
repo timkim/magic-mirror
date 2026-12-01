@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.4
+
+- Copying palette colours copies every selected colour (with materials). Pasting puts one
+  copied colour onto every selected colour; several go onto as many selected colours in order,
+  or else as a run from the first selected colour, keeping their spacing. The pasted colours
+  are selected afterwards. Ctrl+C / Ctrl+V over the palette and the menu do the same.
+- The grid on selected voxels is a light grey instead of white.
+
 ## 0.7.3
 
 - Drag a box across the palette to select the colours in it (Shift or Ctrl: add to the

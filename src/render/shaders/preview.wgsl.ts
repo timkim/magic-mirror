@@ -126,13 +126,13 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     let pw = pixelWorld(h.t);
     let edge = select(gridLine(uv, pw) * (1.0 - smoothstep(0.12, 0.35, pw)), 0.0, (hide & 4u) != 0u);
     col *= 1.0 - 0.35 * edge;
-    // Selected voxels: their own colour, outlined by a white grid on every voxel (always, even
+    // Selected voxels: their own colour, outlined by an off-white grid on every voxel (always, even
     // with Edges off).
     if (selected(cell + vec3i(P.gridOrigin.xyz))) {
       // Far away, where the lines would merge, a light tint shows the selection instead.
       let far = smoothstep(0.2, 0.45, pw);
       let line = gridLine(uv, pw * 1.2);
-      col = mix(col, vec3f(1.0), 0.9 * line * (1.0 - far) + 0.3 * far);
+      col = mix(col, vec3f(0.82), 0.9 * line * (1.0 - far) + 0.3 * far);
     }
     if (F.hi.w > 0.5) {
       let wc = vec3f(cell) + P.gridOrigin.xyz;

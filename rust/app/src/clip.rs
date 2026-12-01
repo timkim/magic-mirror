@@ -34,7 +34,9 @@ pub enum Last {
 #[derive(Default)]
 pub struct Clips {
     pub objects: Option<Fragment>,
-    pub colour: Option<([u8; 4], Option<Dict>)>,
+    /// Copied palette colours with their materials, by offset from the first one copied (a run
+    /// keeps its gaps when pasted).
+    pub colours: Vec<(u8, [u8; 4], Option<Dict>)>,
     pub last: Option<Last>,
     /// The area under the mouse last frame, and the one being found this frame.
     pub area: Area,
@@ -207,33 +209,44 @@ impl MirrorApp {
 
     // ---- Palette ----
 
+    /// Copy the selected palette colours (and their materials).
     pub fn copy_colour(&mut self) {
         let Some(s) = &self.scene else { return };
-        let i = self.editor.color as usize;
-        let c = s.baker.file.palette[i];
-        let m = s.baker.file.materials.get(&(i as i32)).cloned();
-        self.clips.colour = Some((c, m));
-        self.clips.outgoing = Some(hex(c));
-        self.say(format!("Copied colour {i} ({}) and its material", hex(c)));
+        let targets = self.palette_targets();
+        let first = targets[0];
+        self.clips.colours = targets.iter().map(|&i| (i - first, s.baker.file.palette[i as usize], s.baker.file.materials.get(&(i as i32)).cloned())).collect();
+        self.clips.outgoing = Some(self.clips.colours.iter().map(|c| hex(c.1)).collect::<Vec<_>>().join(" "));
+        let n = targets.len();
+        self.say(if n == 1 { format!("Copied colour {first} ({}) and its material", hex(self.clips.colours[0].1)) } else { format!("Copied {n} colours and their materials") });
     }
 
-    /// Paste onto the selected palette entry: the copied colour and material, or a colour typed
-    /// elsewhere (#rrggbb) with the entry's material kept.
+    /// Paste onto the selected palette colours. One copied colour goes onto every selected one;
+    /// several go onto the same number of selected colours in order, or else as a run from the
+    /// first selected one (keeping their spacing). A colour typed elsewhere (#rrggbb) goes onto
+    /// every selected colour, keeping their materials.
     pub fn paste_colour(&mut self, text: Option<&str>) {
-        let i = self.editor.color as usize;
-        let Some(s) = &mut self.scene else { return };
-        let from_text = text.and_then(parse_colour);
-        let (color, material) = match (&self.clips.colour, from_text) {
-            // The system clipboard still holds what we copied: take its material too.
-            (Some((c, m)), Some(rgb)) if rgb == [c[0], c[1], c[2]] => (*c, m.clone()),
-            (_, Some(rgb)) => ([rgb[0], rgb[1], rgb[2], s.baker.file.palette[i][3]], s.baker.file.materials.get(&(i as i32)).cloned()),
-            (Some((c, m)), None) => (*c, m.clone()),
-            (None, None) => return self.say("No colour copied yet"),
+        let targets = self.palette_targets();
+        let Some(s) = &self.scene else { return };
+        let file = &s.baker.file;
+        let copied = &self.clips.colours;
+        let from_text = text.and_then(parse_colour).filter(|rgb| copied.first().is_none_or(|c| *rgb != [c.1[0], c.1[1], c.1[2]]));
+        let entries: Vec<(u8, [u8; 4], Option<Dict>)> = if let Some(rgb) = from_text {
+            targets.iter().map(|&i| (i, [rgb[0], rgb[1], rgb[2], file.palette[i as usize][3]], file.materials.get(&(i as i32)).cloned())).collect()
+        } else if copied.is_empty() {
+            return self.say("No colour copied yet");
+        } else if copied.len() == 1 {
+            targets.iter().map(|&i| (i, copied[0].1, copied[0].2.clone())).collect()
+        } else if targets.len() == copied.len() {
+            targets.iter().zip(copied).map(|(&i, c)| (i, c.1, c.2.clone())).collect()
+        } else {
+            let start = targets[0] as usize;
+            copied.iter().filter(|c| start + (c.0 as usize) <= 255).map(|c| ((start + c.0 as usize) as u8, c.1, c.2.clone())).collect()
         };
-        self.editor.set_palette(&mut s.baker.file, i, color, material);
-        self.editor.seal_palette();
-        self.palette_changed();
-        self.say(format!("Pasted {} onto colour {i}", hex(color)));
+        let n = entries.len();
+        let landed: std::collections::BTreeSet<u8> = entries.iter().map(|e| e.0).collect();
+        self.set_palette_entries(entries);
+        self.pal.sel = landed;
+        self.say(format!("Pasted onto {n} colour{}", if n == 1 { "" } else { "s" }));
     }
 
     // ---- Camera ----

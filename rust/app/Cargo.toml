@@ -1,6 +1,6 @@
 [package]
 name = "magic-mirror"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2021"
 description = "Magic Mirror: MagicaVoxel-compatible voxel editor and path tracer"
 license = "MIT"
