@@ -308,7 +308,7 @@ impl MirrorApp {
             .unwrap();
         let size = size.max(6.0);
         let rows = 255usize.div_ceil(cols);
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(size * cols as f32, size * rows as f32), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(size * cols as f32, size * rows as f32), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         let mut picked = None;
         let cell_at = |p: egui::Pos2| -> Option<usize> {
@@ -367,6 +367,40 @@ impl MirrorApp {
         if let Some((i, shift, ctrl)) = picked {
             self.palette_click(i, shift, ctrl);
         }
+        // Drag a box across the palette to select the colours in it (Shift or Ctrl: add to the
+        // selection). The brush takes the colour the drag started on.
+        let grid_of = |i: u8| (((i - 1) as usize) % cols, ((i - 1) as usize) / cols);
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(i) = ui.input(|i| i.pointer.press_origin()).and_then(cell_at).map(|i| i as u8) {
+                let base = if shift || ctrl { self.palette_targets().into_iter().collect() } else { Default::default() };
+                self.pal.drag = Some((i, base));
+                self.editor.color = i;
+                self.pal.anchor = i;
+                self.editor.seal_palette();
+            }
+        }
+        if let (Some((start, base)), Some(p)) = (self.pal.drag.clone(), response.interact_pointer_pos()) {
+            let clamped = egui::pos2(p.x.clamp(rect.left(), rect.right() - 1.0), p.y.clamp(rect.top(), rect.bottom() - 1.0));
+            if let Some(end) = cell_at(clamped).map(|i| i as u8) {
+                let (a, b) = (grid_of(start), grid_of(end));
+                let (c0, c1, r0, r1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
+                let mut sel = base;
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        let k = r * cols + c;
+                        if k < 255 {
+                            sel.insert(k as u8 + 1);
+                        }
+                    }
+                }
+                self.pal.sel = sel;
+                let box_rect = egui::Rect::from_min_max(rect.min + egui::vec2(c0 as f32 * size, r0 as f32 * size), rect.min + egui::vec2((c1 + 1) as f32 * size, (r1 + 1) as f32 * size));
+                ui.painter().rect_stroke(box_rect, 1.0, egui::Stroke::new(1.5, theme::INK), egui::StrokeKind::Outside);
+            }
+        }
+        if response.drag_stopped() {
+            self.pal.drag = None;
+        }
         let response = match response.hover_pos().and_then(cell_at) {
             Some(i) => response.on_hover_text(format!("Colour {i}{}. Shift/Ctrl + click: select several; right-click: menu", if used.contains(&(i as u8)) { "" } else { " (unused)" })),
             None => response,
@@ -379,22 +413,6 @@ impl MirrorApp {
         if self.scene.is_none() {
             ui.label(theme::dim("Open a scene to edit its colours"));
             return;
-        }
-        {
-            use crate::clip::{Area, Cmd};
-            let mut cmd = None;
-            ui.horizontal(|ui| {
-                if icon(ui, icons::COPY, "Copy this colour and its material (Ctrl+C over the palette)", false).clicked() {
-                    cmd = Some(Cmd::Copy);
-                }
-                if icon(ui, icons::CLIPBOARD, "Paste a copied colour (and material) onto this one (Ctrl+V over the palette); #rrggbb text works too", false).clicked() {
-                    cmd = Some(Cmd::Paste);
-                }
-            });
-            if let Some(c) = cmd {
-                let text = if c == Cmd::Paste { clipboard_text() } else { None };
-                self.clipboard(Area::Palette, c, text.as_deref());
-            }
         }
         let i = self.editor.color as usize;
         let (mut color, mut mat) = {

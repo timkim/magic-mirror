@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.3
+
+- Drag a box across the palette to select the colours in it (Shift or Ctrl: add to the
+  selection).
+- The palette menu lists Copy / Paste material first, then Copy / Paste colour and material.
+- The copy / paste icons above the colour editor are gone (the palette menu and Ctrl+C / Ctrl+V
+  do the same).
+- The colour swatch opens Magic Mirror's own picker: a saturation / value square and hue bar,
+  with the same RGB or HSV sliders as the panel (switching one switches both).
+- Selected voxels keep their colour, outlined by a white grid (they were whitened). From far
+  away, where the grid would merge, they get a light tint instead.
+
 ## 0.7.2
 
 Palette and colour editing.

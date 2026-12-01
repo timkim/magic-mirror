@@ -34,6 +34,8 @@ pub struct PaletteUi {
     hsv_cache: Option<([u8; 3], [u8; 3])>,
     /// A copied material ("Copy material"): None inside means diffuse.
     pub material: Option<Option<Dict>>,
+    /// A drag across the palette: the cell it started on, and the selection before it.
+    pub drag: Option<(u8, BTreeSet<u8>)>,
 }
 
 pub fn code(c: [u8; 3]) -> String {
@@ -331,10 +333,10 @@ impl MirrorApp {
         item(ui, "Copy colour code", "Copy the colour as #rrggbb", true, MenuAct::CopyCode);
         item(ui, "Paste colour code", "Paste a colour code (#rrggbb or r, g, b) onto the selected colours, keeping their materials", true, MenuAct::PasteCode);
         ui.separator();
-        item(ui, "Copy colour and material", "Ctrl+C over the palette", true, MenuAct::CopyColour);
-        item(ui, "Paste colour and material", "Onto every selected colour (Ctrl+V over the palette pastes onto one)", self.clips.colour.is_some(), MenuAct::PasteColour);
         item(ui, "Copy material", "Just the material (type and settings), not the colour", true, MenuAct::CopyMaterial);
         item(ui, "Paste material", "Onto every selected colour, keeping their colours", self.pal.material.is_some(), MenuAct::PasteMaterial);
+        item(ui, "Copy colour and material", "Ctrl+C over the palette", true, MenuAct::CopyColour);
+        item(ui, "Paste colour and material", "Onto every selected colour (Ctrl+V over the palette pastes onto one)", self.clips.colour.is_some(), MenuAct::PasteColour);
         ui.separator();
         item(ui, "Select all", "Every palette colour", true, MenuAct::SelectAll);
         item(ui, "Select inverse", "The colours not selected", true, MenuAct::SelectInverse);
@@ -355,7 +357,8 @@ impl MirrorApp {
         }
     }
 
-    /// The colour row of the material editor: swatch, colour code, RGB/HSV sliders.
+    /// The colour row of the material editor: swatch (its picker follows the RGB / HSV
+    /// choice), colour code, RGB or HSV sliders.
     pub fn colour_editor(&mut self, ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
         let mut changed = false;
         let rgb = [color[0], color[1], color[2]];
@@ -364,11 +367,16 @@ impl MirrorApp {
             self.pal.code_for = Some(rgb);
         }
         ui.horizontal(|ui| {
-            let mut pick = rgb;
-            if ui.color_edit_button_srgb(&mut pick).on_hover_text("Pick a colour").changed() {
-                color[..3].copy_from_slice(&pick);
-                changed = true;
-            }
+            let swatch = ui.add(egui::Button::new("").fill(Color32::from_rgb(rgb[0], rgb[1], rgb[2])).min_size(egui::vec2(40.0, 22.0))).on_hover_text("Pick a colour");
+            egui::Popup::menu(&swatch).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.set_width(240.0);
+                if self.picker_2d(ui, color) {
+                    changed = true;
+                }
+                ui.separator();
+                self.mode_switch(ui);
+                changed |= self.channel_rows(ui, color);
+            });
             let r = ui.add(egui::TextEdit::singleline(&mut self.pal.code).desired_width(78.0).font(egui::TextStyle::Monospace)).on_hover_text("Colour code: type or paste #rrggbb (or r, g, b)");
             if r.changed() {
                 if let Some(c) = crate::clip::parse_colour(&self.pal.code) {
@@ -381,6 +389,77 @@ impl MirrorApp {
                 self.pal.code_for = None;
             }
         });
+        self.mode_switch(ui);
+        changed |= self.channel_rows(ui, color);
+        changed
+    }
+
+    /// A saturation / value square and a hue bar (HSV kept across drags, so hue survives grey).
+    fn picker_2d(&mut self, ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
+        let rgb = [color[0], color[1], color[2]];
+        let mut hsv = match self.pal.hsv_cache {
+            Some((from, h)) if from == rgb => h,
+            _ => to_hsv(rgb),
+        };
+        let mut moved = false;
+        let w = 240.0;
+        // The square: x saturation, y value (top bright).
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(w, w), egui::Sense::click_and_drag());
+        let n = 24;
+        let mut mesh = egui::Mesh::default();
+        for j in 0..=n {
+            for i in 0..=n {
+                let (sx, vy) = (i as f32 / n as f32, j as f32 / n as f32);
+                let c = from_hsv([hsv[0], (sx * 255.0) as u8, ((1.0 - vy) * 255.0) as u8]);
+                mesh.colored_vertex(rect.min + egui::vec2(sx * w, vy * w), Color32::from_rgb(c[0], c[1], c[2]));
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let a = (j * (n + 1) + i) as u32;
+                mesh.add_triangle(a, a + 1, a + n as u32 + 1);
+                mesh.add_triangle(a + 1, a + n as u32 + 2, a + n as u32 + 1);
+            }
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()) {
+            hsv[1] = (((p.x - rect.left()) / w).clamp(0.0, 1.0) * 255.0).round() as u8;
+            hsv[2] = ((1.0 - (p.y - rect.top()) / w).clamp(0.0, 1.0) * 255.0).round() as u8;
+            moved = true;
+        }
+        let dot = rect.min + egui::vec2(hsv[1] as f32 / 255.0 * w, (1.0 - hsv[2] as f32 / 255.0) * w);
+        ui.painter().circle_stroke(dot, 6.0, egui::Stroke::new(2.0, Color32::WHITE));
+        // The hue bar.
+        let (bar, r) = ui.allocate_exact_size(egui::vec2(w, 16.0), egui::Sense::click_and_drag());
+        let mut mesh = egui::Mesh::default();
+        for i in 0..=36 {
+            let t = i as f32 / 36.0;
+            let c = from_hsv([(t * 255.0) as u8, 255, 255]);
+            let c = Color32::from_rgb(c[0], c[1], c[2]);
+            mesh.colored_vertex(egui::pos2(bar.left() + t * w, bar.top()), c);
+            mesh.colored_vertex(egui::pos2(bar.left() + t * w, bar.bottom()), c);
+            if i > 0 {
+                let k = (i * 2) as u32;
+                mesh.add_triangle(k - 2, k - 1, k);
+                mesh.add_triangle(k - 1, k + 1, k);
+            }
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()) {
+            hsv[0] = (((p.x - bar.left()) / w).clamp(0.0, 1.0) * 255.0).round() as u8;
+            moved = true;
+        }
+        let x = bar.left() + hsv[0] as f32 / 255.0 * w;
+        ui.painter().rect_stroke(egui::Rect::from_center_size(egui::pos2(x, bar.center().y), egui::vec2(5.0, 18.0)), 1.0, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Middle);
+        if moved {
+            let out = from_hsv(hsv);
+            self.pal.hsv_cache = Some((out, hsv));
+            color[..3].copy_from_slice(&out);
+        }
+        moved
+    }
+
+    fn mode_switch(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (hsv, name) in [(false, "RGB"), (true, "HSV")] {
                 if ui.selectable_label(self.pal.hsv == hsv, name).clicked() {
@@ -388,6 +467,10 @@ impl MirrorApp {
                 }
             }
         });
+    }
+
+    /// R, G, B or H, S, V sliders, each with its number (0-255 or hex: click to switch).
+    fn channel_rows(&mut self, ui: &mut egui::Ui, color: &mut [u8; 4]) -> bool {
         let rgb = [color[0], color[1], color[2]];
         let mut vals = if self.pal.hsv {
             match self.pal.hsv_cache {
@@ -420,9 +503,8 @@ impl MirrorApp {
                 self.pal.hsv_cache = Some((out, vals));
             }
             color[..3].copy_from_slice(&out);
-            changed = true;
         }
-        changed
+        moved
     }
 }
 
