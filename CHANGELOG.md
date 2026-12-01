@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0
+
+- Ungrouping a group that has keys of its own merges its motion into its objects' keys: keys
+  at the group's and each object's frames, plus a key every frame where an ease (or rounding)
+  needs it, so nothing moves differently at any frame.
+- Eased object moves play the same in MagicaVoxel: saving writes a key every frame along an
+  eased move (marked `_baked`, which MagicaVoxel ignores). Magic Mirror drops those keys when it
+  opens the file, so the timeline still shows your keys and eases.
+- In edit mode the arrow keys shift the selection, or the whole model, one voxel (Shift: 10)
+  along the axis nearest the screen direction; Page Up / Down along z. It wraps round the
+  model's edges, like MagicaVoxel, and the selection moves with it.
+- The palette is laid out like MagicaVoxel's: colour 1 at the bottom left, rows going up.
+
 ## 0.7.4
 
 - Copying palette colours copies every selected colour (with materials). Pasting puts one

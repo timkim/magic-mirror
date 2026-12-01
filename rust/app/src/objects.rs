@@ -124,6 +124,52 @@ pub fn set_key_ease(file: &mut VoxFile, node: i32, frame: i32, ease: &str) -> bo
     true
 }
 
+/// MagicaVoxel moves objects linearly between keys, so for it an eased move is written as a
+/// key every frame (marked `_baked`, which MagicaVoxel ignores). Returns the file to save, or
+/// None when nothing eases.
+pub fn bake_eases(file: &VoxFile) -> Option<VoxFile> {
+    let eased = |frames: &[TransformFrame]| frames.iter().filter(|f| f.frame.is_some()).count() > 1 && frames.iter().any(|f| f.frame.is_some() && magic_prism::scene::frame_ease(f) != "linear");
+    if !file.nodes.values().any(|n| matches!(n, Node::Transform { frames, .. } if eased(frames))) {
+        return None;
+    }
+    let mut out = file.clone();
+    for n in out.nodes.values_mut() {
+        let Node::Transform { frames, .. } = n else { continue };
+        if !eased(frames) {
+            continue;
+        }
+        let mut keyed: Vec<TransformFrame> = frames.iter().filter(|f| f.frame.is_some()).cloned().collect();
+        keyed.sort_by_key(|f| f.frame);
+        let mut baked = vec![];
+        for w in keyed.windows(2) {
+            let (a, b) = (w[0].frame.unwrap(), w[1].frame.unwrap());
+            if magic_prism::scene::frame_ease(&w[0]) == "linear" {
+                continue;
+            }
+            for t in a + 1..b {
+                let (r, p) = magic_prism::scene::pose_at(&keyed, t);
+                let mut raw = Dict::new();
+                raw.insert("_baked".into(), "1".into());
+                baked.push(TransformFrame { rotation: r, translation: p, frame: Some(t), raw });
+            }
+        }
+        frames.extend(baked);
+        frames.sort_by_key(|f| f.frame);
+    }
+    Some(out)
+}
+
+/// Drop the keys `bake_eases` wrote (the eases they were made from are on the real keys).
+pub fn strip_baked(file: &mut VoxFile) {
+    for n in file.nodes.values_mut() {
+        if let Node::Transform { frames, .. } = n {
+            if frames.iter().any(|f| f.raw.contains_key("_baked")) && frames.iter().any(|f| !f.raw.contains_key("_baked")) {
+                frames.retain(|f| !f.raw.contains_key("_baked"));
+            }
+        }
+    }
+}
+
 /// Remove the key at `time`. Removing the last key leaves the object still, where it was.
 pub fn delete_key(file: &mut VoxFile, node: i32, time: i32) {
     let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) else { return };
@@ -379,33 +425,65 @@ pub fn group(file: &mut VoxFile, focus: &[i32], nodes: &[i32]) -> Option<i32> {
 }
 
 /// Take the objects out of the group at the end of `path` and drop the group, keeping them where
-/// they are: the group's position and rotation go into each object's keys. A group with its own
-/// keys can't be ungrouped this way (its motion would have to be merged into every object's).
-/// Returns the objects that were in it.
+/// they are: the group's position and rotation go into each object's keys. A group with keys of
+/// its own has its motion merged into every object's: keys at all the group's and the object's
+/// frames, plus a key every frame where either eases (so the motion stays exact and plays the
+/// same in MagicaVoxel). Returns the objects that were in it.
 pub fn ungroup(file: &mut VoxFile, path: &[i32]) -> Result<Vec<i32>, String> {
     let node = *path.last().ok_or("nothing selected")?;
     let parent = parent_group(file, path).ok_or("no parent group")?;
     let (grp, frame) = match file.nodes.get(&node) {
-        Some(Node::Transform { child, frames, .. }) if matches!(file.nodes.get(child), Some(Node::Group { .. })) => {
-            if frames.iter().any(|f| f.frame.is_some()) {
-                return Err("This group has keys of its own: remove them (or move the keys onto its objects) before ungrouping".into());
-            }
-            (*child, frames[0].clone())
-        }
+        Some(Node::Transform { child, frames, .. }) if matches!(file.nodes.get(child), Some(Node::Group { .. })) => (*child, frames[0].clone()),
         _ => return Err("Not a group".into()),
     };
     let kids = match file.nodes.get(&grp) {
         Some(Node::Group { children, .. }) => children.clone(),
         _ => vec![],
     };
-    for &k in &kids {
-        if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&k) {
-            for f in frames.iter_mut() {
-                let t = apply(&frame.rotation, f.translation);
-                f.translation = [t[0] + frame.translation[0], t[1] + frame.translation[1], t[2] + frame.translation[2]];
-                f.rotation = mul_rot(&frame.rotation, &f.rotation);
-                if f.translation != [0; 3] {
-                    f.raw.insert("_t".into(), format!("{} {} {}", f.translation[0], f.translation[1], f.translation[2]));
+    if is_animated(file, node) {
+        let Some(Node::Transform { frames: gframes, .. }) = file.nodes.get(&node).cloned() else { unreachable!() };
+        for &k in &kids {
+            let Some(Node::Transform { frames: kframes, .. }) = file.nodes.get(&k).cloned() else { continue };
+            let mut times: Vec<i32> = gframes.iter().chain(kframes.iter()).filter_map(|f| f.frame).collect();
+            times.sort();
+            times.dedup();
+            // Where either side eases (or either has a key) between two times, key every frame.
+            let eased = |frames: &[TransformFrame], a: i32| {
+                let keyed: Vec<&TransformFrame> = frames.iter().filter(|f| f.frame.is_some()).collect();
+                keyed.iter().rev().find(|f| f.frame.unwrap() <= a).is_some_and(|f| magic_prism::scene::frame_ease(f) != "linear" && keyed.iter().any(|g| g.frame.unwrap() > a))
+            };
+            let world = |t: i32| {
+                let (gr, gt) = magic_prism::scene::pose_at(&gframes, t);
+                let (kr, kt) = magic_prism::scene::pose_at(&kframes, t);
+                let p = apply(&gr, kt);
+                (mul_rot(&gr, &kr), [p[0] + gt[0], p[1] + gt[1], p[2] + gt[2]])
+            };
+            let mut all = vec![];
+            for (i, &a) in times.iter().enumerate() {
+                all.push(a);
+                if let Some(&b) = times.get(i + 1) {
+                    // Every frame between, where an ease or rounding means two keys wouldn't
+                    // play it exactly.
+                    let two = [world(a), world(b)];
+                    let frames: Vec<TransformFrame> = [a, b].iter().zip(two).map(|(&f, (r, t))| TransformFrame { rotation: r, translation: t, frame: Some(f), raw: Dict::new() }).collect();
+                    if eased(&gframes, a) || eased(&kframes, a) || (a + 1..b).any(|t| magic_prism::scene::pose_at(&frames, t).1 != world(t).1) {
+                        all.extend(a + 1..b);
+                    }
+                }
+            }
+            let keys: Vec<(i32, [i32; 3], Option<Rot3>)> = all.iter().map(|&t| (t, world(t).1, Some(world(t).0))).collect();
+            set_animation(file, k, &keys);
+        }
+    } else {
+        for &k in &kids {
+            if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&k) {
+                for f in frames.iter_mut() {
+                    let t = apply(&frame.rotation, f.translation);
+                    f.translation = [t[0] + frame.translation[0], t[1] + frame.translation[1], t[2] + frame.translation[2]];
+                    f.rotation = mul_rot(&frame.rotation, &f.rotation);
+                    if f.translation != [0; 3] {
+                        f.raw.insert("_t".into(), format!("{} {} {}", f.translation[0], f.translation[1], f.translation[2]));
+                    }
                 }
             }
         }
@@ -898,6 +976,37 @@ mod ease_tests {
         set_key_ease(&mut file, node, 0, "linear");
         assert_eq!(key_ease(&file, node, 0).as_deref(), Some("linear"));
     }
+
+    /// Baked eases play the same with every ease ignored (as MagicaVoxel plays them), survive a
+    /// save, and are dropped again on load.
+    #[test]
+    fn baked_eases_play_linearly_the_same() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = children_at(&file, &[]).into_iter().find(|&n| shape_of(&file, n).is_some()).unwrap();
+        set_animation(&mut file, node, &[(0, [0, 0, 0], None), (10, [100, 0, 0], None), (16, [100, 30, 0], None)]);
+        set_key_ease(&mut file, node, 0, "out");
+        set_key_ease(&mut file, node, 10, "hold");
+        let eased: Vec<[i32; 3]> = (0..=18).map(|t| pose(&file, node, t).unwrap().1).collect();
+        let baked = bake_eases(&file).unwrap();
+        let changes = magic_prism::vox_write::Changes { graph: true, ..Default::default() };
+        let saved = magic_prism::vox::parse(&magic_prism::vox_write::save(&bytes, &baked, &changes)).unwrap();
+        // MagicaVoxel: linear everywhere.
+        let mut linear = saved.clone();
+        if let Some(Node::Transform { frames, .. }) = linear.nodes.get_mut(&node) {
+            for f in frames.iter_mut() {
+                f.raw.remove("_ease");
+            }
+        }
+        for t in 0..=18 {
+            assert_eq!(pose(&linear, node, t).unwrap().1, eased[t as usize], "frame {t}");
+        }
+        let mut loaded = saved;
+        strip_baked(&mut loaded);
+        assert_eq!(key_frames(&loaded, node), vec![0, 10, 16]);
+        assert_eq!(key_ease(&loaded, node, 0).as_deref(), Some("out"));
+        assert!(bake_eases(&magic_prism::vox::parse(&bytes).unwrap()).is_none());
+    }
 }
 
 #[cfg(test)]
@@ -915,6 +1024,13 @@ mod ease_demo {
         set_animation(&mut file, node, &[(0, t, None), (30, [t[0] - 40, t[1], t[2]], None)]);
         let changes = magic_prism::vox_write::Changes { graph: true, ..Default::default() };
         std::fs::write("/tmp/ease.vox", magic_prism::vox_write::save(&bytes, &file, &changes)).unwrap();
+        // The same with Ease out, as Magic Mirror saves it (baked for MagicaVoxel).
+        set_key_ease(&mut file, node, 0, "out");
+        let baked = bake_eases(&file).unwrap();
+        std::fs::write("/tmp/ease_out_baked.vox", magic_prism::vox_write::save(&bytes, &baked, &changes)).unwrap();
+        for t in [0, 5, 10, 15, 30] {
+            println!("frame {t}: x {}", pose(&file, node, t).unwrap().1[0]);
+        }
     }
 }
 
@@ -924,14 +1040,40 @@ mod group_tests {
     use magic_prism::scene::placements;
 
     fn world(file: &VoxFile) -> Vec<[i32; 3]> {
+        world_at(file, 0)
+    }
+
+    fn world_at(file: &VoxFile, t: i32) -> Vec<[i32; 3]> {
         let mut v = vec![];
-        for (_, p) in placements(file, 0) {
+        for (_, p) in placements(file, t) {
             for vx in &file.models[p.model].voxels {
                 v.push(magic_prism::scene::transform_voxel(file, &p, vx[0] as i32, vx[1] as i32, vx[2] as i32));
             }
         }
         v.sort();
         v
+    }
+
+    /// Ungrouping a group with keys (and an ease) merges its motion into its objects' keys:
+    /// every voxel is where it was at every frame.
+    #[test]
+    fn ungroup_keyed_group_keeps_motion() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let top = children_at(&file, &[]);
+        let picked = vec![top[0], top[top.len() - 1]];
+        // One object moves on its own too.
+        let p0 = pose(&file, picked[0], 0).unwrap().1;
+        set_animation(&mut file, picked[0], &[(0, p0, None), (12, [7, 3, 1], None)]);
+        let g = group(&mut file, &[], &picked).unwrap();
+        set_animation(&mut file, g, &[(0, [0, 0, 0], None), (10, [20, -4, 6], None), (20, [-5, 9, 0], Some([0, -1, 0, 1, 0, 0, 0, 0, 1]))]);
+        set_key_ease(&mut file, g, 10, "out");
+        let before: Vec<_> = (0..=24).map(|t| world_at(&file, t)).collect();
+        let kids = ungroup(&mut file, &[g]).unwrap();
+        assert_eq!(kids, picked);
+        for t in 0..=24 {
+            assert_eq!(world_at(&file, t), before[t as usize], "frame {t}");
+        }
     }
 
     /// Grouping and ungrouping keep every voxel in place, even with a moved and turned group.

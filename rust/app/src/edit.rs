@@ -251,6 +251,9 @@ pub enum Command {
     Loop(usize),
     /// Keep only the outer shell.
     Hollow,
+    /// Shift the selection (or, with none, the whole model) by this many cells, wrapping round
+    /// the model's edges (the arrow keys).
+    Shift([i32; 3]),
 }
 
 /// What a pointer is over while editing: the voxel hit and the face's outward normal, in model
@@ -1455,6 +1458,21 @@ impl Editor {
                 q[a] = (p[a] - 1).rem_euclid(size[a]);
                 (p, get(q))
             })),
+            Command::Shift(d) => {
+                let wrap = |p: [i32; 3]| [0, 1, 2].map(|i| p[i].rem_euclid(size[i]));
+                if sel.is_empty() {
+                    cells.extend(all().map(|p| (p, get(wrap([p[0] - d[0], p[1] - d[1], p[2] - d[2]])))));
+                } else {
+                    let mut out: HashMap<[i32; 3], u8> = sel.iter().map(|&p| (p, 0)).collect();
+                    for &p in sel {
+                        let c = get(p);
+                        if c != 0 {
+                            out.insert(wrap([p[0] + d[0], p[1] + d[1], p[2] + d[2]]), c);
+                        }
+                    }
+                    cells.extend(out);
+                }
+            }
             Command::Hollow => {
                 let solid = |p: [i32; 3]| (0..3).all(|i| p[i] >= 0 && p[i] < size[i]) && get(p) != 0;
                 cells.extend(all().filter(|&p| {
@@ -1478,6 +1496,11 @@ impl Editor {
         self.redo.clear();
         if cmd == Command::Clear {
             self.selection.clear();
+        }
+        if let Command::Shift(d) = cmd {
+            // The selection moves with what it holds.
+            self.selection = self.selection.iter().map(|p| [0, 1, 2].map(|i| (p[i] + d[i]).rem_euclid(size[i]))).collect();
+            self.version += 1;
         }
         self.after(baker, model, Some(([0; 3], [size[0] - 1, size[1] - 1, size[2] - 1])))
     }
@@ -2311,5 +2334,36 @@ mod multi_tests {
         assert_eq!(crate::objects::key_ease(&baker.file, node, 0).as_deref(), Some("linear"));
         assert!(matches!(ed.redo(&mut baker), Undone::Multi(_)));
         assert_eq!(crate::objects::key_ease(&baker.file, node, 0).as_deref(), Some("out"));
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::*;
+    use magic_prism::scene::SceneBaker;
+
+    /// Arrow-key shifts wrap round the model's edges; a selection moves with what it holds.
+    #[test]
+    fn shift_wraps_and_moves_the_selection() {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+        let node = crate::objects::children_at(&baker.file, &[]).into_iter().find(|&n| crate::objects::shape_of(&baker.file, n).is_some()).unwrap();
+        let mut ed = Editor::new();
+        ed.enter(&baker, node);
+        let e = ed.editing.as_ref().unwrap();
+        let (model, size) = (e.model, e.size);
+        let cells = |b: &SceneBaker| -> std::collections::BTreeMap<[i32; 3], u8> { b.file.models[model].voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])).collect() };
+        let before = cells(&baker);
+        ed.command(&mut baker, Command::Shift([1, 0, 0]));
+        let after = cells(&baker);
+        let expect: std::collections::BTreeMap<[i32; 3], u8> = before.iter().map(|(p, c)| ([(p[0] + 1).rem_euclid(size[0]), p[1], p[2]], *c)).collect();
+        assert_eq!(after, expect);
+        // A one-voxel selection moves one step along y, and stays selected.
+        let p = *after.keys().next().unwrap();
+        ed.selection = [p].into_iter().collect();
+        ed.command(&mut baker, Command::Shift([0, -1, 0]));
+        let q = [p[0], (p[1] - 1).rem_euclid(size[1]), p[2]];
+        assert!(ed.selection.contains(&q) && ed.selection.len() == 1);
+        assert_eq!(cells(&baker).get(&q), after.get(&p));
     }
 }

@@ -168,7 +168,9 @@ pub struct MirrorApp {
 fn load(path: &Path) -> Result<Loaded, String> {
     let t = Instant::now();
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file = magic_prism::vox::parse(&bytes)?;
+    let mut file = magic_prism::vox::parse(&bytes)?;
+    // Keys written for MagicaVoxel to play eases (see objects::bake_eases) aren't real keys.
+    crate::objects::strip_baked(&mut file);
     let frames = animation_length(&file);
     let outline = outliner::build(&file);
     let bounds = node_bounds(&file, 0);
@@ -384,7 +386,7 @@ impl MirrorApp {
             vox_settings::keys_to_vox(file, &keys, end);
         }
         let scene = self.scene.as_ref().unwrap();
-        let changes = Changes {
+        let mut changes = Changes {
             materials: self.materials_dirty,
             render_objects: self.keys_dirty,
             models: self.editor.changed_models.clone(),
@@ -393,7 +395,12 @@ impl MirrorApp {
             layers: self.layers_dirty,
             graph: self.editor.changed_graph,
         };
-        let bytes = vox_write::save(&scene.bytes, &scene.baker.file, &changes);
+        // Eased object moves get a key every frame for MagicaVoxel (it moves linearly).
+        let baked = crate::objects::bake_eases(&scene.baker.file);
+        if baked.is_some() {
+            changes.graph = true;
+        }
+        let bytes = vox_write::save(&scene.bytes, baked.as_ref().unwrap_or(&scene.baker.file), &changes);
         if let Err(e) = std::fs::write(&path, &bytes) {
             self.say(format!("Couldn't save: {e}"));
             return false;
@@ -1310,6 +1317,23 @@ impl MirrorApp {
         if self.editor.editing.is_some() {
             if (k(egui::Key::Delete) || k(egui::Key::Backspace)) && !self.editor.selection.is_empty() {
                 self.run_command(crate::edit::Command::Clear);
+            }
+            // Arrow keys (and Page Up / Down) shift the selection, or the whole model, one voxel
+            // (Shift: 10) along the axis nearest the screen direction, wrapping round its edges.
+            let yaw = self.settings.num("cam.yaw", -135.0).to_radians();
+            let (right, fwd) = ([-yaw.sin(), yaw.cos()], [-yaw.cos(), -yaw.sin()]);
+            let snap = |v: [f64; 2]| if v[0].abs() > v[1].abs() { [v[0].signum() as i32, 0, 0] } else { [0, v[1].signum() as i32, 0] };
+            let step = if shift { 10 } else { 1 };
+            let mut d = [0; 3];
+            for (key, dir) in [(egui::Key::ArrowRight, snap(right)), (egui::Key::ArrowLeft, snap([-right[0], -right[1]])), (egui::Key::ArrowUp, snap(fwd)), (egui::Key::ArrowDown, snap([-fwd[0], -fwd[1]])), (egui::Key::PageUp, [0, 0, 1]), (egui::Key::PageDown, [0, 0, -1])] {
+                if k(key) {
+                    for i in 0..3 {
+                        d[i] += dir[i] * step;
+                    }
+                }
+            }
+            if d != [0; 3] {
+                self.run_command(crate::edit::Command::Shift(d));
             }
             // MagicaVoxel's keys: A / E / P the actions, L / V / F / B / T the modes, M Marquee,
             // N Region Select, R Marquee Rect, - and + the Voxel brush size.
