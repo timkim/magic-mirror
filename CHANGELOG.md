@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.2
+
+Layers. MagicaVoxel always has 16 (0-15); the timeline lists the ones in use.
+
+- The layers button in the timeline's header brings the next unused layer into use, named
+  "Layer N" (until all 16 are used).
+- Right-click a layer row: rename it, move the selected objects onto it, or remove it. A
+  removed layer's objects move to the nearest layer in use above it (or below). Each is
+  undoable (removing is one step).
+
 ## 0.8.1
 
 - In edit mode, Left and Right shift the voxels the other way round.

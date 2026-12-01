@@ -340,8 +340,12 @@ impl MirrorApp {
         // Names-column header: the zoom.
         let mut new_zoom = None;
         let geo_zoom = self.tl.zoom;
+        let mut add_layer = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ruler.min + egui::vec2(6.0, 0.0), egui::vec2(NAMES - 12.0, 20.0))), |ui| {
             ui.horizontal_centered(|ui| {
+                if ui.add(egui::Button::new(egui::RichText::new(icons::STACK_PLUS).size(13.0)).frame(false)).on_hover_text("Add a layer (MagicaVoxel has 16). Right-click a layer to rename or remove it, or to move the selected objects onto it").clicked() {
+                    add_layer = true;
+                }
                 // Zoom into the frames (Ctrl + wheel over the keys does the same; Shift + wheel pans).
                 ui.label(egui::RichText::new(icons::MAGNIFYING_GLASS).size(12.0).color(theme::DIM)).on_hover_text("Zoom the timeline");
                 let mut z = geo_zoom;
@@ -351,6 +355,9 @@ impl MirrorApp {
                 }
             });
         });
+        if add_layer {
+            self.add_layer();
+        }
         if let Some(z) = new_zoom {
             // Keep the playhead where it is on screen (applied from the next frame).
             let t = self.time as f32;
@@ -433,6 +440,9 @@ impl MirrorApp {
                 }
                 Action::Seek(f) => self.set_time(f),
                 Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
+                Action::RenameLayer(id, name) => self.rename_layer(id, &name),
+                Action::RemoveLayer(id) => self.remove_layer(id),
+                Action::LayerHere(id) => self.move_selected_to_layer(id),
                 Action::Enter(n) => {
                     if let Some(s) = &self.scene {
                         self.editor.focus = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
@@ -718,6 +728,33 @@ impl MirrorApp {
             };
             resp.clone().on_hover_text(format!("Key at frame {f}{ease}: drag to move, Shift/Ctrl + click to select more, right-click to change the ease, Delete to remove"));
         }
+        // Right-click a layer: rename, remove, or move the selected objects onto it.
+        if let RowKey::Layer(id) = row.key {
+            let name_id = ui.make_persistent_id("timeline").with(("layer-name", id));
+            if resp.secondary_clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(name_id, row.name.clone()));
+            }
+            // (Stays open while typing the name: closes on a click outside or a button.)
+            egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                ui.label(egui::RichText::new("Name").color(theme::DIM).size(11.0));
+                let mut name: String = ui.ctx().data(|d| d.get_temp(name_id)).unwrap_or_else(|| row.name.clone());
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0));
+                ui.ctx().data_mut(|d| d.insert_temp(name_id, name.clone()));
+                if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Rename").clicked() {
+                    actions.push(Action::RenameLayer(id, name.trim().to_string()));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Move the selected objects here").clicked() {
+                    actions.push(Action::LayerHere(id));
+                    ui.close();
+                }
+                if ui.button("Remove layer").on_hover_text("Its objects move to the nearest layer above it (or below); Ctrl+Z undoes").clicked() {
+                    actions.push(Action::RemoveLayer(id));
+                    ui.close();
+                }
+            });
+        }
         // Right-click a key: how it moves to the next key (for every selected key).
         let menu_id = ui.make_persistent_id("timeline").with(("ease-menu", row.key));
         if resp.secondary_clicked() {
@@ -816,6 +853,10 @@ enum Action {
     KeyDrop,
     /// Set the ease of the selected keys (and this one, the key right-clicked).
     Ease(RowKey, i32, &'static str),
+    RenameLayer(i32, String),
+    RemoveLayer(i32),
+    /// Move the selected objects onto this layer.
+    LayerHere(i32),
 }
 
 fn ease_label(name: &str) -> &'static str {

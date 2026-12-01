@@ -300,6 +300,15 @@ enum Step {
     CameraSlots(Box<(CameraSlots, CameraSlots)>),
     /// Several steps made by one action, undone and redone together.
     Multi(Vec<Step>),
+    /// Layer names and hidden flags, before and after.
+    Layers(Box<(LayerState, LayerState)>),
+}
+
+/// The file's layers (LAYR dicts) and hidden layers.
+pub type LayerState = (Vec<(i32, magic_prism::vox::Dict)>, Vec<i32>);
+
+pub fn layer_state(file: &VoxFile) -> LayerState {
+    (file.layers.clone(), file.hidden_layers.clone())
 }
 
 /// MagicaVoxel's camera slots as the file holds them.
@@ -334,6 +343,7 @@ pub enum Undone {
     CameraSlots,
     /// What each step of a combined action did.
     Multi(Vec<Undone>),
+    Layers,
 }
 
 struct Active {
@@ -1768,6 +1778,15 @@ impl Editor {
     }
 
     /// Record a change of the camera keys as an undo step (no step when nothing changed).
+    /// Record a change to the layers as an undo step.
+    pub fn push_layers(&mut self, before: LayerState, after: LayerState) {
+        if before != after {
+            self.undo.push(Step::Layers(Box::new((before, after))));
+            self.redo.clear();
+            self.version += 1;
+        }
+    }
+
     /// How many steps there are to undo (to join the ones an action makes, with `join_since`).
     pub fn undo_len(&self) -> usize {
         self.undo.len()
@@ -1799,6 +1818,13 @@ impl Editor {
     fn step(&mut self, baker: &mut SceneBaker, s: &Step, forward: bool) -> Undone {
         match s {
             Step::CameraKeys(b) => Undone::CameraKeys(if forward { b.1.clone() } else { b.0.clone() }),
+            Step::Layers(b) => {
+                let (layers, hidden) = if forward { b.1.clone() } else { b.0.clone() };
+                baker.file.layers = layers;
+                baker.file.hidden_layers = hidden;
+                self.version += 1;
+                Undone::Layers
+            }
             Step::Multi(steps) => {
                 let order: Vec<&Step> = if forward { steps.iter().collect() } else { steps.iter().rev().collect() };
                 Undone::Multi(order.into_iter().map(|st| self.step(baker, st, forward)).collect())
