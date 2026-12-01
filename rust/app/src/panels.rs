@@ -312,14 +312,18 @@ impl MirrorApp {
         let painter = ui.painter_at(rect);
         let mut picked = None;
         let cell_at = |p: egui::Pos2| -> Option<usize> {
+            // Rows count up from the bottom, as in MagicaVoxel (colour 1 bottom-left).
             let (x, y) = (((p.x - rect.left()) / size).floor(), ((p.y - rect.top()) / size).floor());
-            let k = y as usize * cols + x as usize;
-            (x >= 0.0 && y >= 0.0 && (x as usize) < cols && k < 255).then_some(k + 1)
+            if x < 0.0 || y < 0.0 || x as usize >= cols || y as usize >= rows {
+                return None;
+            }
+            let k = (rows - 1 - y as usize) * cols + x as usize;
+            (k < 255).then_some(k + 1)
         };
         #[allow(clippy::needless_range_loop)]
         for i in 1..256usize {
             let k = i - 1;
-            let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % cols) as f32 * size, (k / cols) as f32 * size), egui::vec2(size, size));
+            let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % cols) as f32 * size, (rows - 1 - k / cols) as f32 * size), egui::vec2(size, size));
             let c = file.palette[i];
             let mut fill = Color32::from_rgb(c[0], c[1], c[2]);
             if self.pal.mask && !used.contains(&(i as u8)) {
@@ -394,7 +398,7 @@ impl MirrorApp {
                     }
                 }
                 self.pal.sel = sel;
-                let box_rect = egui::Rect::from_min_max(rect.min + egui::vec2(c0 as f32 * size, r0 as f32 * size), rect.min + egui::vec2((c1 + 1) as f32 * size, (r1 + 1) as f32 * size));
+                let box_rect = egui::Rect::from_min_max(rect.min + egui::vec2(c0 as f32 * size, (rows - 1 - r1) as f32 * size), rect.min + egui::vec2((c1 + 1) as f32 * size, (rows - r0) as f32 * size));
                 ui.painter().rect_stroke(box_rect, 1.0, egui::Stroke::new(1.5, theme::INK), egui::StrokeKind::Outside);
             }
         }
