@@ -1325,7 +1325,8 @@ impl MirrorApp {
             let snap = |v: [f64; 2]| if v[0].abs() > v[1].abs() { [v[0].signum() as i32, 0, 0] } else { [0, v[1].signum() as i32, 0] };
             let step = if shift { 10 } else { 1 };
             let mut d = [0; 3];
-            for (key, dir) in [(egui::Key::ArrowRight, snap(right)), (egui::Key::ArrowLeft, snap([-right[0], -right[1]])), (egui::Key::ArrowUp, snap(fwd)), (egui::Key::ArrowDown, snap([-fwd[0], -fwd[1]])), (egui::Key::PageUp, [0, 0, 1]), (egui::Key::PageDown, [0, 0, -1])] {
+            // (Left and right the other way round from object nudges, as asked after testing.)
+            for (key, dir) in [(egui::Key::ArrowRight, snap([-right[0], -right[1]])), (egui::Key::ArrowLeft, snap(right)), (egui::Key::ArrowUp, snap(fwd)), (egui::Key::ArrowDown, snap([-fwd[0], -fwd[1]])), (egui::Key::PageUp, [0, 0, 1]), (egui::Key::PageDown, [0, 0, -1])] {
                 if k(key) {
                     for i in 0..3 {
                         d[i] += dir[i] * step;
