@@ -18,6 +18,10 @@ const NAMES: f32 = 230.0;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RowKey {
     Camera,
+    /// The Lights layer, its lights (by index) and their properties (index into lights::PROPS).
+    Lights,
+    Light(usize),
+    LightProp(usize, u8),
     Layer(i32),
     Node(i32),
     /// The voxel keys (model frames) of an object, a row under it.
@@ -171,6 +175,7 @@ impl Cache {
 pub enum KeyValue {
     Object([i32; 3], magic_prism::vox::Rot3),
     Camera(serde_json::Value),
+    LightProp(magic_prism::lights::PropKey),
 }
 
 /// One visible row.
@@ -201,6 +206,30 @@ impl MirrorApp {
         let cam: Vec<i32> = self.camera_keys().iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
         rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None });
         let Some(s) = &self.scene else { return rows };
+        // The Lights layer: a row per light, and when a light is open, a row per property.
+        let lights = magic_prism::lights::from_settings(&self.settings);
+        if !lights.is_empty() {
+            let mut all: Vec<i32> = lights.iter().flat_map(|l| l.key_frames()).collect();
+            all.sort_unstable();
+            all.dedup();
+            let open = st.open.contains(&RowKey::Lights);
+            rows.push(Row { key: RowKey::Lights, depth: 0, name: "Lights".into(), keys: vec![], summary: if open { vec![] } else { all }, can_open: true, hidden: Some(!magic_prism::lights::layer_on(&self.settings)) });
+            if open {
+                for (i, l) in lights.iter().enumerate() {
+                    let lopen = st.open.contains(&RowKey::Light(i));
+                    let on = l.at(self.time as f64).on;
+                    rows.push(Row { key: RowKey::Light(i), depth: 1, name: l.name.clone(), keys: vec![], summary: l.key_frames(), can_open: true, hidden: Some(!on) });
+                    if lopen {
+                        for prop in l.props() {
+                            let pi = magic_prism::lights::PROPS.iter().position(|p| p.0 == prop).unwrap();
+                            let keys = l.keys.get(prop).map(|k| k.iter().map(|k| k.frame).collect()).unwrap_or_default();
+                            let label = if prop == "radius" && l.kind == magic_prism::lights::Kind::Directional { "Softness" } else { magic_prism::lights::PROPS[pi].1 };
+                            rows.push(Row { key: RowKey::LightProp(i, pi as u8), depth: 2, name: label.into(), keys, summary: vec![], can_open: false, hidden: None });
+                        }
+                    }
+                }
+            }
+        }
         let file = &s.baker.file;
         for (id, name, objects) in &c.layers {
             let open = st.open.contains(&RowKey::Layer(*id));
@@ -427,7 +456,7 @@ impl MirrorApp {
         ph.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(1.5, Color32::from_rgb(0xff, 0x5a, 0x4a)));
         ph.add(egui::Shape::convex_polygon(vec![Pos2::new(x - 5.0, area.top()), Pos2::new(x + 5.0, area.top()), Pos2::new(x, area.top() + 7.0)], Color32::from_rgb(0xff, 0x5a, 0x4a), Stroke::NONE));
 
-        if actions.iter().any(|a| matches!(a, Action::Select(_) | Action::SelectLayer(_) | Action::SelectCamera)) {
+        if actions.iter().any(|a| matches!(a, Action::Select(_) | Action::SelectLayer(_) | Action::SelectCamera | Action::SelectLight(_))) {
             self.tl.selected_here = true;
         }
         for a in actions {
@@ -443,6 +472,35 @@ impl MirrorApp {
                     self.tl.generation += 1;
                 }
                 Action::Seek(f) => self.set_time(f),
+                Action::LightsLayer(on) => self.set_lights_layer(on),
+                Action::LightOn(i, on) => {
+                    let mut lights = magic_prism::lights::from_settings(&self.settings);
+                    if let Some(l) = lights.get_mut(i) {
+                        l.write("on", self.time, vec![if on { 1.0 } else { 0.0 }]);
+                        self.set_lights(&lights);
+                    }
+                }
+                Action::SelectLight(i) => {
+                    self.light_sel = Some(i);
+                    self.tl.camera_selected = false;
+                    self.editor.editing = None;
+                    self.editor.select_only(None);
+                    self.folded.right = false;
+                    self.model_dirty = true;
+                }
+                Action::LightKey(i, pi, add) => {
+                    let prop = magic_prism::lights::PROPS[pi as usize].0;
+                    let mut lights = magic_prism::lights::from_settings(&self.settings);
+                    if let Some(l) = lights.get_mut(i) {
+                        if add {
+                            let v = l.at(self.time as f64).get(prop);
+                            l.put_key(prop, self.time, v);
+                        } else {
+                            l.remove_key(prop, self.time);
+                        }
+                        self.set_lights(&lights);
+                    }
+                }
                 Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
                 Action::StartRename(id, name, at) => self.tl.rename = Some((id, name, true, at)),
                 Action::RemoveLayer(id) => self.remove_layer(id),
@@ -495,6 +553,7 @@ impl MirrorApp {
                 }
                 Action::SelectCamera => {
                     self.tl.camera_selected = true;
+                    self.light_sel = None;
                     self.editor.editing = None;
                     self.editor.select_only(None);
                     self.model_dirty = true;
@@ -586,6 +645,8 @@ impl MirrorApp {
             RowKey::Camera => selected.is_empty(), // what + and − key when no object is selected
             RowKey::Layer(_) => false,
             RowKey::Voxels(n) => self.editor.editing.as_ref().is_some_and(|e| e.node == n),
+            RowKey::Light(i) | RowKey::LightProp(i, _) => self.light_sel == Some(i),
+            RowKey::Lights => false,
         };
         if sel {
             p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.18));
@@ -608,9 +669,17 @@ impl MirrorApp {
         if let Some(hidden) = row.hidden {
             let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
             p.text(r.center(), egui::Align2::CENTER_CENTER, if hidden { icons::EYE_SLASH } else { icons::EYE }, egui::FontId::proportional(13.0), if hidden { theme::DIM } else { theme::INK });
-            if ui.interact(r, ui.make_persistent_id("timeline").with(("eye", row.key)), Sense::click()).on_hover_text("Show or hide this layer").clicked() {
-                if let RowKey::Layer(id) = row.key {
-                    actions.push(Action::Hide(id, !hidden));
+            let tip = match row.key {
+                RowKey::Light(_) => "Switch this light on or off (keyed here once its On row has keys)",
+                RowKey::Lights => "Show or hide the Lights layer",
+                _ => "Show or hide this layer",
+            };
+            if ui.interact(r, ui.make_persistent_id("timeline").with(("eye", row.key)), Sense::click()).on_hover_text(tip).clicked() {
+                match row.key {
+                    RowKey::Layer(id) => actions.push(Action::Hide(id, !hidden)),
+                    RowKey::Lights => actions.push(Action::LightsLayer(hidden)),
+                    RowKey::Light(i) => actions.push(Action::LightOn(i, hidden)),
+                    _ => {}
                 }
             }
             x += 20.0;
@@ -631,8 +700,29 @@ impl MirrorApp {
             }
             x += 20.0;
         }
+        // A property row: a key button (filled when there's a key at this frame).
+        if let RowKey::LightProp(i, pi) = row.key {
+            let on = row.keys.contains(&time);
+            let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
+            let d = 4.5;
+            let c = r.center();
+            let pts = vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)];
+            if on {
+                p.add(egui::Shape::convex_polygon(pts, Color32::from_rgb(0xff, 0xe0, 0x60), Stroke::NONE));
+            } else {
+                p.add(egui::Shape::closed_line(pts, Stroke::new(1.2, if row.keys.is_empty() { theme::DIM } else { theme::INK })));
+            }
+            let tip = if on { "Remove this key" } else if row.keys.is_empty() { "Key this property here: from then on it animates, and changing it at another frame adds a key there" } else { "Key this property at this frame" };
+            if ui.interact(r, ui.make_persistent_id("timeline").with(("lkey", i, pi)), Sense::click()).on_hover_text(tip).clicked() {
+                actions.push(Action::LightKey(i, pi, !on));
+            }
+            x += 20.0;
+        }
         let (glyph, colour) = match row.key {
             RowKey::Camera => (icons::CAMERA, theme::LIVE),
+            RowKey::Lights => (icons::LIGHTBULB, theme::INK),
+            RowKey::Light(i) => (magic_prism::lights::from_settings(&self.settings).get(i).map(|l| crate::panels::light_glyph(l.kind)).unwrap_or(icons::LIGHTBULB), theme::DIM),
+            RowKey::LightProp(..) => ("", theme::DIM),
             RowKey::Layer(_) => (icons::STACK, theme::INK),
             RowKey::Node(_) => (if row.can_open { icons::FOLDER } else { icons::CUBE }, theme::DIM),
             RowKey::Voxels(_) => (icons::CUBE_FOCUS, theme::DIM),
@@ -641,7 +731,7 @@ impl MirrorApp {
         x += 18.0;
         // Previous-key and next-key arrows on the camera and object rows (keying is the + and −
         // on the bar above).
-        let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_) | RowKey::Voxels(_)) && !row.keys.is_empty());
+        let nav = matches!(row.key, RowKey::Camera) || (matches!(row.key, RowKey::Node(_) | RowKey::Voxels(_) | RowKey::LightProp(..)) && !row.keys.is_empty());
         // When the view has moved away from the camera keys, the camera row shows a button to go
         // back to them (+ keys the new view; changing frame drops it).
         let cam_off = row.key == RowKey::Camera && !row.keys.is_empty() && self.tl.camera_follow && self.camera_off_keys();
@@ -674,7 +764,7 @@ impl MirrorApp {
         }
         let name_clip = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(name_end, rect.bottom()));
         let label = row.name.clone();
-        let name_colour = if matches!(row.key, RowKey::Layer(_) | RowKey::Camera) { theme::INK } else { theme::INK.gamma_multiply(0.85) };
+        let name_colour = if matches!(row.key, RowKey::Layer(_) | RowKey::Camera | RowKey::Lights) { theme::INK } else { theme::INK.gamma_multiply(0.85) };
         ui.painter_at(name_clip).text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.0), name_colour);
         p.line_segment([Pos2::new(rect.left() + NAMES, rect.top()), Pos2::new(rect.left() + NAMES, rect.bottom())], Stroke::new(1.0, theme::RULE));
         // Track side: ticks for what's inside, diamonds for the row's own keys.
@@ -690,7 +780,7 @@ impl MirrorApp {
         let dragging = self.tl.key_drag.map(|d| d.1);
         // Keys whose ease isn't the row's default get a tiny drawing of the curve after them.
         let default_ease = if row.key == RowKey::Camera { "smooth" } else { "linear" };
-        let eases: Vec<Option<String>> = if dense || matches!(row.key, RowKey::Voxels(_)) { vec![] } else { row.keys.iter().map(|&f| self.key_ease(row.key, f).filter(|e| e != default_ease)).collect() };
+        let eases: Vec<Option<String>> = if dense || matches!(row.key, RowKey::Voxels(_) | RowKey::LightProp(_, 0)) { vec![] } else { row.keys.iter().map(|&f| self.key_ease(row.key, f).filter(|e| e != default_ease)).collect() };
         for (i, f) in row.keys.iter().enumerate() {
             let picked = self.tl.keys.contains(&(row.key, *f));
             let shown = if picked { f + dragging.unwrap_or(0) } else { *f };
@@ -705,7 +795,7 @@ impl MirrorApp {
                 tp.line_segment([c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)], Stroke::new(2.0, col));
             } else {
                 let d = if picked { 6.0 } else { 4.5 };
-                if matches!(row.key, RowKey::Voxels(_)) {
+                if matches!(row.key, RowKey::Voxels(_) | RowKey::LightProp(_, 0)) {
                     // Voxel keys are squares: the voxels hold from this frame to the next key.
                     let r = Rect::from_center_size(c, egui::vec2(d * 1.8, d * 1.8));
                     tp.rect(r, 1.0, col, Stroke::new(1.0, Color32::from_black_alpha(160)), egui::StrokeKind::Inside);
@@ -756,7 +846,7 @@ impl MirrorApp {
         // Right-click a key: how it moves to the next key (for every selected key).
         let menu_id = ui.make_persistent_id("timeline").with(("ease-menu", row.key));
         if resp.secondary_clicked() {
-            if let Some(f) = hit_key.filter(|_| !matches!(row.key, RowKey::Voxels(_))) {
+            if let Some(f) = hit_key.filter(|_| !matches!(row.key, RowKey::Voxels(_) | RowKey::LightProp(_, 0))) {
                 if !self.tl.keys.contains(&(row.key, f)) {
                     actions.push(Action::KeyPick(row.key, f, false));
                 }
@@ -816,6 +906,8 @@ impl MirrorApp {
                     RowKey::Camera => actions.push(Action::SelectCamera),
                     RowKey::Layer(id) => actions.push(Action::SelectLayer(id)),
                     RowKey::Voxels(n) => actions.push(Action::Select(n)),
+                    RowKey::Light(i) | RowKey::LightProp(i, _) => actions.push(Action::SelectLight(i)),
+                    RowKey::Lights => {}
                 }
                 // Double-click an object's name: go into it (edit a model, open a group).
                 if resp.double_clicked() && p.x <= track.left() {
@@ -856,6 +948,13 @@ enum Action {
     RemoveLayer(i32),
     /// Move the selected objects onto this layer.
     LayerHere(i32),
+    /// The Lights layer's eye (on or off).
+    LightsLayer(bool),
+    /// A light's eye: on or off at this frame.
+    LightOn(usize, bool),
+    SelectLight(usize),
+    /// Add (true) or remove a light property's key at this frame.
+    LightKey(usize, u8, bool),
 }
 
 fn ease_label(name: &str) -> &'static str {
@@ -914,6 +1013,11 @@ impl MirrorApp {
         match row {
             RowKey::Camera => self.camera_keys().iter().find(|k| k["frame"].as_f64() == Some(f as f64)).map(|k| k["ease"].as_str().unwrap_or("smooth").to_string()),
             RowKey::Node(n) => crate::objects::key_ease(&self.scene.as_ref()?.baker.file, n, f),
+            RowKey::LightProp(i, pi) => {
+                let lights = magic_prism::lights::from_settings(&self.settings);
+                let k = lights.get(i)?.keys.get(magic_prism::lights::PROPS[pi as usize].0)?.iter().find(|k| k.frame == f)?.clone();
+                Some(k.ease.unwrap_or_else(|| "linear".into()))
+            }
             _ => None,
         }
     }
@@ -944,11 +1048,30 @@ impl MirrorApp {
                 }
             });
         }
+        let lk: Vec<(usize, u8, i32)> = keys.iter().filter_map(|k| if let RowKey::LightProp(i, p) = k.0 { Some((i, p, k.1)) } else { None }).collect();
+        if !lk.is_empty() {
+            self.edit_light_keys(|l, p, f| {
+                if let Some(k) = l.keys.get_mut(p).and_then(|ks| ks.iter_mut().find(|k| k.frame == f)) {
+                    k.ease = (ease != "linear").then(|| ease.to_string());
+                }
+            }, &lk);
+        }
         // Camera and object keys change in one undo step.
         self.editor.join_since(undo_len);
-        let n = cam.len() + obj.len();
+        let n = cam.len() + obj.len() + lk.len();
         self.log.add("key", format!("Set the ease of {n} key{} to {ease} ({})", if n == 1 { "" } else { "s" }, keys.iter().map(|(r, f)| format!("{r:?}@{f}")).collect::<Vec<_>>().join(", ")));
         self.say(format!("{} for {n} key{}", ease_label(ease), if n == 1 { "" } else { "s" }));
+    }
+
+    /// Change some light property keys (light, property index, frame) in one go.
+    fn edit_light_keys(&mut self, mut f: impl FnMut(&mut magic_prism::lights::Light, &str, i32), keys: &[(usize, u8, i32)]) {
+        let mut lights = magic_prism::lights::from_settings(&self.settings);
+        for &(i, pi, fr) in keys {
+            if let Some(l) = lights.get_mut(i) {
+                f(l, magic_prism::lights::PROPS[pi as usize].0, fr);
+            }
+        }
+        self.set_lights(&lights);
     }
 
     /// Delete the selected keys (objects and camera).
@@ -973,6 +1096,10 @@ impl MirrorApp {
                 }
             });
         }
+        let lk: Vec<(usize, u8, i32)> = keys.iter().filter_map(|k| if let RowKey::LightProp(i, p) = k.0 { Some((i, p, k.1)) } else { None }).collect();
+        if !lk.is_empty() {
+            self.edit_light_keys(|l, p, f| l.remove_key(p, f), &lk);
+        }
         self.editor.join_since(undo_len);
         self.say(format!("Deleted {} key{}", keys.len(), if keys.len() == 1 { "" } else { "s" }));
     }
@@ -987,7 +1114,8 @@ impl MirrorApp {
             let v = match row {
                 RowKey::Camera => cam.iter().find(|k| k["frame"].as_f64() == Some(*f as f64)).cloned().map(KeyValue::Camera),
                 RowKey::Node(n) => crate::objects::key_value(&s.baker.file, *n, *f).map(|(t, r)| KeyValue::Object(t, r)),
-                RowKey::Layer(_) | RowKey::Voxels(_) => None,
+                RowKey::LightProp(i, pi) => magic_prism::lights::from_settings(&self.settings).get(*i).and_then(|l| l.keys.get(magic_prism::lights::PROPS[*pi as usize].0)?.iter().find(|k| k.frame == *f).cloned()).map(KeyValue::LightProp),
+                _ => None,
             };
             if let Some(v) = v {
                 clip.push((*row, f - base, v));
@@ -1044,6 +1172,28 @@ impl MirrorApp {
                 }
             });
         }
+        // Light property keys go back onto their own rows (or the selected light's same
+        // property, when they came from one light).
+        let light_rows: HashSet<usize> = clip.iter().filter_map(|c| if let RowKey::LightProp(i, _) = c.0 { Some(i) } else { None }).collect();
+        let to_light = if light_rows.len() == 1 { self.light_sel } else { None };
+        let mut lights = magic_prism::lights::from_settings(&self.settings);
+        let mut light_pasted = false;
+        for (row, off, v) in &clip {
+            let (RowKey::LightProp(i, pi), KeyValue::LightProp(k)) = (row, v) else { continue };
+            let i = to_light.unwrap_or(*i);
+            if let Some(l) = lights.get_mut(i) {
+                let prop = magic_prism::lights::PROPS[*pi as usize].0;
+                l.put_key(prop, t + off, k.value.clone());
+                if let Some(nk) = l.keys.get_mut(prop).and_then(|ks| ks.iter_mut().find(|x| x.frame == t + off)) {
+                    nk.ease = k.ease.clone();
+                }
+                pasted.insert((RowKey::LightProp(i, *pi), t + off));
+                light_pasted = true;
+            }
+        }
+        if light_pasted {
+            self.set_lights(&lights);
+        }
         self.editor.join_since(undo_len);
         let n = pasted.len();
         self.tl.keys = pasted;
@@ -1093,6 +1243,28 @@ impl MirrorApp {
                     crate::objects::retime_voxel_keys(file, *n, moves);
                 }
             });
+        }
+        let lk: Vec<(usize, u8, i32)> = keys.iter().filter_map(|k| if let RowKey::LightProp(i, p) = k.0 { Some((i, p, k.1)) } else { None }).collect();
+        if !lk.is_empty() {
+            let mut lights = magic_prism::lights::from_settings(&self.settings);
+            // Take the moving keys out first, then put them back moved (so they can pass each other).
+            let mut lifted = vec![];
+            for &(i, pi, f) in &lk {
+                let prop = magic_prism::lights::PROPS[pi as usize].0;
+                if let Some(ks) = lights.get_mut(i).and_then(|l| l.keys.get_mut(prop)) {
+                    if let Some(pos) = ks.iter().position(|k| k.frame == f) {
+                        lifted.push((i, prop, ks.remove(pos)));
+                    }
+                }
+            }
+            for (i, prop, mut k) in lifted {
+                k.frame += delta;
+                let ks = lights[i].keys.entry(prop.to_string()).or_default();
+                ks.retain(|x| x.frame != k.frame);
+                ks.push(k);
+                ks.sort_by_key(|x| x.frame);
+            }
+            self.set_lights(&lights);
         }
         self.editor.join_since(undo_len);
         self.tl.keys = keys.into_iter().map(|(r, f)| (r, f + delta)).collect();

@@ -33,7 +33,7 @@ impl Session {
             r.set_environment(&hdr::load_environment(h)?);
         }
         r.set_scene(&baker.grid, &materials::build_material_table(&baker.file))?;
-        r.set_lights(&baker.grid, lights::pack(&settings));
+        r.set_lights(&baker.grid, lights::pack(&settings, first_frame as f64));
         let (w, h) = settings::output_size(&settings);
         r.resize(w, h);
         Ok(Session { renderer: r, baker, settings })
@@ -46,6 +46,7 @@ impl Session {
         self.renderer.update_regions(&self.baker.grid, &boxes);
         self.renderer.samples = 0;
         settings::apply_camera_keys(&mut self.settings, frame as f64);
+        self.renderer.set_lights(&self.baker.grid, lights::pack(&self.settings, frame as f64));
         let f = settings::frame(&self.settings, self.baker.grid.origin[2] as f64);
         let mut done = 0;
         while done < samples {

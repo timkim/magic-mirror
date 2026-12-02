@@ -187,15 +187,19 @@ impl MirrorApp {
             // With no object selected they key the camera (selecting the Camera row isn't needed).
             // While editing a model they key its voxels (MagicaVoxel's model frames).
             let voxels = self.editor.editing.as_ref().map(|e| e.node);
-            let cam = voxels.is_none() && (self.tl.camera_selected || objs.is_empty());
+            // A selected light (with no object selected) takes + and −: all its properties.
+            let light_list = magic_prism::lights::from_settings(&self.settings);
+            let light = self.light_sel.filter(|&i| voxels.is_none() && objs.is_empty() && i < light_list.len());
+            let cam = voxels.is_none() && light.is_none() && (self.tl.camera_selected || objs.is_empty());
             let keyed = match &self.scene {
+                _ if light.is_some() => light_list[light.unwrap()].key_frames().contains(&self.time),
                 Some(s) if voxels.is_some() => crate::objects::voxel_keys(&s.baker.file, voxels.unwrap()).contains(&self.time),
                 _ if cam => self.camera_keys().iter().any(|k| k["frame"].as_f64() == Some(self.time as f64)),
                 Some(s) => objs.iter().any(|&n| crate::objects::key_frames(&s.baker.file, n).contains(&self.time)),
                 None => false,
             };
-            let can = self.scene.is_some() && (cam || !objs.is_empty());
-            let what = if voxels.is_some() { "the model's voxels".to_string() } else if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
+            let can = self.scene.is_some() && (cam || light.is_some() || !objs.is_empty());
+            let what = if let Some(i) = light { format!("every property of {}", light_list[i].name) } else if voxels.is_some() { "the model's voxels".to_string() } else if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
             let tip = if !can { "Open a scene to key the camera or objects".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Right to left: paste, copy, cut, then −, +.
@@ -213,7 +217,16 @@ impl MirrorApp {
                 }
                 ui.add_space(10.0);
                 if ui.add_enabled(can && keyed, egui::Button::new(RichText::new(icons::MINUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(format!("Remove the key of {what} at this frame")).clicked() {
-                    if voxels.is_some() {
+                    if let Some(i) = light {
+                        let mut ls = light_list.clone();
+                        let props = ls[i].props();
+                        for p in props {
+                            if ls[i].has_key(p, self.time) {
+                                ls[i].remove_key(p, self.time);
+                            }
+                        }
+                        self.set_lights(&ls);
+                    } else if voxels.is_some() {
                         self.voxel_key(false);
                     } else if cam {
                         self.delete_camera_key();
@@ -223,7 +236,18 @@ impl MirrorApp {
                     }
                 }
                 if ui.add_enabled(can, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
-                    if voxels.is_some() {
+                    if let Some(i) = light {
+                        let mut ls = light_list.clone();
+                        let now = ls[i].at(self.time as f64);
+                        for p in now.props() {
+                            ls[i].put_key(p, self.time, now.get(p));
+                        }
+                        let name = ls[i].name.clone();
+                        self.set_lights(&ls);
+                        self.tl.open.insert(crate::timeline::RowKey::Lights);
+                        self.tl.open.insert(crate::timeline::RowKey::Light(i));
+                        self.say(format!("Keyed every property of {name} at frame {}", self.time));
+                    } else if voxels.is_some() {
                         self.voxel_key(true);
                     } else if cam {
                         self.key_camera();
@@ -1434,7 +1458,7 @@ impl MirrorApp {
     /// Hand the lights to the renderer (it starts over only if they changed).
     pub fn sync_lights(&mut self) {
         if let Some(s) = &self.scene {
-            self.renderer.set_lights(&s.baker.grid, magic_prism::lights::pack(&self.settings));
+            self.renderer.set_lights(&s.baker.grid, magic_prism::lights::pack(&self.settings, self.time as f64));
         }
     }
 
@@ -1498,7 +1522,9 @@ impl MirrorApp {
             ((cmd && inp.key_pressed(egui::Key::C)) || ev(&|e| matches!(e, egui::Event::Copy)), (cmd && inp.key_pressed(egui::Key::V)) || ev(&|e| matches!(e, egui::Event::Paste(_))))
         });
         let mut lights = magic_prism::lights::from_settings(&self.settings);
-        let Some(l) = lights.get(i).cloned() else {
+        let time = self.time;
+        // As it is at this frame (keyed properties from their keys).
+        let Some(l) = lights.get(i).map(|l| l.at(time as f64)) else {
             self.light_sel = None;
             return;
         };
@@ -1509,17 +1535,18 @@ impl MirrorApp {
         if !cmd && (k(egui::Key::Delete) || k(egui::Key::Backspace)) {
             lights.remove(i);
             self.light_sel = None;
+            self.tl.keys.clear();
             self.set_lights(&lights);
             self.say(format!("Deleted {}", l.name));
             return;
         }
         if copy {
-            self.light_clip = Some(l.clone());
+            self.light_clip = Some(lights[i].clone());
             self.say(format!("Copied {}", l.name));
         }
         let dup = cmd && k(egui::Key::D);
         if dup || (paste && self.light_clip.is_some()) {
-            let mut n = if dup { l.clone() } else { self.light_clip.clone().unwrap() };
+            let mut n = if dup { lights[i].clone() } else { self.light_clip.clone().unwrap() };
             n.position[0] += 4.0;
             n.name = format!("{} copy", n.name);
             lights.push(n);
@@ -1547,9 +1574,11 @@ impl MirrorApp {
             }
         }
         if d != [0.0; 3] {
-            for (p, dj) in lights[i].position.iter_mut().zip(d) {
+            let mut moved = l.clone();
+            for (p, dj) in moved.position.iter_mut().zip(d) {
                 *p += dj;
             }
+            lights[i].take_edit(&l, &moved, time);
             self.set_lights(&lights);
         }
     }
@@ -1557,7 +1586,12 @@ impl MirrorApp {
     /// The Lights layer: switch it on or off, add lights, pick one and set it up.
     pub fn lights_panel(&mut self, ui: &mut egui::Ui) {
         use magic_prism::lights::{self as lt, Kind};
-        let mut lights = lt::from_settings(&self.settings);
+        // The panel shows and edits each light as it is at this frame; a change to a keyed
+        // property keys it here (Light::take_edit).
+        let t = self.time;
+        let mut base = lt::from_settings(&self.settings);
+        let mut lights: Vec<lt::Light> = base.iter().map(|l| l.at(t as f64)).collect();
+        let mut shown = lights.clone();
         let mut changed = false;
         ui.horizontal(|ui| {
             let on = lt::layer_on(&self.settings);
@@ -1575,7 +1609,9 @@ impl MirrorApp {
                 };
                 if icon(ui, light_glyph(k), tip, false).clicked() {
                     self.add_light(k);
-                    lights = lt::from_settings(&self.settings);
+                    base = lt::from_settings(&self.settings);
+                    lights = base.iter().map(|l| l.at(t as f64)).collect();
+                    shown = lights.clone();
                 }
             }
         });
@@ -1606,13 +1642,14 @@ impl MirrorApp {
             });
         }
         if let Some(i) = remove {
-            lights.remove(i);
+            base.remove(i);
             self.light_sel = match self.light_sel {
                 Some(s) if s == i => None,
                 Some(s) if s > i => Some(s - 1),
                 s => s,
             };
-            self.set_lights(&lights);
+            self.tl.keys.clear();
+            self.set_lights(&base);
             return;
         }
         if let Some(l) = self.light_sel.and_then(|i| lights.get_mut(i)) {
@@ -1712,7 +1749,12 @@ impl MirrorApp {
             });
         }
         if changed {
-            self.set_lights(&lights);
+            for (i, l) in lights.iter().enumerate() {
+                if *l != shown[i] {
+                    base[i].take_edit(&shown[i], l, t);
+                }
+            }
+            self.set_lights(&base);
         }
     }
 }
