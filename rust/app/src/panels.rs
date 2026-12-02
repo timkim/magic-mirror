@@ -858,6 +858,7 @@ impl MirrorApp {
                 changed |= toggle(ui, &mut self.settings, "view.grid", true, icons::GRID_FOUR, "Grid", "Lines on the ground every voxel and every 16");
                 changed |= toggle(ui, &mut self.settings, "view.ground", true, icons::SQUARE_HALF, "Ground", "The ground plane under the scene (the render has its own, under Ground and fog)");
                 changed |= toggle(ui, &mut self.settings, "view.edges", true, icons::SQUARES_FOUR, "Edges", "Thin dark lines between voxels");
+                changed |= toggle(ui, &mut self.settings, "view.camGizmo", true, icons::CAMERA, "Camera", "The camera gizmo at the orbit point when nothing is selected: drag an arrow to slide the view along that axis, a ring to orbit round it");
                 if changed {
                     self.model_dirty = true;
                 }

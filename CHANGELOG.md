@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.3
+
+- Camera gizmo: with nothing selected, the Model view shows X, Y and Z arrows and rings at the
+  camera's orbit point. Drag an arrow to slide the view along that axis, or a ring to orbit
+  round that axis (the roll stays as it is). The world moves with the pointer, as if you were
+  grabbing it. The Camera switch in the Model view's toolbar hides it.
+
 ## 0.10.2
 
 - Angle fields keep going round instead of stopping at the end of their range: the Turn angles

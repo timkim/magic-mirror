@@ -29,6 +29,31 @@ pub fn rotate(s: &mut Snapshot, dx: f32, dy: f32) {
     s.set("cam.pitch", json!(pitch));
 }
 
+/// Orbit the camera by `degrees` about world axis `axis` (0 X, 1 Y, 2 Z) through the target,
+/// keeping its distance and its roll (a turntable: orbiting about X or Y doesn't tip the picture
+/// over), then read back yaw and pitch. Refused when it would look straight up or down.
+pub fn orbit_about(s: &mut Snapshot, axis: usize, degrees: f64) {
+    let f = magic_prism::settings::frame(s, 0.0).camera;
+    let (sn, c) = degrees.to_radians().sin_cos();
+    let rot = |v: [f64; 3]| {
+        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut o = v;
+        o[a] = v[a] * c - v[b] * sn;
+        o[b] = v[a] * sn + v[b] * c;
+        o
+    };
+    let fwd = rot(f.forward);
+    if fwd[2].abs() > 0.9997 {
+        return;
+    }
+    let back = fwd.map(|v| -v);
+    let yaw = back[1].atan2(back[0]).to_degrees();
+    let pitch = back[2].asin().to_degrees();
+    let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    s.set("cam.yaw", json!(r3(yaw)));
+    s.set("cam.pitch", json!(r3(pitch.clamp(-89.0, 89.0))));
+}
+
 /// Move the target so the scene follows the mouse; `height` is the view's height in points.
 pub fn pan(s: &mut Snapshot, dx: f32, dy: f32, height: f32) {
     let back = orbit_direction(s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0));
@@ -67,4 +92,43 @@ pub fn frame_box(s: &mut Snapshot, lo: [f64; 3], hi: [f64; 3]) {
     s.set("cam.target", json!(center));
     s.set("cam.distance", json!((radius / half * 1.15).max(8.0)));
     s.set("cam.orthoSize", json!((radius * 2.3).max(8.0)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(yaw: f64, pitch: f64, roll: f64) -> Snapshot {
+        let mut s = Snapshot(Default::default());
+        s.set("cam.yaw", json!(yaw));
+        s.set("cam.pitch", json!(pitch));
+        s.set("cam.roll", json!(roll));
+        s
+    }
+
+    #[test]
+    fn orbit_about_z_is_yaw() {
+        let mut s = snap(-135.0, 30.0, 0.0);
+        orbit_about(&mut s, 2, 20.0);
+        assert!((s.num("cam.yaw", 0.0) + 115.0).abs() < 1e-3, "{}", s.num("cam.yaw", 0.0));
+        assert!((s.num("cam.pitch", 0.0) - 30.0).abs() < 1e-3);
+        assert!(s.num("cam.roll", 9.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn orbit_keeps_roll() {
+        let mut s = snap(-135.0, 30.0, 10.0);
+        orbit_about(&mut s, 0, 25.0);
+        assert_eq!(s.num("cam.roll", 0.0), 10.0);
+    }
+
+    #[test]
+    fn orbit_about_x_round_trip() {
+        let mut s = snap(-135.0, 30.0, 10.0);
+        orbit_about(&mut s, 0, 25.0);
+        orbit_about(&mut s, 0, -25.0);
+        for (k, v) in [("cam.yaw", -135.0), ("cam.pitch", 30.0), ("cam.roll", 10.0)] {
+            assert!((s.num(k, 0.0) - v).abs() < 1e-2, "{k} {}", s.num(k, 0.0));
+        }
+    }
 }

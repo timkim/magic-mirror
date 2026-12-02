@@ -141,6 +141,8 @@ pub struct MirrorApp {
     /// Dragging a rotate ring: the axis, the pointer's angle round it when the drag started, and
     /// the turn's angles then.
     pub ring_drag: Option<(usize, f64, [f64; 3])>,
+    /// Dragging the camera gizmo: 0-2 an axis arrow (pan along it), 3-5 a ring (orbit about it).
+    pub cam_drag: Option<usize>,
     /// The Turn fields' Smooth switch (also used by the rotate rings).
     pub turn_smooth: bool,
     /// The timeline panel's open rows and key cache.
@@ -238,6 +240,7 @@ impl MirrorApp {
             light_drag: None,
             light_clip: None,
             ring_drag: None,
+            cam_drag: None,
             turn_smooth: false,
             tl: Default::default(),
             pal: Default::default(),
