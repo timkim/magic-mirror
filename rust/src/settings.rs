@@ -102,14 +102,15 @@ fn scale(v: Vec3, k: f64) -> Vec3 {
     [v[0] * k, v[1] * k, v[2] * k]
 }
 /// Turn the camera's right and up vectors about its forward axis by `roll` degrees: positive
-/// turns the picture clockwise, as a positive Roll in MagicaVoxel's camera panel does (the file
-/// stores the panel's value with the sign flipped, like yaw: see vox_settings).
+/// turns the picture counter-clockwise, as a positive Roll in MagicaVoxel's camera panel does
+/// (checked side by side in MagicaVoxel 0.99.7; the file stores the panel's value with the sign
+/// flipped, like yaw: see vox_settings).
 pub fn roll_basis(right: Vec3, up: Vec3, roll: f64) -> (Vec3, Vec3) {
     if roll == 0.0 {
         return (right, up);
     }
     let (s, c) = rad(roll).sin_cos();
-    ([0, 1, 2].map(|i| right[i] * c + up[i] * s), [0, 1, 2].map(|i| up[i] * c - right[i] * s))
+    ([0, 1, 2].map(|i| right[i] * c - up[i] * s), [0, 1, 2].map(|i| up[i] * c + right[i] * s))
 }
 
 pub fn orbit_direction(yaw: f64, pitch: f64) -> Vec3 {

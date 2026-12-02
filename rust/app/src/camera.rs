@@ -22,7 +22,7 @@ pub fn orthographic(s: &Snapshot) -> bool {
 pub fn rotate(s: &mut Snapshot, dx: f32, dy: f32) {
     // With the picture rolled, follow the mouse in the picture's own axes.
     let (sn, c) = (s.num("cam.roll", 0.0).to_radians() as f32).sin_cos();
-    let (dx, dy) = (dx * c + dy * sn, dy * c - dx * sn);
+    let (dx, dy) = (dx * c - dy * sn, dy * c + dx * sn);
     let yaw = s.num("cam.yaw", -135.0) - dx as f64 * 0.4;
     let pitch = (s.num("cam.pitch", 30.0) + dy as f64 * 0.4).clamp(-89.0, 89.0);
     s.set("cam.yaw", json!((((yaw + 180.0) % 360.0) + 360.0) % 360.0 - 180.0));

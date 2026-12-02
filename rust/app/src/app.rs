@@ -1428,6 +1428,9 @@ impl MirrorApp {
         if k(egui::Key::Num7) && self.scene.is_some() {
             self.store_slot(self.slot.unwrap_or(0));
         }
+        if k(egui::Key::Num5) && self.scene.is_some() {
+            self.reset_camera();
+        }
         if k(egui::Key::Num8) {
             let id = self.slot.unwrap_or(0);
             self.load_slot(id);

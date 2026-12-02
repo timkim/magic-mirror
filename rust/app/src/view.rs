@@ -428,7 +428,7 @@ impl MirrorApp {
     /// The camera gizmo: shown at the orbit point (the view's centre) in the Model view when
     /// nothing is selected or being edited. Arrows along X, Y, Z slide the view along that axis;
     /// rings round X, Y, Z orbit the camera round that axis through the target. Both move the
-    /// world with the pointer, as if grabbing it.
+    /// camera the way you drag (the scene goes the other way).
     fn cam_gizmo(&self, lens: &Lens) -> Option<CamGizmo> {
         if !self.settings.boolean("view.camGizmo", true) || self.editor.editing.is_some() || !self.editor.objects().is_empty() || self.light_sel.is_some() {
             return None;
@@ -506,7 +506,7 @@ impl MirrorApp {
             if let Some(v) = g.arrows[h] {
                 let voxels = (delta.dot(v.normalized()) / v.length()) as f64;
                 let mut t = g.target;
-                t[h] -= voxels;
+                t[h] += voxels;
                 self.settings.set("cam.target", serde_json::json!(t.map(|x| (x * 100.0).round() / 100.0)));
                 self.changed();
             }
@@ -523,7 +523,7 @@ impl MirrorApp {
             };
             if let (Some(a0), Some(a1)) = (angle(now - delta), angle(now)) {
                 let d = (a1 - a0 + 540.0).rem_euclid(360.0) - 180.0;
-                crate::camera::orbit_about(&mut self.settings, k, -d);
+                crate::camera::orbit_about(&mut self.settings, k, d);
                 self.changed();
             }
         }

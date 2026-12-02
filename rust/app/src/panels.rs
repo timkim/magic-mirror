@@ -858,7 +858,7 @@ impl MirrorApp {
                 changed |= toggle(ui, &mut self.settings, "view.grid", true, icons::GRID_FOUR, "Grid", "Lines on the ground every voxel and every 16");
                 changed |= toggle(ui, &mut self.settings, "view.ground", true, icons::SQUARE_HALF, "Ground", "The ground plane under the scene (the render has its own, under Ground and fog)");
                 changed |= toggle(ui, &mut self.settings, "view.edges", true, icons::SQUARES_FOUR, "Edges", "Thin dark lines between voxels");
-                changed |= toggle(ui, &mut self.settings, "view.camGizmo", true, icons::CAMERA, "Camera", "The camera gizmo at the orbit point when nothing is selected: drag an arrow to slide the view along that axis, a ring to orbit round it");
+                changed |= toggle(ui, &mut self.settings, "view.camGizmo", true, icons::COMPASS, "Orbit gizmo", "Show the camera's orbit gizmo: arrows and rings in the middle of the view when nothing is selected. Drag an arrow to move the camera along that axis, a ring to orbit round it");
                 if changed {
                     self.model_dirty = true;
                 }
@@ -1112,6 +1112,9 @@ impl MirrorApp {
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::SELECTION).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Frame the selection (F)").clicked() {
                 self.frame_selected();
             }
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Reset the camera (5): yaw, pitch, roll and target back to 0; distance and lens stay").clicked() {
+                self.reset_camera();
+            }
             });
             ui.add_space(GAP);
             fit(ui, 150.0);
@@ -1193,7 +1196,7 @@ impl MirrorApp {
             ui.horizontal(|ui| {
                 changed |= scrub(ui, icons::ARROWS_CLOCKWISE, "Yaw (turn around)", "cam.yaw", -135.0, 0.5, -180.0..=180.0, s);
                 changed |= scrub(ui, icons::ARROWS_VERTICAL, "Pitch (look up or down)", "cam.pitch", 30.0, 0.5, -89.0..=89.0, s);
-                changed |= scrub(ui, icons::ARROW_ARC_RIGHT, "Roll (tilt the picture; positive is clockwise)", "cam.roll", 0.0, 0.5, -180.0..=180.0, s);
+                changed |= scrub(ui, icons::ARROW_ARC_RIGHT, "Roll (tilt the picture; positive is counter-clockwise, as in MagicaVoxel)", "cam.roll", 0.0, 0.5, -180.0..=180.0, s);
             });
             ui.add_space(GAP);
             // Lens: distance and field of view, or orthographic zoom.
@@ -1418,6 +1421,16 @@ pub fn light_glyph(k: magic_prism::lights::Kind) -> &'static str {
 }
 
 impl MirrorApp {
+    /// Yaw, pitch, roll and the target back to 0 (distance, field of view and zoom stay).
+    pub fn reset_camera(&mut self) {
+        for k in ["cam.yaw", "cam.pitch", "cam.roll"] {
+            self.settings.set(k, json!(0.0));
+        }
+        self.settings.set("cam.target", json!([0.0, 0.0, 0.0]));
+        self.changed();
+        self.say("Camera reset: yaw, pitch, roll and target 0");
+    }
+
     /// Hand the lights to the renderer (it starts over only if they changed).
     pub fn sync_lights(&mut self) {
         if let Some(s) = &self.scene {

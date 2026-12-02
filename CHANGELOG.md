@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.4
+
+- Camera roll turns the picture the same way as MagicaVoxel (side by side, the same Roll
+  matched but tilted the other way): positive is counter-clockwise.
+- The orbit gizmo moves the camera the way you drag (it moved the scene before, which felt
+  reversed), and its toolbar switch is now called Orbit gizmo.
+- Reset camera: 5, or the new button next to Frame the selection, puts yaw, pitch, roll and the
+  target back to 0 (distance and lens stay).
+
 ## 0.10.3
 
 - Camera gizmo: with nothing selected, the Model view shows X, Y and Z arrows and rings at the
