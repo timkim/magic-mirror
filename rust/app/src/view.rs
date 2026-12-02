@@ -385,7 +385,7 @@ impl MirrorApp {
             } else {
                 v = (v * 10.0).round() / 10.0;
             }
-            angles[k] = ((v + 360.0).rem_euclid(720.0)) - 360.0;
+            angles[k] = crate::schema::wrap_angle(v, 0.0);
         }
         if response.drag_stopped() {
             self.ring_drag = None;

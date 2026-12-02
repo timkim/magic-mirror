@@ -777,14 +777,17 @@ impl MirrorApp {
         let Some((e, s)) = self.editor.editing.as_ref().zip(self.scene.as_ref()) else { return };
         let open = self.editor.open_turn(&s.baker.file);
         let id = ui.make_persistent_id(("turn", e.model));
-        let mut smooth = open.map(|o| o.1).unwrap_or(self.turn_smooth);
+        // The switch stays as set (a drag previews without smoothing, then smooths on release).
+        let mut smooth = self.turn_smooth;
         let mut angles: [f64; 3] = ui.data(|d| d.get_temp(id)).unwrap_or(open.map(|o| o.0).unwrap_or([0.0; 3]));
         let what = if self.editor.selection.is_empty() { "the whole model (it grows to fit)" } else { "the selected voxels" };
         let (mut done, mut busy, mut live) = (false, false, false);
         ui.horizontal(|ui| {
             ui.label(theme::dim("Turn")).on_hover_text(format!("Turn {what} by any angle, in degrees about X, then Y, then Z (drag a number to watch it turn, or type one). Until you make another edit, each new angle starts from the voxels as they were before turning, so nothing degrades; 0 0 0 puts them back."));
             for (v, axis) in angles.iter_mut().zip(["X", "Y", "Z"]) {
-                let r = ui.add(egui::DragValue::new(v).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°")).on_hover_text(format!("Degrees about {axis}"));
+                let r = ui.add(egui::DragValue::new(v).speed(0.5).max_decimals(1).suffix("°")).on_hover_text(format!("Degrees about {axis}"));
+                // Keep going round: past 360 comes back to 0.
+                *v = schema::wrap_angle(*v, 0.0);
                 done |= r.drag_stopped() || r.lost_focus();
                 busy |= r.dragged() || r.has_focus();
                 live |= r.dragged() && r.changed();
@@ -1165,9 +1168,12 @@ impl MirrorApp {
         fn scrub(ui: &mut egui::Ui, glyph: &str, tip: &str, key: &str, d: f64, speed: f64, range: std::ops::RangeInclusive<f64>, s: &mut magic_prism::settings::Snapshot) -> bool {
             ui.label(RichText::new(glyph).size(15.0).color(theme::DIM)).on_hover_text(tip);
             let mut v = s.num(key, d);
-            let c = ui.add(egui::DragValue::new(&mut v).speed(speed).range(range).max_decimals(1)).on_hover_text(tip).changed();
+            let (lo, hi) = (*range.start(), *range.end());
+            let angle = (hi - lo - 360.0).abs() < 1e-9;
+            let dv = egui::DragValue::new(&mut v).speed(speed).max_decimals(1);
+            let c = ui.add(if angle { dv } else { dv.range(range) }).on_hover_text(tip).changed();
             if c {
-                s.set(key, json!(v));
+                s.set(key, json!(if angle { schema::wrap_angle(v, lo) } else { v }));
             }
             c
         }
@@ -1621,14 +1627,20 @@ impl MirrorApp {
                 }
                 if l.kind.aimed() {
                     ui.label(theme::dim("Yaw")).on_hover_text("Turns it about the vertical (degrees)");
-                    changed |= ui.add(egui::DragValue::new(&mut l.yaw).speed(0.5).range(-360.0..=360.0).max_decimals(1).suffix("°")).changed();
+                    if ui.add(egui::DragValue::new(&mut l.yaw).speed(0.5).max_decimals(1).suffix("°")).changed() {
+                        l.yaw = schema::wrap_angle(l.yaw, -180.0);
+                        changed = true;
+                    }
                     ui.end_row();
                     ui.label(theme::dim("Pitch")).on_hover_text("Tilts it down (90 = straight down, -90 = straight up)");
                     changed |= ui.add(egui::DragValue::new(&mut l.pitch).speed(0.5).range(-90.0..=90.0).max_decimals(1).suffix("°")).changed();
                     ui.end_row();
                     if l.kind == Kind::Area {
                         ui.label(theme::dim("Roll")).on_hover_text("Spins the rectangle about the way it shines");
-                        changed |= ui.add(egui::DragValue::new(&mut l.roll).speed(0.5).range(-360.0..=360.0).max_decimals(1).suffix("°")).changed();
+                        if ui.add(egui::DragValue::new(&mut l.roll).speed(0.5).max_decimals(1).suffix("°")).changed() {
+                        l.roll = schema::wrap_angle(l.roll, -180.0);
+                        changed = true;
+                    }
                         ui.end_row();
                     }
                 }
