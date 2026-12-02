@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.0
+
+Lights in the timeline.
+
+- A Lights row under Camera, with a row per light (its eye switches it on or off at this frame)
+  and, opened, a row per property: On, Position, Rotation, Intensity, Colour, and Radius, Cone,
+  Edge or Size for the kinds that have them.
+- Each property row has a key button: the first key starts animating that property; after
+  that, changing it at another frame (in the Lights panel, by dragging its marker or with the
+  arrow keys) keys it there, as in After Effects. Remove a property's last key and it keeps the
+  value it had.
+- Property keys work like the others: drag to move, Shift/Ctrl to select more, right-click for
+  the ease (linear by default), Delete, copy and paste (onto the selected light's same
+  property). On keys are squares: the light switches there. Rotation turns the short way round.
+- With a light selected (and no object), + keys every property of the light at this frame and −
+  removes them.
+- Keyed lights play in the Render view and in exported images and animations; the Model view
+  markers follow them. The assistant's set_lights takes keys too.
+
 ## 0.10.4
 
 - Camera roll turns the picture the same way as MagicaVoxel (side by side, the same Roll

@@ -558,7 +558,7 @@ impl MirrorApp {
         if self.editor.editing.is_some() || !magic_prism::lights::layer_on(&self.settings) {
             return vec![];
         }
-        magic_prism::lights::from_settings(&self.settings).iter().enumerate().filter_map(|(i, l)| lens.project(l.position).map(|p| (i, p))).collect()
+        magic_prism::lights::from_settings(&self.settings).iter().enumerate().filter_map(|(i, l)| lens.project(l.at(self.time as f64).position).map(|p| (i, p))).collect()
     }
 
     /// Model view: click a light's marker to select it, drag it to move the light across the view
@@ -586,12 +586,16 @@ impl MirrorApp {
         if response.dragged_by(PointerButton::Primary) {
             if let Some(p) = response.interact_pointer_pos() {
                 let mut lights = magic_prism::lights::from_settings(&self.settings);
-                if let Some(l) = lights.get_mut(i) {
+                let time = self.time;
+                if let Some(base) = lights.get_mut(i) {
+                    let now = base.at(time as f64);
                     let (o, d) = lens.ray(p);
                     let f = lens.cam.forward;
                     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-                    let t = dot([0, 1, 2].map(|k| l.position[k] - o[k]), f) / dot(d, f).max(1e-6);
-                    l.position = [0, 1, 2].map(|k| ((o[k] + d[k] * t) * 10.0).round() / 10.0);
+                    let t = dot([0, 1, 2].map(|k| now.position[k] - o[k]), f) / dot(d, f).max(1e-6);
+                    let mut moved = now.clone();
+                    moved.position = [0, 1, 2].map(|k| ((o[k] + d[k] * t) * 10.0).round() / 10.0);
+                    base.take_edit(&now, &moved, time);
                     self.set_lights(&lights);
                 }
             }
@@ -605,7 +609,7 @@ impl MirrorApp {
     /// Draw the lights over the Model view: a disc with the light's glyph, and for lights that
     /// point somewhere a line the way they shine.
     fn light_markers(&self, ui: &egui::Ui, lens: &Lens) {
-        let lights = magic_prism::lights::from_settings(&self.settings);
+        let lights: Vec<_> = magic_prism::lights::from_settings(&self.settings).iter().map(|l| l.at(self.time as f64)).collect();
         let painter = ui.painter().with_clip_rect(lens.rect);
         for (i, at) in self.light_spots(lens) {
             let l = &lights[i];
