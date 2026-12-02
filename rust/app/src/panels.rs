@@ -668,7 +668,7 @@ impl MirrorApp {
                     let kinds = [
                         (TransformKind::Move, icons::ARROWS_OUT_CARDINAL, "Move: drag across the face (Shift: along it). What goes past an edge comes back on the other side"),
                         (TransformKind::Scale, icons::ARROWS_OUT, "Scale: drag to stretch (Shift: from both sides)"),
-                        (TransformKind::Rotate, icons::ARROW_CLOCKWISE, "Rotate: drag round to turn a quarter at a time about the face's axis"),
+                        (TransformKind::Rotate, icons::ARROW_CLOCKWISE, "Rotate: drag one of the three rings to turn by any angle (Shift: 15° steps), or drag round a face to turn a quarter at a time"),
                     ];
                     if let Some(i) = button_rows(ui, kinds.iter().map(|(k, g, tip)| btn(*g, *tip).on(o.transform == *k)).collect()) {
                         o.transform = kinds[i].0;
@@ -777,25 +777,29 @@ impl MirrorApp {
         let Some((e, s)) = self.editor.editing.as_ref().zip(self.scene.as_ref()) else { return };
         let open = self.editor.open_turn(&s.baker.file);
         let id = ui.make_persistent_id(("turn", e.model));
-        let smooth_id = ui.make_persistent_id("turn-smooth");
-        let mut smooth = open.map(|o| o.1).unwrap_or_else(|| ui.data(|d| d.get_temp(smooth_id)).unwrap_or(false));
+        let mut smooth = open.map(|o| o.1).unwrap_or(self.turn_smooth);
         let mut angles: [f64; 3] = ui.data(|d| d.get_temp(id)).unwrap_or(open.map(|o| o.0).unwrap_or([0.0; 3]));
         let what = if self.editor.selection.is_empty() { "the whole model (it grows to fit)" } else { "the selected voxels" };
-        let (mut done, mut busy) = (false, false);
+        let (mut done, mut busy, mut live) = (false, false, false);
         ui.horizontal(|ui| {
-            ui.label(theme::dim("Turn")).on_hover_text(format!("Turn {what} by any angle, in degrees about X, then Y, then Z. Until you make another edit, each new angle starts from the voxels as they were before turning, so nothing degrades; 0 0 0 puts them back."));
+            ui.label(theme::dim("Turn")).on_hover_text(format!("Turn {what} by any angle, in degrees about X, then Y, then Z (drag a number to watch it turn, or type one). Until you make another edit, each new angle starts from the voxels as they were before turning, so nothing degrades; 0 0 0 puts them back."));
             for (v, axis) in angles.iter_mut().zip(["X", "Y", "Z"]) {
                 let r = ui.add(egui::DragValue::new(v).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°")).on_hover_text(format!("Degrees about {axis}"));
                 done |= r.drag_stopped() || r.lost_focus();
                 busy |= r.dragged() || r.has_focus();
+                live |= r.dragged() && r.changed();
             }
         });
         let toggled = ui.checkbox(&mut smooth, "Smooth").on_hover_text("Round off the stair steps a turn leaves (samples each voxel 27 times and keeps it when most samples land inside)").changed();
-        ui.data_mut(|d| d.insert_temp(smooth_id, smooth));
+        self.turn_smooth = smooth;
         let now = open.map(|o| o.0).unwrap_or([0.0; 3]);
-        if (done && angles != now) || (toggled && (open.is_some() || angles != [0.0; 3])) {
+        if live {
+            // Follow the drag (without smoothing, which is slower); the release does it properly.
+            ui.data_mut(|d| d.insert_temp(id, angles));
+            self.turn_editing(angles, false, true);
+        } else if (done && (angles != now || self.editor.turning())) || (toggled && (open.is_some() || angles != [0.0; 3])) {
             ui.data_mut(|d| d.remove::<[f64; 3]>(id));
-            self.turn_editing(angles, smooth);
+            self.turn_editing(angles, smooth, false);
         } else if busy {
             ui.data_mut(|d| d.insert_temp(id, angles));
         } else {
@@ -1382,6 +1386,18 @@ pub fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 
+/// The lights and the layer switch as one text, for undo.
+pub fn lights_state(s: &magic_prism::settings::Snapshot) -> String {
+    json!({ "lights": s.string("lights", "[]"), "on": magic_prism::lights::layer_on(s) }).to_string()
+}
+
+pub fn apply_lights_state(s: &mut magic_prism::settings::Snapshot, text: &str) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        s.set("lights", json!(v["lights"].as_str().unwrap_or("[]")));
+        s.set("lights.on", json!(v["on"].as_bool().unwrap_or(true)));
+    }
+}
+
 /// The glyph for a kind of light, in the Lights panel and over the Model view.
 pub fn light_glyph(k: magic_prism::lights::Kind) -> &'static str {
     use magic_prism::lights::Kind;
@@ -1402,23 +1418,34 @@ impl MirrorApp {
         }
     }
 
-    /// Store changed lights: the render starts over and the scene has something to save.
+    /// Store changed lights (one undo step per change, or per drag): the render starts over and
+    /// the scene has something to save.
     pub fn set_lights(&mut self, lights: &[magic_prism::lights::Light]) {
+        let before = lights_state(&self.settings);
         magic_prism::lights::to_settings(&mut self.settings, lights);
+        self.editor.push_lights(before, lights_state(&self.settings));
         self.lights_dirty = true;
         self.changed();
     }
 
-    /// A new light near the camera's target, up and to the side of the camera, aimed at the target.
+    /// Switch the Lights layer on or off (undoable).
+    pub fn set_lights_layer(&mut self, on: bool) {
+        let before = lights_state(&self.settings);
+        self.settings.set("lights.on", json!(on));
+        self.editor.push_lights(before, lights_state(&self.settings));
+        self.lights_dirty = true;
+        self.changed();
+    }
+
+    /// A new light where the camera is, shining the way it looks (From camera).
     pub fn add_light(&mut self, kind: magic_prism::lights::Kind) {
         use magic_prism::lights::Light;
-        let s = &self.settings;
-        let target = s.vec("cam.target", [0.0; 3]);
-        let reach = (s.num("cam.distance", 100.0) * 0.5).clamp(30.0, 200.0);
-        let side = magic_prism::settings::orbit_direction(s.num("cam.yaw", -135.0) + 40.0, 45.0);
+        let cam = magic_prism::settings::frame(&self.settings, 0.0).camera;
+        let target = self.settings.vec("cam.target", [0.0; 3]);
+        let reach = (0..3).map(|i| (target[i] - cam.position[i]).powi(2)).sum::<f64>().sqrt().max(30.0);
         let mut l = Light::new(kind);
-        l.position = [0, 1, 2].map(|i| ((target[i] + side[i] * reach) * 10.0).round() / 10.0);
-        l.aim_at(target);
+        l.position = cam.position.map(|v| (v * 10.0).round() / 10.0);
+        l.aim_at([0, 1, 2].map(|i| cam.position[i] + cam.forward[i]));
         // Bright enough to see at the target: about the sun's light there.
         if kind != magic_prism::lights::Kind::Directional {
             let k = if kind == magic_prism::lights::Kind::Area { 4.0 } else { 1.5 };
@@ -1434,8 +1461,76 @@ impl MirrorApp {
         self.set_lights(&lights);
         if !magic_prism::lights::layer_on(&self.settings) {
             self.say("The Lights layer is off: switch it on to see the new light");
-        } else if self.view != View::Render {
-            self.say("Lights show in the Render view (2); drag its marker here to move it");
+        } else {
+            self.say(format!("Added a {} light at the camera, shining where it looks. Move the view to see its marker; it lights the Render view (2)", kind.label().to_lowercase()));
+        }
+        self.editor.select_only(None);
+    }
+
+    /// Keys for the selected light (Model view, not editing): Delete, Ctrl+D duplicate,
+    /// Ctrl+C / Ctrl+V copy and paste, arrows and Page Up / Down nudge it (Shift: 10), F looks at
+    /// it, Esc lets go of it.
+    pub fn light_keys(&mut self, ctx: &egui::Context, cmd: bool, shift: bool) {
+        let Some(i) = self.light_sel else { return };
+        let k = |key: egui::Key| ctx.input(|inp| inp.key_pressed(key));
+        let (copy, paste) = ctx.input(|inp| {
+            let ev = |f: &dyn Fn(&egui::Event) -> bool| inp.events.iter().any(f);
+            ((cmd && inp.key_pressed(egui::Key::C)) || ev(&|e| matches!(e, egui::Event::Copy)), (cmd && inp.key_pressed(egui::Key::V)) || ev(&|e| matches!(e, egui::Event::Paste(_))))
+        });
+        let mut lights = magic_prism::lights::from_settings(&self.settings);
+        let Some(l) = lights.get(i).cloned() else {
+            self.light_sel = None;
+            return;
+        };
+        if k(egui::Key::Escape) {
+            self.light_sel = None;
+            return;
+        }
+        if !cmd && (k(egui::Key::Delete) || k(egui::Key::Backspace)) {
+            lights.remove(i);
+            self.light_sel = None;
+            self.set_lights(&lights);
+            self.say(format!("Deleted {}", l.name));
+            return;
+        }
+        if copy {
+            self.light_clip = Some(l.clone());
+            self.say(format!("Copied {}", l.name));
+        }
+        let dup = cmd && k(egui::Key::D);
+        if dup || (paste && self.light_clip.is_some()) {
+            let mut n = if dup { l.clone() } else { self.light_clip.clone().unwrap() };
+            n.position[0] += 4.0;
+            n.name = format!("{} copy", n.name);
+            lights.push(n);
+            self.light_sel = Some(lights.len() - 1);
+            self.set_lights(&lights);
+            return;
+        }
+        if cmd {
+            return;
+        }
+        if k(egui::Key::F) {
+            self.settings.set("cam.target", json!(l.position));
+            self.changed();
+        }
+        let yaw = self.settings.num("cam.yaw", -135.0).to_radians();
+        let (right, fwd) = ([-yaw.sin(), yaw.cos()], [-yaw.cos(), -yaw.sin()]);
+        let snap = |v: [f64; 2]| if v[0].abs() > v[1].abs() { [v[0].signum(), 0.0, 0.0] } else { [0.0, v[1].signum(), 0.0] };
+        let step = if shift { 10.0 } else { 1.0 };
+        let mut d = [0.0; 3];
+        for (key, dir) in [(egui::Key::ArrowRight, snap(right)), (egui::Key::ArrowLeft, snap([-right[0], -right[1]])), (egui::Key::ArrowUp, snap(fwd)), (egui::Key::ArrowDown, snap([-fwd[0], -fwd[1]])), (egui::Key::PageUp, [0.0, 0.0, 1.0]), (egui::Key::PageDown, [0.0, 0.0, -1.0])] {
+            if k(key) {
+                for j in 0..3 {
+                    d[j] += dir[j] * step;
+                }
+            }
+        }
+        if d != [0.0; 3] {
+            for (p, dj) in lights[i].position.iter_mut().zip(d) {
+                *p += dj;
+            }
+            self.set_lights(&lights);
         }
     }
 
@@ -1447,9 +1542,7 @@ impl MirrorApp {
         ui.horizontal(|ui| {
             let on = lt::layer_on(&self.settings);
             if icon(ui, if on { icons::EYE } else { icons::EYE_SLASH }, "Show or hide the Lights layer (hidden lights don't light the render)", on).clicked() {
-                self.settings.set("lights.on", json!(!on));
-                self.lights_dirty = true;
-                self.changed();
+                self.set_lights_layer(!on);
             }
             ui.label(theme::dim("Add"));
             for k in Kind::ALL {
@@ -1480,6 +1573,10 @@ impl MirrorApp {
                 let sel = self.light_sel == Some(i);
                 if ui.selectable_label(sel, format!("{} {}", light_glyph(l.kind), l.name)).clicked() {
                     self.light_sel = if sel { None } else { Some(i) };
+                    if !sel {
+                        self.editor.select_only(None);
+                        self.model_dirty = true;
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon(ui, icons::TRASH, "Delete this light", false).clicked() {

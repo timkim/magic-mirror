@@ -136,6 +136,13 @@ pub struct MirrorApp {
     pub light_sel: Option<usize>,
     /// A light being dragged in the Model view.
     pub light_drag: Option<usize>,
+    /// Ctrl+C on a selected light.
+    pub light_clip: Option<magic_prism::lights::Light>,
+    /// Dragging a rotate ring: the axis, the pointer's angle round it when the drag started, and
+    /// the turn's angles then.
+    pub ring_drag: Option<(usize, f64, [f64; 3])>,
+    /// The Turn fields' Smooth switch (also used by the rotate rings).
+    pub turn_smooth: bool,
     /// The timeline panel's open rows and key cache.
     pub tl: crate::timeline::State,
     /// Cut, copy and paste (clip.rs).
@@ -229,6 +236,9 @@ impl MirrorApp {
             lights_dirty: false,
             light_sel: None,
             light_drag: None,
+            light_clip: None,
+            ring_drag: None,
+            turn_smooth: false,
             tl: Default::default(),
             pal: Default::default(),
             lib: Default::default(),
@@ -705,7 +715,13 @@ impl MirrorApp {
         match r {
             crate::edit::Undone::Nothing => {}
             crate::edit::Undone::Voxels(boxes) => self.upload(&boxes),
-            crate::edit::Undone::Graph => self.graph_changed(true),
+            crate::edit::Undone::Graph => {
+                // A model changed in place (a turn, a resize): rebuild.
+                if std::mem::take(&mut self.editor.model_replaced) {
+                    self.regrid();
+                }
+                self.graph_changed(true);
+            }
             crate::edit::Undone::Palette => self.palette_changed(),
             crate::edit::Undone::CameraKeys(text) => {
                 self.settings.set("cam.keys", serde_json::json!(text));
@@ -721,6 +737,12 @@ impl MirrorApp {
             crate::edit::Undone::Selection => {
                 self.tl.camera_selected = false;
                 self.model_dirty = true;
+            }
+            crate::edit::Undone::Lights(text) => {
+                crate::panels::apply_lights_state(&mut self.settings, &text);
+                self.lights_dirty = true;
+                self.light_sel = self.light_sel.filter(|&i| i < magic_prism::lights::from_settings(&self.settings).len());
+                self.changed();
             }
             crate::edit::Undone::Layers => {
                 self.layers_dirty = true;
@@ -739,6 +761,9 @@ impl MirrorApp {
             let r = self.editor.undo(&mut s.baker);
             self.log.add("undo", format!("Undo: {}", undone_name(&r)));
             self.undone(r);
+            if let Some(s) = &self.scene {
+                self.editor.reenter(&s.baker);
+            }
         }
     }
 
@@ -747,6 +772,9 @@ impl MirrorApp {
             let r = self.editor.redo(&mut s.baker);
             self.log.add("undo", format!("Redo: {}", undone_name(&r)));
             self.undone(r);
+            if let Some(s) = &self.scene {
+                self.editor.reenter(&s.baker);
+            }
         }
     }
 
@@ -1004,11 +1032,22 @@ impl MirrorApp {
     }
 
     /// Turn the selection (or the model being edited) by any angle; see `Editor::turn`.
-    pub fn turn_editing(&mut self, angles: [f64; 3], smooth: bool) {
+    pub fn turn_editing(&mut self, angles: [f64; 3], smooth: bool, live: bool) {
         if let Some(s) = &mut self.scene {
-            if self.editor.turn(&mut s.baker, angles, smooth) {
-                self.regrid();
-                self.graph_changed(false);
+            if let Some(boxes) = self.editor.turn(&mut s.baker, angles, smooth, live) {
+                match boxes {
+                    Some(b) => {
+                        self.upload(&b);
+                        self.model_dirty = true;
+                    }
+                    None => {
+                        self.regrid();
+                        self.graph_changed(false);
+                    }
+                }
+                if live {
+                    return;
+                }
                 self.say(format!("Turned {:.1}° {:.1}° {:.1}° (X, Y, Z){}", angles[0], angles[1], angles[2], if smooth { ", smoothed" } else { "" }));
             } else {
                 self.say("Nothing to turn: select some voxels, or clear the selection to turn the whole model");
@@ -1293,8 +1332,20 @@ impl MirrorApp {
         if cmd && k(egui::Key::Y) {
             self.redo();
         }
-        if cmd && k(egui::Key::D) {
-            self.duplicate_selected();
+        // A selected light takes Delete, Ctrl+D / C / V, the arrow keys, F and Esc.
+        let light = self.light_sel.is_some() && self.editor.editing.is_none();
+        if light {
+            self.light_keys(ctx, cmd, shift);
+        }
+        // Ctrl+D: duplicate in the world; while editing, select nothing (MagicaVoxel's deselect).
+        if cmd && k(egui::Key::D) && !light {
+            if self.editor.editing.is_some() {
+                self.editor.selection.clear();
+                self.editor.version += 1;
+                self.model_dirty = true;
+            } else {
+                self.duplicate_selected();
+            }
         }
         if cmd && k(egui::Key::G) {
             if shift {
@@ -1319,6 +1370,7 @@ impl MirrorApp {
         });
         // They act on whatever the mouse is over (clip.rs).
         let area = self.clip_area();
+        let (copy, cut, paste) = if light { (false, false, false) } else { (copy, cut, paste) };
         if copy {
             self.clipboard(area, crate::clip::Cmd::Copy, None);
         }
@@ -1384,6 +1436,8 @@ impl MirrorApp {
         }
         if k(egui::Key::Escape) && !self.tl.keys.is_empty() {
             self.tl.keys.clear();
+        } else if light {
+            // (Esc on a light: light_keys.)
         } else if k(egui::Key::Escape) || k(egui::Key::Tab) {
             self.editor.exit();
             self.model_dirty = true;
@@ -1395,7 +1449,7 @@ impl MirrorApp {
         // Delete takes out the selected keys if there are any, else the selected objects.
         if !self.tl.keys.is_empty() && (k(egui::Key::Delete) || k(egui::Key::Backspace)) {
             self.delete_selected_keys();
-        } else if self.editor.editing.is_none() && self.editor.selected.is_some() {
+        } else if self.editor.editing.is_none() && self.editor.selected.is_some() && !light {
             if k(egui::Key::Delete) || k(egui::Key::Backspace) {
                 self.delete_selected();
             }
@@ -1707,5 +1761,6 @@ fn undone_name(r: &crate::edit::Undone) -> &'static str {
         crate::edit::Undone::CameraSlots => "camera slots",
         crate::edit::Undone::Multi(_) => "change",
         crate::edit::Undone::Layers => "layers",
+        crate::edit::Undone::Lights(_) => "lights",
     }
 }

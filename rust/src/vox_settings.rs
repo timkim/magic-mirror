@@ -214,7 +214,8 @@ pub fn camera_from_slot(file: &VoxFile, id: i32) -> Map<String, Value> {
         out.insert("cam.pitch".into(), json!((-ang[0]).clamp(-89.0, 89.0)));
         out.insert("cam.yaw".into(), json!(wrap(ang[1] + YAW_OFFSET)));
     }
-    out.insert("cam.roll".into(), json!(ang.get(2).copied().unwrap_or(0.0)));
+    // Roll is stored with the sign flipped too (file 98.5 shows as -98.5 in the panel).
+    out.insert("cam.roll".into(), json!(0.0 - ang.get(2).copied().unwrap_or(0.0)));
     if let Some(&fov) = nums(cam.get("_fov")).first() {
         out.insert("cam.fov".into(), json!(fov));
     }
@@ -240,7 +241,7 @@ pub fn slot_from_camera(s: &crate::settings::Snapshot, existing: Option<&Dict>) 
     let mut out = existing.cloned().unwrap_or_default();
     out.insert("_mode".into(), if orth { "orth".into() } else { "pers".into() });
     out.insert("_focus".into(), t.iter().map(|&v| r(v)).collect::<Vec<_>>().join(" "));
-    out.insert("_angle".into(), format!("{} {} {}", r(-s.num("cam.pitch", 30.0)), r(wrap(s.num("cam.yaw", -135.0) - YAW_OFFSET)), r(s.num("cam.roll", 0.0))));
+    out.insert("_angle".into(), format!("{} {} {}", r(-s.num("cam.pitch", 30.0)), r(wrap(s.num("cam.yaw", -135.0) - YAW_OFFSET)), r(0.0 - s.num("cam.roll", 0.0))));
     let keep = existing.and_then(|e| e.get("_radius")).filter(|v| v.parse::<f64>().is_ok_and(|x| x > 1.0)).cloned();
     out.insert("_radius".into(), if orth { keep.unwrap_or_else(|| "2000".into()) } else { r(s.num("cam.distance", 100.0)) });
     out.insert("_frustum".into(), r(s.num("cam.orthoSize", 100.0) / 2.0));
