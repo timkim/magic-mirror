@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.1
+
+Fixes and changes from testing 0.10.0.
+
+- Rotate rings: Transform > Rotate while editing shows three rings (X red, Y green, Z blue)
+  round the selection or the model. Drag one to turn by any angle (Shift: 15° steps); the model
+  turns as you drag, and it's the same editable turn as the Turn fields. Dragging round a face
+  still turns a quarter at a time.
+- Dragging a Turn angle field turns the model as you drag (smoothing, if on, is applied when you
+  let go). Ctrl+Z after a turn or a resize no longer drops you out of editing.
+- Ctrl+D while editing selects nothing (in the world it still duplicates).
+- Move arrows are thicker and easier to grab: a press near an arrow takes the arrow, not the
+  object behind it, and a click on an arrow no longer selects that object.
+- Lights: new lights start where the camera is, shining where it looks. The Model view shows each
+  light's size: a sphere's ball, an area light's rectangle, a spot's cone. Light changes are
+  undoable (a drag is one step), and a selected light takes Delete, Ctrl+D (duplicate), Ctrl+C /
+  Ctrl+V, the arrow keys and Page Up / Down (Shift: 10), F (look at it) and Esc.
+- Camera roll uses MagicaVoxel's sign: positive turns the picture clockwise, and the number
+  matches MagicaVoxel's Roll field (its file stores the opposite sign, as for yaw).
+
 ## 0.10.0
 
 Lights, any-angle turns and more camera control.

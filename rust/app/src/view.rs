@@ -85,11 +85,28 @@ struct Arrow {
 
 impl Arrow {
     fn near(&self, p: Pos2) -> bool {
-        let (a, b) = (self.from, self.to + (self.to - self.from).normalized() * 6.0);
+        let (a, b) = (self.from, self.to + (self.to - self.from).normalized() * 16.0);
         let ab = b - a;
         let t = ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
-        (a + ab * t).distance(p) < 8.0
+        // Generous, so a grab near the arrow takes the arrow rather than the object behind it.
+        (a + ab * t).distance(p) < 14.0
     }
+}
+
+/// The rotate rings (see `rings`): where they turn about, the model's axes in the world, +1 or
+/// -1 for a mirrored model, and each ring as screen points.
+struct Rings {
+    centre: [f64; 3],
+    axes: [[f64; 3]; 3],
+    sign: f64,
+    pts: [Vec<Pos2>; 3],
+}
+
+/// How far a point is from an arrow (to pick the nearest of two that overlap).
+fn seg_dist(a: &Arrow, p: Pos2) -> f32 {
+    let ab = a.to - a.from;
+    let t = ((p - a.from).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+    (a.from + ab * t).distance(p)
 }
 
 /// A selection rectangle being dragged out on screen: where it started, and what was selected
@@ -162,7 +179,7 @@ impl MirrorApp {
         let ppp = ui.ctx().pixels_per_point();
         match self.view {
             View::Model => {
-                if !self.light_input(ui, &response, &lens) {
+                if !self.ring_input(ui, &response, &lens) && !self.light_input(ui, &response, &lens) {
                     self.edit_input(ui, &response, &lens);
                 }
                 let (w, h) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
@@ -184,6 +201,7 @@ impl MirrorApp {
                 }
                 self.overlays(ui, &response, &lens);
                 self.light_markers(ui, &lens);
+                self.draw_rings(ui, &response, &lens);
             }
             View::Render => {
                 let (w, h) = settings::output_size(&self.settings);
@@ -274,6 +292,129 @@ impl MirrorApp {
         }
     }
 
+    /// Transform > Rotate while editing: three rings round the selection (or the model), one per
+    /// axis, that turn it by any angle when dragged (Shift: 15° steps). Uses the same open turn as
+    /// the Turn fields.
+    fn rings(&self, lens: &Lens) -> Option<Rings> {
+        let e = self.editor.editing.as_ref()?;
+        if self.editor.tool != edit::Tool::Transform || self.editor.opts.transform != edit::TransformKind::Rotate {
+            return None;
+        }
+        let scene = self.scene.as_ref()?;
+        let pl = self.editor.edit_placement(&scene.baker)?;
+        let s = e.size;
+        let sel = &self.editor.selection;
+        let (lo, hi) = if sel.is_empty() {
+            ([0.0; 3], s.map(|v| v as f64))
+        } else {
+            ([0, 1, 2].map(|i| sel.iter().map(|p| p[i]).min().unwrap() as f64), [0, 1, 2].map(|i| sel.iter().map(|p| p[i]).max().unwrap() as f64 + 1.0))
+        };
+        let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+        // Model point (continuous) to world: cells map as transform_voxel does.
+        let col = |i: usize| magic_prism::scene::apply(&pl.rotation, [0, 1, 2].map(|j| (j == i) as i32)).map(|v| v as f64);
+        let axes = [col(0), col(1), col(2)];
+        let q = [0, 1, 2].map(|i| mid[i] - 0.5 - (s[i] / 2) as f64);
+        let centre = [0, 1, 2].map(|j| (0..3).map(|i| axes[i][j] * q[i]).sum::<f64>() + pl.translation[j] as f64 + 0.5);
+        // About 90 points across on screen.
+        let c = lens.project(centre)?;
+        let one = lens.project([0, 1, 2].map(|j| centre[j] + lens.cam.right[j]))?;
+        let radius = 90.0 / (one.distance(c) as f64).max(1e-3);
+        let det = axes[0][0] * (axes[1][1] * axes[2][2] - axes[1][2] * axes[2][1]) - axes[0][1] * (axes[1][0] * axes[2][2] - axes[1][2] * axes[2][0]) + axes[0][2] * (axes[1][0] * axes[2][1] - axes[1][1] * axes[2][0]);
+        let pts = [0, 1, 2].map(|k| {
+            let (a, b) = (axes[(k + 1) % 3], axes[(k + 2) % 3]);
+            (0..=72).filter_map(|n| {
+                let t = n as f64 / 72.0 * std::f64::consts::TAU;
+                lens.project([0, 1, 2].map(|j| centre[j] + (a[j] * t.cos() + b[j] * t.sin()) * radius))
+            }).collect::<Vec<Pos2>>()
+        });
+        Some(Rings { centre, axes, sign: det.signum(), pts })
+    }
+
+    /// The pointer's angle round ring `k` (in the ring's plane), if the ray meets that plane.
+    fn ring_angle(r: &Rings, k: usize, o: [f64; 3], d: [f64; 3]) -> Option<f64> {
+        let n = r.axes[k];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let dn = dot(d, n);
+        if dn.abs() < 1e-6 {
+            return None;
+        }
+        let t = dot([0, 1, 2].map(|j| r.centre[j] - o[j]), n) / dn;
+        let p = [0, 1, 2].map(|j| o[j] + d[j] * t - r.centre[j]);
+        Some(dot(p, r.axes[(k + 2) % 3]).atan2(dot(p, r.axes[(k + 1) % 3])).to_degrees())
+    }
+
+    fn ring_near(r: &Rings, p: Pos2) -> Option<usize> {
+        let dist = |pts: &Vec<Pos2>| pts.windows(2).map(|w| {
+            let ab = w[1] - w[0];
+            let t = ((p - w[0]).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            (w[0] + ab * t).distance(p)
+        }).fold(f32::MAX, f32::min);
+        (0..3).map(|k| (k, dist(&r.pts[k]))).filter(|x| x.1 < 9.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    }
+
+    /// Drag a rotate ring. True when the pointer was busy with one.
+    fn ring_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) -> bool {
+        let Some(r) = self.rings(lens) else {
+            self.ring_drag = None;
+            return false;
+        };
+        if response.drag_started_by(PointerButton::Primary) {
+            let Some(p) = ui.input(|i| i.pointer.press_origin()) else { return false };
+            let Some(k) = Self::ring_near(&r, p) else { return false };
+            let (o, d) = lens.ray(p);
+            let Some(a0) = Self::ring_angle(&r, k, o, d) else { return false };
+            let start = self.scene.as_ref().and_then(|s| self.editor.open_turn(&s.baker.file)).map(|t| t.0).unwrap_or([0.0; 3]);
+            self.ring_drag = Some((k, a0, start));
+            return true;
+        }
+        let Some((k, a0, start)) = self.ring_drag else {
+            // A plain click on a ring shouldn't paint or select through it.
+            return response.clicked_by(PointerButton::Primary) && ui.input(|i| i.pointer.press_origin()).is_some_and(|p| Self::ring_near(&r, p).is_some());
+        };
+        let pos = response.interact_pointer_pos();
+        let mut angles = start;
+        if let Some(a1) = pos.and_then(|p| {
+            let (o, d) = lens.ray(p);
+            Self::ring_angle(&r, k, o, d)
+        }) {
+            let mut delta = (a1 - a0) * r.sign;
+            delta = (delta + 540.0).rem_euclid(360.0) - 180.0 + 0.0;
+            let mut v = start[k] + delta;
+            if ui.input(|i| i.modifiers.shift) {
+                v = (v / 15.0).round() * 15.0;
+            } else {
+                v = (v * 10.0).round() / 10.0;
+            }
+            angles[k] = ((v + 360.0).rem_euclid(720.0)) - 360.0;
+        }
+        if response.drag_stopped() {
+            self.ring_drag = None;
+            self.turn_editing(angles, self.turn_smooth, false);
+        } else if response.dragged_by(PointerButton::Primary) {
+            let now = self.scene.as_ref().and_then(|s| self.editor.open_turn(&s.baker.file)).map(|t| t.0);
+            if now != Some(angles) {
+                self.turn_editing(angles, false, true);
+            }
+        }
+        true
+    }
+
+    fn draw_rings(&self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
+        let Some(r) = self.rings(lens) else { return };
+        let painter = ui.painter().with_clip_rect(lens.rect);
+        let hot = self.ring_drag.map(|d| d.0).or_else(|| response.hover_pos().and_then(|p| Self::ring_near(&r, p)));
+        for (k, (pts, axis_colour)) in r.pts.iter().zip(AXIS_COLOURS).enumerate() {
+            let c = if hot == Some(k) { Color32::from_rgb(0xff, 0xe0, 0x60) } else { axis_colour };
+            painter.add(egui::Shape::line(pts.clone(), Stroke::new(6.0, Color32::from_black_alpha(120))));
+            painter.add(egui::Shape::line(pts.clone(), Stroke::new(3.5, c)));
+        }
+        if let (Some((k, _, _)), Some(p)) = (self.ring_drag, response.hover_pos().or(response.interact_pointer_pos())) {
+            if let Some(a) = self.scene.as_ref().and_then(|s| self.editor.open_turn(&s.baker.file)) {
+                painter.text(p + egui::vec2(16.0, -16.0), egui::Align2::LEFT_BOTTOM, format!("{} {:.1}°", ["X", "Y", "Z"][k], a.0[k]), egui::FontId::proportional(13.0), theme::INK);
+            }
+        }
+    }
+
     /// Where each light's marker is on screen (lights that are on, with the Lights layer on and
     /// not editing a model).
     fn light_spots(&self, lens: &Lens) -> Vec<(usize, Pos2)> {
@@ -290,8 +431,14 @@ impl MirrorApp {
             // Where the button went down (a drag only starts once the pointer has moved a bit).
             let Some(p) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()) else { return false };
             let hit = self.light_spots(lens).into_iter().filter(|(_, q)| q.distance(p) < 12.0).min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)));
-            let Some((i, _)) = hit else { return false };
+            let Some((i, _)) = hit else {
+                // Clicking anything else lets go of the light.
+                self.light_sel = None;
+                return false;
+            };
             self.light_sel = Some(i);
+            self.editor.select_only(None);
+            self.model_dirty = true;
             self.folded.right = false;
             if response.drag_started_by(PointerButton::Primary) {
                 self.light_drag = Some(i);
@@ -327,6 +474,46 @@ impl MirrorApp {
             let l = &lights[i];
             let sel = self.light_sel == Some(i);
             let colour = Color32::from_rgb((l.color[0].clamp(0.0, 1.0) * 255.0) as u8, (l.color[1].clamp(0.0, 1.0) * 255.0) as u8, (l.color[2].clamp(0.0, 1.0) * 255.0) as u8);
+            // Its size, as it would be in the scene: the sphere's ball, the area's rectangle, the
+            // spot's cone (drawn 30 voxels long).
+            let shape = Stroke::new(if sel { 1.5 } else { 1.0 }, if sel { theme::LIVE } else { colour.gamma_multiply(0.7) });
+            let at_world = |v: [f64; 3]| lens.project(v);
+            let add = |a: [f64; 3], b: [f64; 3], k: f64| [0, 1, 2].map(|j| a[j] + b[j] * k);
+            let ring = |centre: [f64; 3], u: [f64; 3], w: [f64; 3], r: f64| -> Vec<Pos2> {
+                (0..=48).filter_map(|s| {
+                    let a = s as f64 / 48.0 * std::f64::consts::TAU;
+                    at_world(add(add(centre, u, r * a.cos()), w, r * a.sin()))
+                }).collect()
+            };
+            match l.kind {
+                magic_prism::lights::Kind::Sphere => {
+                    // A ball looks like a circle from anywhere: across the view's right and up.
+                    let pts = ring(l.position, lens.cam.right, lens.cam.up, l.radius.max(0.1));
+                    painter.add(egui::Shape::line(pts, shape));
+                }
+                magic_prism::lights::Kind::Area => {
+                    let (r, u) = l.axes();
+                    let (w, h) = (l.size[0] / 2.0, l.size[1] / 2.0);
+                    let corners: Vec<Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].iter().filter_map(|&(a, b)| at_world(add(add(l.position, r, a * w), u, b * h))).collect();
+                    if corners.len() == 5 {
+                        painter.add(egui::Shape::line(corners, shape));
+                    }
+                }
+                magic_prism::lights::Kind::Spot => {
+                    let (r, u) = l.axes();
+                    let len = 30.0;
+                    let end = add(l.position, l.direction(), len);
+                    let rad = len * (l.cone.clamp(1.0, 179.0) / 2.0).to_radians().tan().min(200.0);
+                    let pts = ring(end, r, u, rad);
+                    painter.add(egui::Shape::line(pts, shape));
+                    for (a, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                        if let Some(q) = at_world(add(add(end, r, a * rad), u, b * rad)) {
+                            painter.line_segment([at, q], shape);
+                        }
+                    }
+                }
+                _ => {}
+            }
             if l.kind.aimed() {
                 let d = l.direction();
                 let reach = 14.0;
@@ -382,7 +569,7 @@ impl MirrorApp {
     }
 
     fn edit_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
-        let arrows = if response.drag_started_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
+        let arrows = if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
         // Every model has a voxel key at frame 0. A change at a frame without a key adds one there
         // first, so the frames before keep their voxels; a change at a keyed frame says which key
         // it changes.
@@ -482,6 +669,15 @@ impl MirrorApp {
         // World and group levels: drag a move arrow to move the selection along that axis, or an
         // object to slide it (and the rest of the selection) on the ground (Alt: up and down).
         let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        // A click on a move arrow (without dragging it) does nothing, rather than select what's
+        // behind the arrow.
+        if response.clicked_by(PointerButton::Primary) {
+            if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                if arrows.iter().any(|a| a.near(p)) {
+                    return;
+                }
+            }
+        }
         // Alt + click takes the colour under the pointer.
         if ui.input(|i| i.modifiers.alt) && response.clicked_by(PointerButton::Primary) {
             if let Some(p) = pointer {
@@ -498,8 +694,10 @@ impl MirrorApp {
         }
         if response.drag_started_by(PointerButton::Primary) {
             if let Some(start) = response.interact_pointer_pos() {
-                let (o, d) = lens.ray(start);
-                let arrow = arrows.into_iter().find(|a| a.near(start));
+                // The press point (a drag starts only after the pointer has moved a little).
+                let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(start);
+                let (o, d) = lens.ray(at);
+                let arrow = arrows.into_iter().filter(|a| a.near(at)).min_by(|a, b| seg_dist(a, at).total_cmp(&seg_dist(b, at)));
                 let picked = if arrow.is_some() { None } else { self.editor.pick_object(&scene.baker, o, d) };
                 if let Some(n) = picked {
                     if !self.editor.objects().contains(&n) {
@@ -644,10 +842,10 @@ impl MirrorApp {
                 let c = if hot { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[a.axis] };
                 let dir = (a.to - a.from).normalized();
                 let side = egui::vec2(-dir.y, dir.x);
-                painter.line_segment([a.from, a.to], Stroke::new(4.5, Color32::from_black_alpha(140)));
-                painter.line_segment([a.from, a.to], Stroke::new(2.5, c));
-                let tip = a.to + dir * 12.0;
-                painter.add(egui::Shape::convex_polygon(vec![tip, a.to + side * 6.0, a.to - side * 6.0], c, Stroke::new(1.0, Color32::from_black_alpha(140))));
+                painter.line_segment([a.from, a.to], Stroke::new(7.0, Color32::from_black_alpha(140)));
+                painter.line_segment([a.from, a.to], Stroke::new(4.5, c));
+                let tip = a.to + dir * 16.0;
+                painter.add(egui::Shape::convex_polygon(vec![tip, a.to + side * 8.5, a.to - side * 8.5], c, Stroke::new(1.0, Color32::from_black_alpha(140))));
             }
             if !self.editor.also.is_empty() {
                 painter.text(lens.rect.right_top() + egui::vec2(-14.0, 12.0), egui::Align2::RIGHT_TOP, format!("{} objects selected", self.editor.also.len() + 1), egui::FontId::proportional(12.0), theme::LIVE);

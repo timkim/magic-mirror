@@ -302,6 +302,8 @@ enum Step {
     Multi(Vec<Step>),
     /// Layer names and hidden flags, before and after.
     Layers(Box<(LayerState, LayerState)>),
+    /// The lights (the `lights` and `lights.on` settings as JSON text), before and after.
+    Lights(Box<(String, String)>),
 }
 
 /// The file's layers (LAYR dicts) and hidden layers.
@@ -344,6 +346,8 @@ pub enum Undone {
     /// What each step of a combined action did.
     Multi(Vec<Undone>),
     Layers,
+    /// Put the lights back to this (see `Step::Lights`).
+    Lights(String),
 }
 
 struct Active {
@@ -395,6 +399,12 @@ pub struct Editor {
     palette_sealed: bool,
     /// Open any-angle turns by model (see `turn`).
     pub turns: HashMap<usize, crate::turn::Turn>,
+    /// While a turn is being dragged: the scene and model as they were when it started (one
+    /// undo step for the whole drag).
+    turn_live: Option<(Snapshot, Model)>,
+    lights_pushed: Option<std::time::Instant>,
+    /// An undo or redo changed a model in place (a turn, a resize): the scene needs rebuilding.
+    pub model_replaced: bool,
     /// The selection as last recorded for undo, and the undo/redo depths then (see
     /// `record_selection`).
     sel_base: SelectionState,
@@ -535,6 +545,9 @@ impl Editor {
             pending_reenter: None,
             palette_sealed: true,
             turns: HashMap::new(),
+            turn_live: None,
+            lights_pushed: None,
+            model_replaced: false,
             sel_base: SelectionState::default(),
             sel_depths: (0, 0),
         }
@@ -1688,9 +1701,18 @@ impl Editor {
 
     /// Turn the selection (or, with none, the whole model) by any angle, worked out from the
     /// voxels as they were before the first turn while the turn stays open. Undoable.
-    pub fn turn(&mut self, baker: &mut SceneBaker, angles: [f64; 3], smooth: bool) -> bool {
+    /// A turn is being dragged (its undo step not recorded yet).
+    pub fn turning(&self) -> bool {
+        self.turn_live.is_some()
+    }
+
+    /// `live`: part of a drag (the angle fields or the rotate rings): the model changes but the
+    /// undo step waits for the drag to end, a final call with `live` false.
+    /// Returns None when there was nothing to turn, Some(boxes) for the grid regions to upload,
+    /// or Some(None) when the model changed size (the scene needs rebuilding).
+    pub fn turn(&mut self, baker: &mut SceneBaker, angles: [f64; 3], smooth: bool, live: bool) -> Option<Option<Vec<GridBox>>> {
         use crate::turn::{fingerprint, Turn};
-        let Some(e) = &self.editing else { return false };
+        let Some(e) = &self.editing else { return None };
         let (node, m) = (e.node, e.model);
         let model = &baker.file.models[m];
         let open = self.turns.get(&m).filter(|t| t.result == fingerprint(model.size, &model.voxels)).cloned();
@@ -1701,19 +1723,24 @@ impl Editor {
                 let whole = self.selection.is_empty();
                 let base: Vec<[i32; 3]> = if whole { before.iter().map(|v| [v[0], v[1], v[2]]).collect() } else { before.iter().map(|v| [v[0], v[1], v[2]]).filter(|p| self.selection.contains(p)).collect() };
                 if base.is_empty() {
-                    return false;
+                    return None;
                 }
                 Turn { model: m, angles: [0.0; 3], smooth, whole, size: model.size, before, base, result: 0 }
             }
         };
         let out = crate::turn::turn(&t, angles, smooth);
-        let snap = self.snapshot(&baker.file);
-        let before = baker.file.models[m].clone();
+        if self.turn_live.is_none() {
+            self.turn_live = Some((self.snapshot(&baker.file), baker.file.models[m].clone()));
+        }
+        let same_size = baker.file.models[m].size == out.size;
         baker.file.models[m].size = out.size;
         baker.file.models[m].voxels = out.voxels;
         let after = baker.file.models[m].clone();
-        self.undo.push(Step::Graph(GraphStep { before: snap.nodes, after: baker.file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after.clone())) }));
-        self.redo.clear();
+        if !live {
+            let (snap, before) = self.turn_live.take().unwrap();
+            self.undo.push(Step::Graph(GraphStep { before: snap.nodes, after: baker.file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after.clone())) }));
+            self.redo.clear();
+        }
         self.changed_graph = true;
         self.changed_models.insert(m);
         self.version += 1;
@@ -1727,7 +1754,8 @@ impl Editor {
         if !whole {
             self.selection = out.landed.into_iter().collect();
         }
-        true
+        let s = after.size;
+        Some(same_size.then(|| Self::refresh(baker, m, [0; 3], [s[0] - 1, s[1] - 1, s[2] - 1])))
     }
 
     /// After changing the scene graph: record it for undo.
@@ -1855,6 +1883,25 @@ impl Editor {
         }
     }
 
+    /// Record a change to the lights. Changes less than a second apart (dragging a field, a
+    /// marker) become one step.
+    pub fn push_lights(&mut self, before: String, after: String) {
+        if before == after {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let recent = self.lights_pushed.is_some_and(|t| now.duration_since(t).as_secs_f32() < 1.0);
+        self.lights_pushed = Some(now);
+        if recent {
+            if let Some(Step::Lights(b)) = self.undo.last_mut() {
+                b.1 = after;
+                return;
+            }
+        }
+        self.undo.push(Step::Lights(Box::new((before, after))));
+        self.redo.clear();
+    }
+
     pub fn push_camera_keys(&mut self, before: String, after: String) {
         if before != after {
             self.undo.push(Step::CameraKeys(Box::new((before, after))));
@@ -1873,6 +1920,7 @@ impl Editor {
     fn step(&mut self, baker: &mut SceneBaker, s: &Step, forward: bool) -> Undone {
         match s {
             Step::CameraKeys(b) => Undone::CameraKeys(if forward { b.1.clone() } else { b.0.clone() }),
+            Step::Lights(b) => Undone::Lights(if forward { b.1.clone() } else { b.0.clone() }),
             Step::Layers(b) => {
                 let (layers, hidden) = if forward { b.1.clone() } else { b.0.clone() };
                 baker.file.layers = layers;
@@ -1923,8 +1971,13 @@ impl Editor {
                         f.models[*m] = if forward { after.clone() } else { before.clone() };
                     }
                     self.changed_models.insert(*m);
+                    self.model_replaced = true;
                 }
-                // The edited model or selection may not exist any more.
+                // The edited model or selection may not exist any more; if it still does, go
+                // back into it (the caller re-indexes it with `reenter`).
+                if let Some(n) = self.editing.as_ref().map(|e| e.node).filter(|n| f.nodes.contains_key(n)) {
+                    self.pending_reenter = Some(n);
+                }
                 self.editing = None;
                 self.focus.retain(|n| f.nodes.contains_key(n));
                 self.selected = self.selected.filter(|n| f.nodes.contains_key(n));

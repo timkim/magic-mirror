@@ -589,9 +589,7 @@ impl MirrorApp {
                     self.set_lights(&lights);
                 }
                 if let Some(on) = a["layer_on"].as_bool() {
-                    self.settings.set("lights.on", json!(on));
-                    self.lights_dirty = true;
-                    self.changed();
+                    self.set_lights_layer(on);
                 }
                 self.image_dirty = true;
                 let now = magic_prism::lights::from_settings(&self.settings);
