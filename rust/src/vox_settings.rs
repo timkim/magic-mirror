@@ -244,7 +244,9 @@ pub fn slot_from_camera(s: &crate::settings::Snapshot, existing: Option<&Dict>) 
     out.insert("_angle".into(), format!("{} {} {}", r(-s.num("cam.pitch", 30.0)), r(wrap(s.num("cam.yaw", -135.0) - YAW_OFFSET)), r(0.0 - s.num("cam.roll", 0.0))));
     let keep = existing.and_then(|e| e.get("_radius")).filter(|v| v.parse::<f64>().is_ok_and(|x| x > 1.0)).cloned();
     out.insert("_radius".into(), if orth { keep.unwrap_or_else(|| "2000".into()) } else { r(s.num("cam.distance", 100.0)) });
-    out.insert("_frustum".into(), r(s.num("cam.orthoSize", 100.0) / 2.0));
+    // Orthographic: half the view's height. Perspective: tan(fov / 2) (writing the ortho value
+    // here made MagicaVoxel open the slot with a ~180° lens).
+    out.insert("_frustum".into(), if orth { r(s.num("cam.orthoSize", 100.0) / 2.0) } else { format!("{}", ((s.num("cam.fov", 45.0).to_radians() / 2.0).tan() * 1e6).round() / 1e6) });
     out.insert("_fov".into(), r(s.num("cam.fov", 45.0)));
     out
 }
@@ -260,5 +262,19 @@ mod tests {
         assert_eq!(slots[0].1["_frustum"], "60.6");
         assert!(super::stored(&slots[0].1));
         assert!(!super::stored(&slots[1].1));
+    }
+
+    /// A perspective slot's _frustum is tan(fov / 2), as MagicaVoxel writes it, and roll is
+    /// stored with the panel's sign flipped.
+    #[test]
+    fn perspective_slot() {
+        let mut s = crate::settings::Snapshot(Default::default());
+        s.set("cam.projection", serde_json::json!("pers"));
+        s.set("cam.fov", serde_json::json!(45.0));
+        s.set("cam.orthoSize", serde_json::json!(108.3));
+        s.set("cam.roll", serde_json::json!(15.0));
+        let d = super::slot_from_camera(&s, None);
+        assert_eq!(d["_frustum"], "0.414214");
+        assert!(d["_angle"].ends_with(" -15"), "{}", d["_angle"]);
     }
 }

@@ -254,14 +254,25 @@ fn as_f32x3(v: [f64; 3]) -> [f32; 3] {
     v.map(|x| x as f32)
 }
 
+/// An angle brought round into [min, min + 360).
+pub fn wrap_angle(v: f64, min: f64) -> f64 {
+    let w = (v - min).rem_euclid(360.0) + min;
+    (w * 1000.0).round() / 1000.0
+}
+
 pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
     let default = (f.default)();
     match &f.kind {
         Kind::Num { min, max, step } => {
             let mut v = s.num(f.key, default.as_f64().unwrap_or(0.0));
             let decimals = if *step >= 1.0 { 0 } else if *step >= 0.1 { 1 } else { 2 };
-            let r = ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(*step).max_decimals(decimals));
+            // A full turn (yaw, roll, rotation): keep going round instead of stopping at the end.
+            let angle = (*max - *min - 360.0).abs() < 1e-9;
+            let r = if angle { ui.add(egui::DragValue::new(&mut v).speed(*step).max_decimals(decimals)) } else { ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(*step).max_decimals(decimals)) };
             if r.changed() {
+                if angle {
+                    v = wrap_angle(v, *min);
+                }
                 s.set(f.key, json!(v));
             }
             r.changed()

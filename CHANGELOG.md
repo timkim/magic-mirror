@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.2
+
+- Angle fields keep going round instead of stopping at the end of their range: the Turn angles
+  (0-360), camera yaw and roll, light yaw and roll, sun yaw and HDR rotation. The rotate rings
+  wrap the same way.
+- Smooth stays on after dragging a turn (the drag previews without it, then smooths on release).
+- Camera slots saved for MagicaVoxel in perspective now store the lens as MagicaVoxel does
+  (`_frustum` = tan(fov / 2)). Before, they stored the orthographic zoom there, and MagicaVoxel
+  opened those slots with a lens of nearly 180°: the "crazy" views in the roll tests.
+
 ## 0.10.1
 
 Fixes and changes from testing 0.10.0.
