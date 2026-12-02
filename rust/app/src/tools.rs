@@ -62,8 +62,9 @@ pub fn defs() -> Value {
         { "name": "set_material", "description": "Set a palette index's material. type: diffuse, metal, glass, emit, blend, media. properties (0-1 unless noted): metal: metal, rough, sp (specular); glass: trans, rough, ri (refractive index 1-3), d (absorption); emit: emit, flux (0-4); blend: trans, rough, metal, ri, d; media: d (density), g.", "inputSchema": { "type": "object", "properties": { "index": int("Palette index 1-255"), "type": { "type": "string", "enum": ["diffuse", "metal", "glass", "emit", "blend", "media"] }, "properties": { "type": "object", "additionalProperties": { "type": "number" } } }, "required": ["index", "type"] } },
         { "name": "list_settings", "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range. Optional group filter, e.g. \"cam\".", "inputSchema": { "type": "object", "properties": { "group": { "type": "string" } } } },
         { "name": "set_settings", "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1.", "inputSchema": { "type": "object", "properties": { "values": { "type": "object" } }, "required": ["values"] } },
+        { "name": "set_lights", "description": "Replace the scene's lights (Magic Mirror's Lights layer; saved next to the .vox, not inside it). They have no body and only show in the Render view. Each light: name, kind (point, sphere, spot, directional, area), on, position [x,y,z] (world voxels), yaw / pitch / roll in degrees (pitch 90 = shining straight down; roll only matters for area lights), color [r,g,b] 0-1, intensity (point/sphere/spot: brightness on a surface 30 voxels away; area: the same for a 10 x 10 light; directional: like the sun's), radius (sphere radius, or a directional light's size in degrees), cone (spot's full angle) and softness (0-1, how much of the cone fades), size [w,h] (area). Leave out what you don't need. aim_at [x,y,z] on a light points it there. layer_on switches the whole layer. Returns the lights as stored.", "inputSchema": { "type": "object", "properties": { "lights": { "type": "array", "items": { "type": "object" } }, "layer_on": { "type": "boolean" } } } },
         { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (how it moves from this key to the next: \"smooth\" default, \"linear\", \"in\", \"out\" or \"hold\"). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the last frame of the timeline.",
-          "inputSchema": { "type": "object", "properties": { "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "target": vec3("Point the camera orbits and looks at"), "yaw": { "type": "number" }, "pitch": { "type": "number" }, "distance": { "type": "number" }, "fov": { "type": "number" }, "ortho_size": { "type": "number" }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["frame"] } }, "replace": { "type": "boolean" }, "end_frame": { "type": "integer" } }, "required": ["keyframes"] } },
+          "inputSchema": { "type": "object", "properties": { "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "target": vec3("Point the camera orbits and looks at"), "yaw": { "type": "number" }, "pitch": { "type": "number" }, "roll": { "type": "number", "description": "Tilt in degrees, positive clockwise" }, "distance": { "type": "number" }, "fov": { "type": "number" }, "ortho_size": { "type": "number" }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["frame"] } }, "replace": { "type": "boolean" }, "end_frame": { "type": "integer" } }, "required": ["keyframes"] } },
         { "name": "group_objects", "description": "Put objects that sit in the same group (or the top level) into a new group, without moving them. Returns the new group's id.", "inputSchema": { "type": "object", "properties": { "object_ids": { "type": "array", "items": { "type": "integer" } }, "name": { "type": "string" } }, "required": ["object_ids"] } },
         { "name": "ungroup", "description": "Take the objects out of a group (into the group's parent) and drop the group, keeping them where they are. A group's own keys are merged into its objects' keys.", "inputSchema": { "type": "object", "properties": { "group_id": int("Group id") }, "required": ["group_id"] } },
         { "name": "set_key_ease", "description": "Change how existing keys move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (stays until the next key). target is \"camera\" or an object id; frames lists the keys to change (all keys when left out).", "inputSchema": { "type": "object", "properties": { "target": { "description": "\"camera\" or an object id" }, "frames": { "type": "array", "items": { "type": "integer" } }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["target", "ease"] } },
@@ -574,17 +575,39 @@ impl MirrorApp {
                 self.image_dirty = true;
                 Ok(text(format!("Set {} settings", values.len())))
             }
+            "set_lights" => {
+                if let Some(given) = a["lights"].as_array() {
+                    let mut lights = vec![];
+                    for g in given {
+                        let mut l: magic_prism::lights::Light = serde_json::from_value(g.clone()).map_err(|e| format!("light {}: {e}", lights.len()))?;
+                        if let Some(p) = g["aim_at"].as_array().filter(|p| p.len() == 3) {
+                            l.aim_at([0, 1, 2].map(|i| p[i].as_f64().unwrap_or(0.0)));
+                        }
+                        lights.push(l);
+                    }
+                    self.light_sel = None;
+                    self.set_lights(&lights);
+                }
+                if let Some(on) = a["layer_on"].as_bool() {
+                    self.settings.set("lights.on", json!(on));
+                    self.lights_dirty = true;
+                    self.changed();
+                }
+                self.image_dirty = true;
+                let now = magic_prism::lights::from_settings(&self.settings);
+                Ok(text(format!("Lights layer {}; {} light(s): {}", if magic_prism::lights::layer_on(&self.settings) { "on" } else { "off" }, now.len(), serde_json::to_string(&now).unwrap_or_default())))
+            }
             "set_camera_keyframes" => {
                 let replace = a["replace"].as_bool().unwrap_or(true);
                 let mut keys = if replace { vec![] } else { self.camera_keys() };
                 let s = &self.settings;
-                let mut prev = json!({ "target": s.vec("cam.target", [0.0; 3]), "yaw": s.num("cam.yaw", -135.0), "pitch": s.num("cam.pitch", 30.0), "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0) });
+                let mut prev = json!({ "target": s.vec("cam.target", [0.0; 3]), "yaw": s.num("cam.yaw", -135.0), "pitch": s.num("cam.pitch", 30.0), "roll": s.num("cam.roll", 0.0), "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0) });
                 let mut given: Vec<Value> = a["keyframes"].as_array().cloned().unwrap_or_default();
                 given.sort_by_key(|k| k["frame"].as_i64().unwrap_or(0));
                 for k in given {
                     let mut key = prev.clone();
                     key["frame"] = k["frame"].clone();
-                    for (from, to) in [("target", "target"), ("yaw", "yaw"), ("pitch", "pitch"), ("distance", "distance"), ("fov", "fov"), ("ortho_size", "orthoSize"), ("ease", "ease")] {
+                    for (from, to) in [("target", "target"), ("yaw", "yaw"), ("pitch", "pitch"), ("roll", "roll"), ("distance", "distance"), ("fov", "fov"), ("ortho_size", "orthoSize"), ("ease", "ease")] {
                         if !k[from].is_null() {
                             key[to] = k[from].clone();
                         }
@@ -837,7 +860,7 @@ impl MirrorApp {
             "view": if self.view == crate::app::View::Render { "render" } else { "model" },
             "frame": self.time, "end_frame": self.timeline_end(), "fps": st.num("anim.fps", 30.0), "playing": self.playing,
             "camera": {
-                "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", 0.0), "pitch": st.num("cam.pitch", 0.0),
+                "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", 0.0), "pitch": st.num("cam.pitch", 0.0), "roll": st.num("cam.roll", 0.0),
                 "distance": st.num("cam.distance", 0.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0), "aperture": st.num("cam.aperture", 0.0),
                 "key_frames": keys.iter().filter_map(|k| k["frame"].as_f64()).collect::<Vec<_>>(),
                 "off_its_keys": self.camera_off_keys(),
@@ -933,6 +956,7 @@ impl MirrorApp {
         let k = (max as f64 / full.0.max(full.1) as f64).min(1.0);
         let (pw, ph) = (((full.0 as f64 * k).round() as u32).max(1), ((full.1 as f64 * k).round() as u32).max(1));
         let f = magic_prism::settings::frame(&self.settings, self.ground());
+        self.sync_lights();
         self.renderer.resize(pw, ph);
         self.renderer.samples = 0;
         let mut done = 0;

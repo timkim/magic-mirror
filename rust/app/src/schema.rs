@@ -142,6 +142,7 @@ pub static CAMERA: Group = Group {
         Field { key: "cam.target", label: "Target", kind: Kind::Vec3 { step: 0.5 }, default: || json!([0.0, 0.0, 0.0]), help: "", resets: true, when: None },
         num("cam.yaw", "Yaw", || json!(-135.0), -180.0, 180.0, 0.5, ""),
         num("cam.pitch", "Pitch", || json!(30.0), -89.0, 89.0, 0.5, ""),
+        num("cam.roll", "Roll", || json!(0.0), -180.0, 180.0, 0.5, "Tilts the picture; positive is clockwise"),
         when(num("cam.distance", "Distance", || json!(100.0), 1.0, 50000.0, 1.0, ""), pers),
         when(num("cam.fov", "Field of view", || json!(45.0), 5.0, 120.0, 0.5, "Vertical, degrees"), pers),
         when(num("cam.orthoSize", "Zoom", || json!(100.0), 1.0, 20000.0, 1.0, "Height of the view, in voxels"), orth),

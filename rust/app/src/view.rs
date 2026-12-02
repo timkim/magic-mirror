@@ -1,6 +1,6 @@
 //! The viewport. Model view: MagicaVoxel's world view (click selects, double-click goes in,
 //! Esc goes out) and voxel editing with the brush. Render view: the path tracer through the
-//! camera's frame; only the camera moves there. Both: right-drag rotates, middle-drag or
+//! camera's frame; only the camera moves there, apart from click to focus and Alt + click to take a colour. Both: right-drag rotates, middle-drag or
 //! Shift + right-drag pans, the wheel zooms.
 
 use crate::app::{MirrorApp, View};
@@ -162,7 +162,9 @@ impl MirrorApp {
         let ppp = ui.ctx().pixels_per_point();
         match self.view {
             View::Model => {
-                self.edit_input(ui, &response, &lens);
+                if !self.light_input(ui, &response, &lens) {
+                    self.edit_input(ui, &response, &lens);
+                }
                 let (w, h) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
                 if (w, h) != (self.renderer.model_width, self.renderer.model_height) {
                     self.renderer.resize_model(w, h);
@@ -181,10 +183,12 @@ impl MirrorApp {
                     ui.painter().image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
                 self.overlays(ui, &response, &lens);
+                self.light_markers(ui, &lens);
             }
             View::Render => {
                 let (w, h) = settings::output_size(&self.settings);
                 self.renderer.resize(w, h);
+                self.sync_lights();
                 let max = self.settings.num("rt.maxSamples", 1024.0) as u32;
                 if self.renderer.samples < max {
                     // As many samples per screen refresh as keeps the window smooth.
@@ -208,6 +212,7 @@ impl MirrorApp {
                     ui.painter().image(id, image, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
                 ui.painter().rect_stroke(image, 0.0, Stroke::new(1.0, theme::RULE), egui::StrokeKind::Outside);
+                self.render_click(ui, &response, &Lens { cam: f.camera.clone(), rect: image });
                 if self.settings.boolean("view.thirds", false) {
                     // 3 × 3 rectangles filling the render, with a dark line under a light one so
                     // it shows on any image.
@@ -267,6 +272,106 @@ impl MirrorApp {
         if moved {
             self.changed();
         }
+    }
+
+    /// Where each light's marker is on screen (lights that are on, with the Lights layer on and
+    /// not editing a model).
+    fn light_spots(&self, lens: &Lens) -> Vec<(usize, Pos2)> {
+        if self.editor.editing.is_some() || !magic_prism::lights::layer_on(&self.settings) {
+            return vec![];
+        }
+        magic_prism::lights::from_settings(&self.settings).iter().enumerate().filter_map(|(i, l)| lens.project(l.position).map(|p| (i, p))).collect()
+    }
+
+    /// Model view: click a light's marker to select it, drag it to move the light across the view
+    /// (it keeps its distance from the camera). True when the pointer was busy with a light.
+    fn light_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) -> bool {
+        if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) {
+            // Where the button went down (a drag only starts once the pointer has moved a bit).
+            let Some(p) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()) else { return false };
+            let hit = self.light_spots(lens).into_iter().filter(|(_, q)| q.distance(p) < 12.0).min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)));
+            let Some((i, _)) = hit else { return false };
+            self.light_sel = Some(i);
+            self.folded.right = false;
+            if response.drag_started_by(PointerButton::Primary) {
+                self.light_drag = Some(i);
+            }
+            return true;
+        }
+        let Some(i) = self.light_drag else { return false };
+        if response.dragged_by(PointerButton::Primary) {
+            if let Some(p) = response.interact_pointer_pos() {
+                let mut lights = magic_prism::lights::from_settings(&self.settings);
+                if let Some(l) = lights.get_mut(i) {
+                    let (o, d) = lens.ray(p);
+                    let f = lens.cam.forward;
+                    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                    let t = dot([0, 1, 2].map(|k| l.position[k] - o[k]), f) / dot(d, f).max(1e-6);
+                    l.position = [0, 1, 2].map(|k| ((o[k] + d[k] * t) * 10.0).round() / 10.0);
+                    self.set_lights(&lights);
+                }
+            }
+        }
+        if response.drag_stopped() {
+            self.light_drag = None;
+        }
+        true
+    }
+
+    /// Draw the lights over the Model view: a disc with the light's glyph, and for lights that
+    /// point somewhere a line the way they shine.
+    fn light_markers(&self, ui: &egui::Ui, lens: &Lens) {
+        let lights = magic_prism::lights::from_settings(&self.settings);
+        let painter = ui.painter().with_clip_rect(lens.rect);
+        for (i, at) in self.light_spots(lens) {
+            let l = &lights[i];
+            let sel = self.light_sel == Some(i);
+            let colour = Color32::from_rgb((l.color[0].clamp(0.0, 1.0) * 255.0) as u8, (l.color[1].clamp(0.0, 1.0) * 255.0) as u8, (l.color[2].clamp(0.0, 1.0) * 255.0) as u8);
+            if l.kind.aimed() {
+                let d = l.direction();
+                let reach = 14.0;
+                if let Some(end) = lens.project([0, 1, 2].map(|k| l.position[k] + d[k] * reach)) {
+                    painter.line_segment([at, end], Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { theme::LIVE } else { Color32::from_white_alpha(150) }));
+                }
+            }
+            let fill = if l.on { colour } else { Color32::from_gray(70) };
+            painter.circle(at, 9.0, Color32::from_black_alpha(170), Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { theme::LIVE } else { fill }));
+            painter.text(at, egui::Align2::CENTER_CENTER, crate::panels::light_glyph(l.kind), egui::FontId::proportional(11.0), fill);
+        }
+    }
+
+    /// The only clicks the Render view takes: a click on a voxel focuses the lens there (the
+    /// focus distance becomes that voxel's depth), Alt + click takes its colour.
+    fn render_click(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
+        if !response.clicked_by(PointerButton::Primary) {
+            return;
+        }
+        let Some(p) = response.interact_pointer_pos().filter(|p| lens.rect.contains(*p)) else { return };
+        let Some(scene) = &self.scene else { return };
+        let (o, d) = lens.ray(p);
+        let g = &scene.baker.grid;
+        let (lo, hi) = (g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1));
+        let at = |c: [i32; 3]| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize);
+        let Some((cell, _)) = edit::march(o, d, lo, hi, |c| at(c) != 0) else {
+            self.say("Nothing under the pointer to focus on");
+            return;
+        };
+        // Alt as it was when the button went down or up: while the render is busy a frame can
+        // take long enough that Alt is already released by the time the click is seen.
+        let alt = ui.input(|i| i.modifiers.alt || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: PointerButton::Primary, modifiers, .. } if modifiers.alt)));
+        if alt {
+            self.editor.color = at(cell);
+            self.editor.seal_palette();
+            self.say(format!("Picked colour {} from the voxel at {} {} {}", at(cell), cell[0], cell[1], cell[2]));
+            return;
+        }
+        let c = &lens.cam;
+        let depth: f64 = (0..3).map(|i| (cell[i] as f64 + 0.5 - c.position[i]) * c.forward[i]).sum();
+        let depth = (depth * 10.0).round() / 10.0;
+        self.settings.set("cam.focus", serde_json::json!(depth.max(0.1)));
+        self.changed();
+        let note = if self.settings.num("cam.aperture", 0.0) > 0.0 { "" } else { " (turn Aperture up to see the blur)" };
+        self.say(format!("Focused on the voxel at {} {} {}: focus distance {depth}{note}", cell[0], cell[1], cell[2]));
     }
 
     /// What the Model view dims around: the model being edited, or the open group.

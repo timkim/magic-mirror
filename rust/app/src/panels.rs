@@ -555,6 +555,7 @@ impl MirrorApp {
             if let Some(cmd) = run {
                 self.run_command(cmd);
             }
+            self.turn_fields(ui);
         }
         ui.separator();
         match button_rows(ui, vec![btn(icons::ARROW_U_UP_LEFT, "Undo (Ctrl+Z)").ok(self.editor.can_undo()), btn(icons::ARROW_U_UP_RIGHT, "Redo (Ctrl+Y)").ok(self.editor.can_redo())]) {
@@ -759,6 +760,7 @@ impl MirrorApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             section(ui, "Outliner", true, |ui| self.outliner(ui));
             section(ui, "Selection", true, |ui| self.selection(ui));
+            section(ui, "Lights", false, |ui| self.lights_panel(ui));
             section(ui, "Library", false, |ui| self.library_panel(ui));
             let mut c = Changed::default();
             section(ui, "Camera", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::CAMERA));
@@ -768,6 +770,67 @@ impl MirrorApp {
 
     /// Next to Model / Render: the Model view's display switches, or the Render view's
     /// overlays, Output menu, Save image and Render animation.
+    /// Turn by any angle: X, Y and Z in degrees and Smooth. Works on the selection, or the whole
+    /// model with none. While the turn is open each new angle starts from the voxels as they were
+    /// before it, so you can keep adjusting; any other edit makes it final.
+    fn turn_fields(&mut self, ui: &mut egui::Ui) {
+        let Some((e, s)) = self.editor.editing.as_ref().zip(self.scene.as_ref()) else { return };
+        let open = self.editor.open_turn(&s.baker.file);
+        let id = ui.make_persistent_id(("turn", e.model));
+        let smooth_id = ui.make_persistent_id("turn-smooth");
+        let mut smooth = open.map(|o| o.1).unwrap_or_else(|| ui.data(|d| d.get_temp(smooth_id)).unwrap_or(false));
+        let mut angles: [f64; 3] = ui.data(|d| d.get_temp(id)).unwrap_or(open.map(|o| o.0).unwrap_or([0.0; 3]));
+        let what = if self.editor.selection.is_empty() { "the whole model (it grows to fit)" } else { "the selected voxels" };
+        let (mut done, mut busy) = (false, false);
+        ui.horizontal(|ui| {
+            ui.label(theme::dim("Turn")).on_hover_text(format!("Turn {what} by any angle, in degrees about X, then Y, then Z. Until you make another edit, each new angle starts from the voxels as they were before turning, so nothing degrades; 0 0 0 puts them back."));
+            for (v, axis) in angles.iter_mut().zip(["X", "Y", "Z"]) {
+                let r = ui.add(egui::DragValue::new(v).range(-360.0..=360.0).speed(0.5).max_decimals(1).suffix("°")).on_hover_text(format!("Degrees about {axis}"));
+                done |= r.drag_stopped() || r.lost_focus();
+                busy |= r.dragged() || r.has_focus();
+            }
+        });
+        let toggled = ui.checkbox(&mut smooth, "Smooth").on_hover_text("Round off the stair steps a turn leaves (samples each voxel 27 times and keeps it when most samples land inside)").changed();
+        ui.data_mut(|d| d.insert_temp(smooth_id, smooth));
+        let now = open.map(|o| o.0).unwrap_or([0.0; 3]);
+        if (done && angles != now) || (toggled && (open.is_some() || angles != [0.0; 3])) {
+            ui.data_mut(|d| d.remove::<[f64; 3]>(id));
+            self.turn_editing(angles, smooth);
+        } else if busy {
+            ui.data_mut(|d| d.insert_temp(id, angles));
+        } else {
+            ui.data_mut(|d| d.remove::<[f64; 3]>(id));
+        }
+    }
+
+    /// While editing a model: its size, one field per axis. A new value takes effect when you let
+    /// go of the field (or press Enter); voxels outside a smaller size are deleted.
+    fn size_fields(&mut self, ui: &mut egui::Ui) {
+        let Some(e) = &self.editor.editing else { return };
+        let (model, now) = (e.model, e.size);
+        let id = ui.make_persistent_id(("top-size", model));
+        let mut size: [i32; 3] = ui.data(|d| d.get_temp(id)).unwrap_or(now);
+        let mut done = false;
+        let mut busy = false;
+        ui.label(theme::dim("Size")).on_hover_text("The model's size in voxels (1 to 256 per side). Shrinking deletes the voxels that no longer fit.");
+        for (v, axis) in size.iter_mut().zip(["X", "Y", "Z"]) {
+            let r = ui.add(egui::DragValue::new(v).range(1..=256).speed(0.2)).on_hover_text(format!("{axis} size"));
+            done |= r.drag_stopped() || r.lost_focus();
+            busy |= r.dragged() || r.has_focus();
+        }
+        if done && size != now {
+            self.resize_editing(size);
+            ui.data_mut(|d| d.remove::<[i32; 3]>(id));
+        } else if busy {
+            ui.data_mut(|d| d.insert_temp(id, size));
+        } else {
+            ui.data_mut(|d| d.remove::<[i32; 3]>(id));
+        }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
+    }
+
     fn view_toolbar(&mut self, ui: &mut egui::Ui) {
         let has = self.scene.is_some();
         // A switch for a boolean setting, drawn as a highlighted button when on.
@@ -783,6 +846,7 @@ impl MirrorApp {
         };
         match self.view {
             View::Model => {
+                self.size_fields(ui);
                 let mut changed = false;
                 changed |= toggle(ui, &mut self.settings, "view.grid", true, icons::GRID_FOUR, "Grid", "Lines on the ground every voxel and every 16");
                 changed |= toggle(ui, &mut self.settings, "view.ground", true, icons::SQUARE_HALF, "Ground", "The ground plane under the scene (the render has its own, under Ground and fog)");
@@ -1118,6 +1182,7 @@ impl MirrorApp {
             ui.horizontal(|ui| {
                 changed |= scrub(ui, icons::ARROWS_CLOCKWISE, "Yaw (turn around)", "cam.yaw", -135.0, 0.5, -180.0..=180.0, s);
                 changed |= scrub(ui, icons::ARROWS_VERTICAL, "Pitch (look up or down)", "cam.pitch", 30.0, 0.5, -89.0..=89.0, s);
+                changed |= scrub(ui, icons::ARROW_ARC_RIGHT, "Roll (tilt the picture; positive is clockwise)", "cam.roll", 0.0, 0.5, -180.0..=180.0, s);
             });
             ui.add_space(GAP);
             // Lens: distance and field of view, or orthographic zoom.
@@ -1159,7 +1224,7 @@ impl MirrorApp {
     }
 
     /// The camera fields saved by Export camera.
-    const CAMERA_KEYS: [&'static str; 9] = ["cam.projection", "cam.target", "cam.yaw", "cam.pitch", "cam.distance", "cam.fov", "cam.orthoSize", "cam.aperture", "cam.focus"];
+    const CAMERA_KEYS: [&'static str; 10] = ["cam.projection", "cam.target", "cam.yaw", "cam.pitch", "cam.roll", "cam.distance", "cam.fov", "cam.orthoSize", "cam.aperture", "cam.focus"];
 
     /// The camera (and its keys) as the JSON that Export camera saves and Copy camera copies.
     pub fn camera_doc(&self) -> serde_json::Value {
@@ -1315,4 +1380,216 @@ pub fn group_digits(n: usize) -> String {
 /// The system clipboard's text, for Paste buttons (Ctrl+V brings it with the key press).
 pub fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
+/// The glyph for a kind of light, in the Lights panel and over the Model view.
+pub fn light_glyph(k: magic_prism::lights::Kind) -> &'static str {
+    use magic_prism::lights::Kind;
+    match k {
+        Kind::Point => icons::LIGHTBULB,
+        Kind::Sphere => icons::CIRCLE,
+        Kind::Spot => icons::FLASHLIGHT,
+        Kind::Directional => icons::SUN,
+        Kind::Area => icons::RECTANGLE,
+    }
+}
+
+impl MirrorApp {
+    /// Hand the lights to the renderer (it starts over only if they changed).
+    pub fn sync_lights(&mut self) {
+        if let Some(s) = &self.scene {
+            self.renderer.set_lights(&s.baker.grid, magic_prism::lights::pack(&self.settings));
+        }
+    }
+
+    /// Store changed lights: the render starts over and the scene has something to save.
+    pub fn set_lights(&mut self, lights: &[magic_prism::lights::Light]) {
+        magic_prism::lights::to_settings(&mut self.settings, lights);
+        self.lights_dirty = true;
+        self.changed();
+    }
+
+    /// A new light near the camera's target, up and to the side of the camera, aimed at the target.
+    pub fn add_light(&mut self, kind: magic_prism::lights::Kind) {
+        use magic_prism::lights::Light;
+        let s = &self.settings;
+        let target = s.vec("cam.target", [0.0; 3]);
+        let reach = (s.num("cam.distance", 100.0) * 0.5).clamp(30.0, 200.0);
+        let side = magic_prism::settings::orbit_direction(s.num("cam.yaw", -135.0) + 40.0, 45.0);
+        let mut l = Light::new(kind);
+        l.position = [0, 1, 2].map(|i| ((target[i] + side[i] * reach) * 10.0).round() / 10.0);
+        l.aim_at(target);
+        // Bright enough to see at the target: about the sun's light there.
+        if kind != magic_prism::lights::Kind::Directional {
+            let k = if kind == magic_prism::lights::Kind::Area { 4.0 } else { 1.5 };
+            l.intensity = ((k * (reach / 30.0) * (reach / 30.0)) * 10.0).round() / 10.0;
+        }
+        let mut lights = magic_prism::lights::from_settings(&self.settings);
+        let n = lights.iter().filter(|x| x.kind == kind).count();
+        if n > 0 {
+            l.name = format!("{} {}", kind.label(), n + 1);
+        }
+        lights.push(l);
+        self.light_sel = Some(lights.len() - 1);
+        self.set_lights(&lights);
+        if !magic_prism::lights::layer_on(&self.settings) {
+            self.say("The Lights layer is off: switch it on to see the new light");
+        } else if self.view != View::Render {
+            self.say("Lights show in the Render view (2); drag its marker here to move it");
+        }
+    }
+
+    /// The Lights layer: switch it on or off, add lights, pick one and set it up.
+    pub fn lights_panel(&mut self, ui: &mut egui::Ui) {
+        use magic_prism::lights::{self as lt, Kind};
+        let mut lights = lt::from_settings(&self.settings);
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let on = lt::layer_on(&self.settings);
+            if icon(ui, if on { icons::EYE } else { icons::EYE_SLASH }, "Show or hide the Lights layer (hidden lights don't light the render)", on).clicked() {
+                self.settings.set("lights.on", json!(!on));
+                self.lights_dirty = true;
+                self.changed();
+            }
+            ui.label(theme::dim("Add"));
+            for k in Kind::ALL {
+                let tip = match k {
+                    Kind::Point => "Point light: shines every way from one spot (sharp shadows)",
+                    Kind::Sphere => "Sphere light: a glowing ball (soft shadows)",
+                    Kind::Spot => "Spot light: a cone of light",
+                    Kind::Directional => "Directional light: parallel light from far away, like a second sun",
+                    Kind::Area => "Area light: a glowing rectangle that shines out of its front",
+                };
+                if icon(ui, light_glyph(k), tip, false).clicked() {
+                    self.add_light(k);
+                    lights = lt::from_settings(&self.settings);
+                }
+            }
+        });
+        if lights.is_empty() {
+            ui.label(theme::dim("No lights yet. They have no body: they light the voxels without being seen."));
+            return;
+        }
+        let mut remove = None;
+        for (i, l) in lights.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if icon(ui, if l.on { icons::EYE } else { icons::EYE_SLASH }, "Show or hide this light", l.on).clicked() {
+                    l.on = !l.on;
+                    changed = true;
+                }
+                let sel = self.light_sel == Some(i);
+                if ui.selectable_label(sel, format!("{} {}", light_glyph(l.kind), l.name)).clicked() {
+                    self.light_sel = if sel { None } else { Some(i) };
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon(ui, icons::TRASH, "Delete this light", false).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = remove {
+            lights.remove(i);
+            self.light_sel = match self.light_sel {
+                Some(s) if s == i => None,
+                Some(s) if s > i => Some(s - 1),
+                s => s,
+            };
+            self.set_lights(&lights);
+            return;
+        }
+        if let Some(l) = self.light_sel.and_then(|i| lights.get_mut(i)) {
+            ui.separator();
+            let cam = magic_prism::settings::frame(&self.settings, 0.0).camera;
+            let target = self.settings.vec("cam.target", [0.0; 3]);
+            egui::Grid::new("light-props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label(theme::dim("Name"));
+                changed |= ui.text_edit_singleline(&mut l.name).lost_focus();
+                ui.end_row();
+                ui.label(theme::dim("Kind"));
+                egui::ComboBox::from_id_salt("light-kind").selected_text(l.kind.label()).show_ui(ui, |ui| {
+                    for k in Kind::ALL {
+                        changed |= ui.selectable_value(&mut l.kind, k, format!("{} {}", light_glyph(k), k.label())).changed();
+                    }
+                });
+                ui.end_row();
+                if l.kind != Kind::Directional {
+                    ui.label(theme::dim("Position"));
+                    ui.horizontal(|ui| {
+                        for v in l.position.iter_mut() {
+                            changed |= ui.add(egui::DragValue::new(v).speed(0.5).max_decimals(1)).changed();
+                        }
+                    });
+                    ui.end_row();
+                }
+                if l.kind.aimed() {
+                    ui.label(theme::dim("Yaw")).on_hover_text("Turns it about the vertical (degrees)");
+                    changed |= ui.add(egui::DragValue::new(&mut l.yaw).speed(0.5).range(-360.0..=360.0).max_decimals(1).suffix("°")).changed();
+                    ui.end_row();
+                    ui.label(theme::dim("Pitch")).on_hover_text("Tilts it down (90 = straight down, -90 = straight up)");
+                    changed |= ui.add(egui::DragValue::new(&mut l.pitch).speed(0.5).range(-90.0..=90.0).max_decimals(1).suffix("°")).changed();
+                    ui.end_row();
+                    if l.kind == Kind::Area {
+                        ui.label(theme::dim("Roll")).on_hover_text("Spins the rectangle about the way it shines");
+                        changed |= ui.add(egui::DragValue::new(&mut l.roll).speed(0.5).range(-360.0..=360.0).max_decimals(1).suffix("°")).changed();
+                        ui.end_row();
+                    }
+                }
+                ui.label(theme::dim("Colour"));
+                let mut c = l.color.map(|v| v as f32);
+                if egui::color_picker::color_edit_button_rgb(ui, &mut c).changed() {
+                    l.color = c.map(|v| v as f64);
+                    changed = true;
+                }
+                ui.end_row();
+                ui.label(theme::dim("Intensity")).on_hover_text(if l.kind == Kind::Directional { "Like the sun's intensity" } else { "How bright a surface 30 voxels away gets (for an area light: a 10 × 10 one); it falls off with distance" });
+                changed |= ui.add(egui::DragValue::new(&mut l.intensity).speed(0.01).range(0.0..=1000.0).max_decimals(2)).changed();
+                ui.end_row();
+                match l.kind {
+                    Kind::Sphere => {
+                        ui.label(theme::dim("Radius")).on_hover_text("Bigger = softer shadows");
+                        changed |= ui.add(egui::DragValue::new(&mut l.radius).speed(0.1).range(0.1..=200.0).max_decimals(1)).changed();
+                        ui.end_row();
+                    }
+                    Kind::Directional => {
+                        ui.label(theme::dim("Softness")).on_hover_text("The source's size in degrees: bigger = softer shadows");
+                        changed |= ui.add(egui::DragValue::new(&mut l.radius).speed(0.1).range(0.0..=30.0).max_decimals(1).suffix("°")).changed();
+                        ui.end_row();
+                    }
+                    Kind::Spot => {
+                        ui.label(theme::dim("Cone")).on_hover_text("The cone's full angle");
+                        changed |= ui.add(egui::DragValue::new(&mut l.cone).speed(0.5).range(1.0..=179.0).max_decimals(1).suffix("°")).changed();
+                        ui.end_row();
+                        ui.label(theme::dim("Edge")).on_hover_text("How much of the cone fades out: 0 = a hard edge");
+                        changed |= ui.add(egui::Slider::new(&mut l.softness, 0.0..=1.0)).changed();
+                        ui.end_row();
+                    }
+                    Kind::Area => {
+                        ui.label(theme::dim("Size"));
+                        ui.horizontal(|ui| {
+                            for v in l.size.iter_mut() {
+                                changed |= ui.add(egui::DragValue::new(v).speed(0.2).range(0.5..=500.0).max_decimals(1)).changed();
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    Kind::Point => {}
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button(format!("{} From camera", icons::CAMERA)).on_hover_text("Put the light where the camera is, shining the way it looks").clicked() {
+                    l.position = cam.position.map(|v| (v * 10.0).round() / 10.0);
+                    l.aim_at([0, 1, 2].map(|i| cam.position[i] + cam.forward[i]));
+                    changed = true;
+                }
+                if l.kind.aimed() && ui.button(format!("{} Aim at target", icons::CROSSHAIR)).on_hover_text("Point it at the camera's target").clicked() {
+                    l.aim_at(target);
+                    changed = true;
+                }
+            });
+        }
+        if changed {
+            self.set_lights(&lights);
+        }
+    }
 }

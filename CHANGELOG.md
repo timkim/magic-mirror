@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.10.0
+
+Lights, any-angle turns and more camera control.
+
+- Camera roll: a Roll field next to Yaw and Pitch (positive tilts the picture clockwise). It is
+  keyed with the camera, saved in camera slots (the third `_angle` value) and right-drag follows
+  the rolled picture.
+- Render view: click a voxel to focus the lens on it (the focus distance becomes that voxel's
+  depth; Aperture sets how much blur). Alt + click takes the voxel's colour, as in the Model view.
+- Lights layer: point, sphere, spot, directional and area lights in a new Lights section. They
+  have no body, so the camera never sees them; they light the render (and exported images and
+  animations). Add one with the buttons (it lands up and to the side of the camera, aimed at the
+  target), then set its position, yaw / pitch / roll, colour, intensity, cone and edge, radius or
+  size. From camera puts it where the camera is, Aim at target points it at the target. The eye
+  switches a light or the whole layer off. In the Model view each light has a marker: click it to
+  select the light, drag it to move the light across the view. The assistant can set lights too
+  (`set_lights`).
+- Any-angle turns while editing a model: X, Y and Z angles (and Smooth) under the Model commands
+  turn the selection, or the whole model with nothing selected (a whole model grows to fit, up
+  to 256 a side). Until another edit, each new angle starts from the voxels as they were before
+  turning, so you can keep adjusting without losing detail; 0 0 0 puts them back. Smooth rounds
+  off the stair steps.
+- While editing, the top bar shows the model's size, one field per axis. A new value takes
+  effect when you let go of the field or press Enter; shrinking deletes the voxels that no longer
+  fit.
+- Lights and open turns are saved next to the scene in `<name>.vox.mm.json` (MagicaVoxel never
+  reads it; the .vox gets the turned voxels as usual).
+
 ## 0.9.1
 
 - Library assets land on the surface under the camera's target (just above the highest voxel

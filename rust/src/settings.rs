@@ -101,6 +101,16 @@ fn cross(a: Vec3, b: Vec3) -> Vec3 {
 fn scale(v: Vec3, k: f64) -> Vec3 {
     [v[0] * k, v[1] * k, v[2] * k]
 }
+/// Turn the camera's right and up vectors about its forward axis by `roll` degrees (positive
+/// tilts the picture clockwise, as MagicaVoxel's `cam rz`).
+pub fn roll_basis(right: Vec3, up: Vec3, roll: f64) -> (Vec3, Vec3) {
+    if roll == 0.0 {
+        return (right, up);
+    }
+    let (s, c) = rad(roll).sin_cos();
+    ([0, 1, 2].map(|i| right[i] * c - up[i] * s), [0, 1, 2].map(|i| up[i] * c + right[i] * s))
+}
+
 pub fn orbit_direction(yaw: f64, pitch: f64) -> Vec3 {
     let (y, p) = (rad(yaw), rad(pitch));
     [p.cos() * y.cos(), p.cos() * y.sin(), p.sin()]
@@ -118,6 +128,7 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
     }
     let right = norm(right);
     let up = norm(cross(right, forward));
+    let (right, up) = roll_basis(right, up, s.num("cam.roll", 0.0));
     let ortho = s.string("cam.projection", "pers") == "orth";
     let focus = s.num("cam.focus", 0.0);
     let bg = s.string("bg.mode", "sky");
@@ -257,6 +268,7 @@ pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
     s.set("cam.target", serde_json::json!(target));
     s.set("cam.yaw", serde_json::json!(wrapped));
     s.set("cam.pitch", serde_json::json!(lerp(n(a, "pitch"), n(b, "pitch"))));
+    s.set("cam.roll", serde_json::json!(lerp(n(a, "roll"), n(b, "roll"))));
     s.set("cam.distance", serde_json::json!(glerp(n(a, "distance"), n(b, "distance"))));
     s.set("cam.fov", serde_json::json!(lerp(n(a, "fov"), n(b, "fov"))));
     s.set("cam.orthoSize", serde_json::json!(glerp(n(a, "orthoSize"), n(b, "orthoSize"))));
