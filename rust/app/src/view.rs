@@ -93,6 +93,15 @@ impl Arrow {
     }
 }
 
+/// The camera gizmo (see `cam_gizmo`): the target, its place on screen, each axis arrow's
+/// screen vector per voxel (None when it points at the viewer), and each ring as screen points.
+struct CamGizmo {
+    target: [f64; 3],
+    centre: Pos2,
+    arrows: [Option<egui::Vec2>; 3],
+    rings: [Vec<Pos2>; 3],
+}
+
 /// The rotate rings (see `rings`): where they turn about, the model's axes in the world, +1 or
 /// -1 for a mirrored model, and each ring as screen points.
 struct Rings {
@@ -179,7 +188,7 @@ impl MirrorApp {
         let ppp = ui.ctx().pixels_per_point();
         match self.view {
             View::Model => {
-                if !self.ring_input(ui, &response, &lens) && !self.light_input(ui, &response, &lens) {
+                if !self.ring_input(ui, &response, &lens) && !self.light_input(ui, &response, &lens) && !self.cam_gizmo_input(ui, &response, &lens) {
                     self.edit_input(ui, &response, &lens);
                 }
                 let (w, h) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
@@ -202,6 +211,7 @@ impl MirrorApp {
                 self.overlays(ui, &response, &lens);
                 self.light_markers(ui, &lens);
                 self.draw_rings(ui, &response, &lens);
+                self.draw_cam_gizmo(ui, &response, &lens);
             }
             View::Render => {
                 let (w, h) = settings::output_size(&self.settings);
@@ -413,6 +423,133 @@ impl MirrorApp {
                 painter.text(p + egui::vec2(16.0, -16.0), egui::Align2::LEFT_BOTTOM, format!("{} {:.1}°", ["X", "Y", "Z"][k], a.0[k]), egui::FontId::proportional(13.0), theme::INK);
             }
         }
+    }
+
+    /// The camera gizmo: shown at the orbit point (the view's centre) in the Model view when
+    /// nothing is selected or being edited. Arrows along X, Y, Z slide the view along that axis;
+    /// rings round X, Y, Z orbit the camera round that axis through the target. Both move the
+    /// world with the pointer, as if grabbing it.
+    fn cam_gizmo(&self, lens: &Lens) -> Option<CamGizmo> {
+        if !self.settings.boolean("view.camGizmo", true) || self.editor.editing.is_some() || !self.editor.objects().is_empty() || self.light_sel.is_some() {
+            return None;
+        }
+        let t = self.settings.vec("cam.target", [0.0; 3]);
+        let c = lens.project(t)?;
+        let one = lens.project([0, 1, 2].map(|j| t[j] + lens.cam.right[j]))?;
+        let px = (one.distance(c) as f64).max(1e-4);
+        let arrows = [0, 1, 2].map(|k| {
+            let mut e = t;
+            e[k] += 1.0;
+            lens.project(e).map(|p| p - c).filter(|v| v.length() > 0.15 * px as f32)
+        });
+        let radius = 70.0 / px;
+        let unit = |k: usize| [0, 1, 2].map(|j| (j == k) as i32 as f64);
+        let rings = [0, 1, 2].map(|k| {
+            let (a, b) = (unit((k + 1) % 3), unit((k + 2) % 3));
+            (0..=72).filter_map(|n| {
+                let s = n as f64 / 72.0 * std::f64::consts::TAU;
+                lens.project([0, 1, 2].map(|j| t[j] + (a[j] * s.cos() + b[j] * s.sin()) * radius))
+            }).collect::<Vec<Pos2>>()
+        });
+        Some(CamGizmo { target: t, centre: c, arrows, rings })
+    }
+
+    /// Which handle is under `p`: 0-2 an arrow, 3-5 a ring.
+    fn cam_handle(g: &CamGizmo, p: Pos2) -> Option<usize> {
+        let seg = |a: Pos2, b: Pos2| {
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            (a + ab * t).distance(p)
+        };
+        let mut best: Option<(usize, f32)> = None;
+        for (k, v) in g.arrows.iter().enumerate() {
+            if let Some(v) = v {
+                let d = seg(g.centre + v.normalized() * 14.0, g.centre + v.normalized() * 64.0);
+                if d < 10.0 && best.is_none_or(|b| d < b.1) {
+                    best = Some((k, d));
+                }
+            }
+        }
+        for (k, pts) in g.rings.iter().enumerate() {
+            let d = pts.windows(2).map(|w| seg(w[0], w[1])).fold(f32::MAX, f32::min);
+            if d < 8.0 && best.is_none_or(|b| d < b.1) {
+                best = Some((k + 3, d));
+            }
+        }
+        best.map(|b| b.0)
+    }
+
+    fn cam_gizmo_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) -> bool {
+        let Some(g) = self.cam_gizmo(lens) else {
+            self.cam_drag = None;
+            return false;
+        };
+        if response.drag_started_by(PointerButton::Primary) {
+            let Some(p) = ui.input(|i| i.pointer.press_origin()) else { return false };
+            self.cam_drag = Self::cam_handle(&g, p);
+            return self.cam_drag.is_some();
+        }
+        let Some(h) = self.cam_drag else {
+            return response.clicked_by(PointerButton::Primary) && ui.input(|i| i.pointer.press_origin()).is_some_and(|p| Self::cam_handle(&g, p).is_some());
+        };
+        if response.drag_stopped() {
+            self.cam_drag = None;
+            return true;
+        }
+        let delta = response.drag_delta();
+        let Some(now) = response.interact_pointer_pos() else { return true };
+        if delta == egui::Vec2::ZERO {
+            return true;
+        }
+        if h < 3 {
+            // Slide along the axis by how far the pointer moved along the arrow.
+            if let Some(v) = g.arrows[h] {
+                let voxels = (delta.dot(v.normalized()) / v.length()) as f64;
+                let mut t = g.target;
+                t[h] -= voxels;
+                self.settings.set("cam.target", serde_json::json!(t.map(|x| (x * 100.0).round() / 100.0)));
+                self.changed();
+            }
+        } else {
+            let k = h - 3;
+            let angle = |p: Pos2| -> Option<f64> {
+                let (o, d) = lens.ray(p);
+                if d[k].abs() < 1e-6 {
+                    return None;
+                }
+                let s = (g.target[k] - o[k]) / d[k];
+                let q = [0, 1, 2].map(|j| o[j] + d[j] * s - g.target[j]);
+                Some(q[(k + 2) % 3].atan2(q[(k + 1) % 3]).to_degrees())
+            };
+            if let (Some(a0), Some(a1)) = (angle(now - delta), angle(now)) {
+                let d = (a1 - a0 + 540.0).rem_euclid(360.0) - 180.0;
+                crate::camera::orbit_about(&mut self.settings, k, -d);
+                self.changed();
+            }
+        }
+        true
+    }
+
+    fn draw_cam_gizmo(&self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
+        let Some(g) = self.cam_gizmo(lens) else { return };
+        let painter = ui.painter().with_clip_rect(lens.rect);
+        let hot = self.cam_drag.or_else(|| response.hover_pos().and_then(|p| Self::cam_handle(&g, p)));
+        let colour = |k: usize, h: usize| if hot == Some(h) { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[k].gamma_multiply(0.75) };
+        for (k, pts) in g.rings.iter().enumerate() {
+            painter.add(egui::Shape::line(pts.clone(), Stroke::new(4.0, Color32::from_black_alpha(90))));
+            painter.add(egui::Shape::line(pts.clone(), Stroke::new(2.0, colour(k, k + 3))));
+        }
+        for (k, v) in g.arrows.iter().enumerate() {
+            let Some(v) = v else { continue };
+            let dir = v.normalized();
+            let (a, b) = (g.centre + dir * 14.0, g.centre + dir * 54.0);
+            let side = egui::vec2(-dir.y, dir.x);
+            let c = colour(k, k);
+            painter.line_segment([a, b], Stroke::new(6.0, Color32::from_black_alpha(110)));
+            painter.line_segment([a, b], Stroke::new(3.5, c));
+            painter.add(egui::Shape::convex_polygon(vec![b + dir * 12.0, b + side * 6.5, b - side * 6.5], c, Stroke::new(1.0, Color32::from_black_alpha(110))));
+        }
+        painter.circle(g.centre, 4.0, Color32::from_white_alpha(200), Stroke::new(1.0, Color32::from_black_alpha(140)));
     }
 
     /// Where each light's marker is on screen (lights that are on, with the Lights layer on and
