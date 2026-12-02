@@ -393,6 +393,8 @@ pub struct Editor {
     pub version: u64,
     pending_reenter: Option<i32>,
     palette_sealed: bool,
+    /// Open any-angle turns by model (see `turn`).
+    pub turns: HashMap<usize, crate::turn::Turn>,
     /// The selection as last recorded for undo, and the undo/redo depths then (see
     /// `record_selection`).
     sel_base: SelectionState,
@@ -532,6 +534,7 @@ impl Editor {
             version: 0,
             pending_reenter: None,
             palette_sealed: true,
+            turns: HashMap::new(),
             sel_base: SelectionState::default(),
             sel_depths: (0, 0),
         }
@@ -1672,6 +1675,58 @@ impl Editor {
         // Index the voxels at the new size.
         self.editing = None;
         self.start_editing(baker, node);
+        true
+    }
+
+    /// The open turn's angles and smoothing for the model being edited, if its turn is still open.
+    pub fn open_turn(&self, file: &VoxFile) -> Option<([f64; 3], bool)> {
+        let e = self.editing.as_ref()?;
+        let t = self.turns.get(&e.model)?;
+        let m = &file.models[e.model];
+        (t.result == crate::turn::fingerprint(m.size, &m.voxels)).then_some((t.angles, t.smooth))
+    }
+
+    /// Turn the selection (or, with none, the whole model) by any angle, worked out from the
+    /// voxels as they were before the first turn while the turn stays open. Undoable.
+    pub fn turn(&mut self, baker: &mut SceneBaker, angles: [f64; 3], smooth: bool) -> bool {
+        use crate::turn::{fingerprint, Turn};
+        let Some(e) = &self.editing else { return false };
+        let (node, m) = (e.node, e.model);
+        let model = &baker.file.models[m];
+        let open = self.turns.get(&m).filter(|t| t.result == fingerprint(model.size, &model.voxels)).cloned();
+        let mut t = match open {
+            Some(t) => t,
+            None => {
+                let before: Vec<[i32; 4]> = model.voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32]).collect();
+                let whole = self.selection.is_empty();
+                let base: Vec<[i32; 3]> = if whole { before.iter().map(|v| [v[0], v[1], v[2]]).collect() } else { before.iter().map(|v| [v[0], v[1], v[2]]).filter(|p| self.selection.contains(p)).collect() };
+                if base.is_empty() {
+                    return false;
+                }
+                Turn { model: m, angles: [0.0; 3], smooth, whole, size: model.size, before, base, result: 0 }
+            }
+        };
+        let out = crate::turn::turn(&t, angles, smooth);
+        let snap = self.snapshot(&baker.file);
+        let before = baker.file.models[m].clone();
+        baker.file.models[m].size = out.size;
+        baker.file.models[m].voxels = out.voxels;
+        let after = baker.file.models[m].clone();
+        self.undo.push(Step::Graph(GraphStep { before: snap.nodes, after: baker.file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after.clone())) }));
+        self.redo.clear();
+        self.changed_graph = true;
+        self.changed_models.insert(m);
+        self.version += 1;
+        t.angles = angles;
+        t.smooth = smooth;
+        t.result = fingerprint(after.size, &after.voxels);
+        let whole = t.whole;
+        self.turns.insert(m, t);
+        self.editing = None;
+        self.start_editing(baker, node);
+        if !whole {
+            self.selection = out.landed.into_iter().collect();
+        }
         true
     }
 

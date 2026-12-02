@@ -31,6 +31,8 @@ mod assistant;
 mod theme;
 mod timeline;
 mod tools;
+mod turn;
+mod sidecar;
 mod update;
 mod view;
 

@@ -4,6 +4,7 @@
 pub mod coordinator;
 pub mod farm;
 pub mod hdr;
+pub mod lights;
 pub mod materials;
 pub mod renderer;
 pub mod scene;
@@ -32,6 +33,7 @@ impl Session {
             r.set_environment(&hdr::load_environment(h)?);
         }
         r.set_scene(&baker.grid, &materials::build_material_table(&baker.file))?;
+        r.set_lights(&baker.grid, lights::pack(&settings));
         let (w, h) = settings::output_size(&settings);
         r.resize(w, h);
         Ok(Session { renderer: r, baker, settings })

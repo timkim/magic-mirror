@@ -130,6 +130,12 @@ pub struct MirrorApp {
     pub cameras_dirty: bool,
     pub layers_dirty: bool,
     pub keys_dirty: bool,
+    /// The lights changed since the last save (they go in the sidecar).
+    pub lights_dirty: bool,
+    /// The light selected in the Lights panel (index into the `lights` setting).
+    pub light_sel: Option<usize>,
+    /// A light being dragged in the Model view.
+    pub light_drag: Option<usize>,
     /// The timeline panel's open rows and key cache.
     pub tl: crate::timeline::State,
     /// Cut, copy and paste (clip.rs).
@@ -220,6 +226,9 @@ impl MirrorApp {
             cameras_dirty: false,
             layers_dirty: false,
             keys_dirty: false,
+            lights_dirty: false,
+            light_sel: None,
+            light_drag: None,
             tl: Default::default(),
             pal: Default::default(),
             lib: Default::default(),
@@ -257,7 +266,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty
     }
 
     /// Ask what to do with unsaved edits. False = cancel.
@@ -352,6 +361,19 @@ impl MirrorApp {
                     self.say("This scene uses an HDR sky: open the image under Sky to see it");
                 }
                 self.editor.reset();
+                self.light_sel = None;
+                self.lights_dirty = false;
+                let vox_path = self.scene.as_ref().unwrap().path.clone();
+                match crate::sidecar::load(&vox_path) {
+                    Ok(Some(side)) => {
+                        magic_prism::lights::to_settings(&mut self.settings, &side.lights);
+                        self.settings.set("lights.on", serde_json::json!(side.lights_on.unwrap_or(true)));
+                        self.editor.turns = side.turns.into_iter().map(|t| (t.model, t)).collect();
+                        self.log.add("file", format!("Read {} light(s) and {} open turn(s) from {}", side.lights.len(), self.editor.turns.len(), crate::sidecar::path_for(&vox_path).display()));
+                    }
+                    Ok(None) => {}
+                    Err(e) => self.log.add("error", format!("Ignoring Magic Mirror's sidecar file: {e}")),
+                }
                 self.palette_dirty = false;
                 self.materials_dirty = false;
                 self.cameras_dirty = false;
@@ -407,6 +429,16 @@ impl MirrorApp {
             self.say(format!("Couldn't save: {e}"));
             return false;
         }
+        // Lights and open turns go next to it.
+        let side = {
+            let file = &self.scene.as_ref().unwrap().baker.file;
+            let turns = self.editor.turns.values().filter(|t| file.models.get(t.model).is_some_and(|m| crate::turn::fingerprint(m.size, &m.voxels) == t.result)).cloned().collect();
+            crate::sidecar::Sidecar { version: 1, lights: magic_prism::lights::from_settings(&self.settings), lights_on: Some(magic_prism::lights::layer_on(&self.settings)), turns }
+        };
+        if let Err(e) = crate::sidecar::save(&path, &side) {
+            self.say(format!("Saved the .vox, but couldn't save the lights and turns: {e}"));
+        }
+        self.lights_dirty = false;
         // Later saves copy from what's on disk now.
         let chunks = magic_prism::vox::parse(&bytes).map(|f| f.chunks);
         let scene = self.scene.as_mut().unwrap();
@@ -475,7 +507,7 @@ impl MirrorApp {
     }
 
     /// The camera fields that keys drive.
-    const KEYED: [&'static str; 6] = ["cam.target", "cam.yaw", "cam.pitch", "cam.distance", "cam.fov", "cam.orthoSize"];
+    const KEYED: [&'static str; 7] = ["cam.target", "cam.yaw", "cam.pitch", "cam.roll", "cam.distance", "cam.fov", "cam.orthoSize"];
 
     /// Whether the camera differs from where its keys put it at frame `t` (false without keys).
     pub fn camera_off_keys_at(&self, t: i32) -> bool {
@@ -552,7 +584,7 @@ impl MirrorApp {
         }
         let s = &self.settings;
         keys.push(serde_json::json!({
-            "frame": self.time, "target": s.vec("cam.target", [0.0; 3]), "yaw": yaw, "pitch": s.num("cam.pitch", 30.0),
+            "frame": self.time, "target": s.vec("cam.target", [0.0; 3]), "yaw": yaw, "pitch": s.num("cam.pitch", 30.0), "roll": s.num("cam.roll", 0.0),
             "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0),
         }));
         keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
@@ -967,6 +999,19 @@ impl MirrorApp {
                 self.regrid();
                 self.graph_changed(false);
                 self.say(format!("Resized to {} × {} × {}", size[0], size[1], size[2]));
+            }
+        }
+    }
+
+    /// Turn the selection (or the model being edited) by any angle; see `Editor::turn`.
+    pub fn turn_editing(&mut self, angles: [f64; 3], smooth: bool) {
+        if let Some(s) = &mut self.scene {
+            if self.editor.turn(&mut s.baker, angles, smooth) {
+                self.regrid();
+                self.graph_changed(false);
+                self.say(format!("Turned {:.1}° {:.1}° {:.1}° (X, Y, Z){}", angles[0], angles[1], angles[2], if smooth { ", smoothed" } else { "" }));
+            } else {
+                self.say("Nothing to turn: select some voxels, or clear the selection to turn the whole model");
             }
         }
     }

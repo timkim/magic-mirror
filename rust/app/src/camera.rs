@@ -20,6 +20,9 @@ pub fn orthographic(s: &Snapshot) -> bool {
 
 /// Rotate by a mouse drag in points.
 pub fn rotate(s: &mut Snapshot, dx: f32, dy: f32) {
+    // With the picture rolled, follow the mouse in the picture's own axes.
+    let (sn, c) = (s.num("cam.roll", 0.0).to_radians() as f32).sin_cos();
+    let (dx, dy) = (dx * c - dy * sn, dy * c + dx * sn);
     let yaw = s.num("cam.yaw", -135.0) - dx as f64 * 0.4;
     let pitch = (s.num("cam.pitch", 30.0) + dy as f64 * 0.4).clamp(-89.0, 89.0);
     s.set("cam.yaw", json!((((yaw + 180.0) % 360.0) + 360.0) % 360.0 - 180.0));
@@ -32,6 +35,7 @@ pub fn pan(s: &mut Snapshot, dx: f32, dy: f32, height: f32) {
     let forward = [-back[0], -back[1], -back[2]];
     let right = norm(cross(forward, [0.0, 0.0, 1.0]));
     let up = norm(cross(right, forward));
+    let (right, up) = magic_prism::settings::roll_basis(right, up, s.num("cam.roll", 0.0));
     // World units per point at the target.
     let span = if orthographic(s) {
         s.num("cam.orthoSize", 100.0)

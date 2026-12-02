@@ -1807,7 +1807,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "magic-mirror"
-version = "0.9.1"
+version = "0.10.0"
 dependencies = [
  "arboard",
  "base64",
@@ -1815,6 +1815,7 @@ dependencies = [
  "egui-wgpu",
  "magic-prism",
  "rfd",
+ "serde",
  "serde_json",
  "tiny_http",
  "ureq",
@@ -1830,6 +1831,7 @@ dependencies = [
  "half",
  "png",
  "pollster 0.4.0",
+ "serde",
  "serde_json",
  "tiny_http",
  "ureq",

@@ -37,6 +37,8 @@ pub struct Renderer {
     env_sample: [u32; 2],
     /// Glowing voxels the tracer aims at (Grid::lamps), and the material table they were found with.
     lamps: wgpu::Buffer,
+    /// Magic Mirror's lights (lights::pack), appended to the lamp list.
+    lights: Vec<f32>,
     material_table: Vec<f32>,
     accum: Option<wgpu::Buffer>,
     // Denoiser (see src/render/shaders/denoise.wgsl.ts): first-hit guides and two ping-pong buffers.
@@ -214,6 +216,7 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&[0f32; 4]),
                 usage: wgpu::BufferUsages::STORAGE,
             }),
+            lights: vec![],
             lamps: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("lamps"),
                 contents: bytemuck::cast_slice(&[0f32; 4]),
@@ -368,11 +371,24 @@ impl Renderer {
         self.samples = 0;
     }
 
+    /// New lights (lights::pack); starts the render over if they changed.
+    pub fn set_lights(&mut self, grid: &Grid, lights: Vec<f32>) {
+        if lights != self.lights {
+            self.lights = lights;
+            self.update_lamps(grid);
+            self.samples = 0;
+        }
+    }
+
     fn update_lamps(&mut self, grid: &Grid) {
         if self.material_table.len() < 256 * 16 {
             return;
         }
-        let data = grid.lamps(&self.material_table);
+        let mut data = grid.lamps(&self.material_table);
+        if !self.lights.is_empty() {
+            data[3] = (data.len() / 4) as f32;
+            data.extend_from_slice(&self.lights);
+        }
         let bytes: &[u8] = bytemuck::cast_slice(&data);
         if self.lamps.size() < bytes.len() as u64 {
             self.lamps = self.device.create_buffer(&wgpu::BufferDescriptor {

@@ -1,6 +1,6 @@
 [package]
 name = "magic-mirror"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 description = "Magic Mirror: MagicaVoxel-compatible voxel editor and path tracer"
 license = "MIT"
@@ -18,6 +18,7 @@ egui-wgpu = "0.37"
 wgpu = "30"
 rfd = "0.15"
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 ureq = { version = "2", features = ["json"] }
 base64 = "0.22"
 tiny_http = "0.12"

@@ -470,6 +470,59 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
   return T;
 }
 
+// ---------- lights ----------
+// Magic Mirror's bodiless lights (lights::pack in the Rust app), after the lamp list: lamps[0].w
+// is where they start (0 = none), then (count, 0, 0, 0) and four vec4s per light:
+// [position, kind] [direction, r] [colour x brightness, a] [axis, b]. Kind 0 point or sphere
+// (r = radius), 1 spot (a, b = cos of the outer and inner half angles), 2 directional (r = cos
+// of the source's angular radius), 3 area (axis = right x half width, a = half height).
+fn lightStart() -> u32 { return u32(lamps[0].w); }
+fn lightCount() -> u32 {
+  let s = lightStart();
+  if (s == 0u) { return 0u; }
+  return u32(lamps[s].x);
+}
+// One light picked at random, seen from p: the direction to it, how far, and the light it sends
+// (divided by the chance of picking it; the surface's cosine is left to the caller).
+struct LightSample { dir: vec3f, dist: f32, value: vec3f };
+fn sampleLight(p: vec3f) -> LightSample {
+  var out: LightSample;
+  out.dir = vec3f(0.0, 0.0, 1.0); out.dist = BIG; out.value = vec3f(0.0);
+  let n = lightCount();
+  let k = min(u32(rand() * f32(n)), n - 1u);
+  let b = lightStart() + 1u + 4u * k;
+  let a0 = lamps[b]; let a1 = lamps[b + 1u]; let a2 = lamps[b + 2u]; let a3 = lamps[b + 3u];
+  let kind = u32(a0.w + 0.5);
+  if (kind == 2u) {
+    out.dir = select(sampleCone(-a1.xyz, a1.w), -a1.xyz, a1.w >= 0.999999);
+    out.value = a2.rgb * f32(n);
+    return out;
+  }
+  var q = a0.xyz;
+  if (kind == 0u && a1.w > 0.0) {
+    // A sphere: a point inside the ball (soft shadows).
+    let u = rand() * 2.0 - 1.0; let phi = 2.0 * PI * rand();
+    let s = sqrt(max(0.0, 1.0 - u * u));
+    q += vec3f(s * cos(phi), s * sin(phi), u) * a1.w * pow(rand(), 1.0 / 3.0);
+  }
+  var area = 1.0;
+  if (kind == 3u) {
+    let up = normalize(cross(a3.xyz, a1.xyz)) * a2.w;
+    q += a3.xyz * (rand() * 2.0 - 1.0) + up * (rand() * 2.0 - 1.0);
+    area = 4.0 * length(a3.xyz) * a2.w;
+  }
+  let d = q - p;
+  let dist2 = max(dot(d, d), 1e-4);
+  let dist = sqrt(dist2);
+  out.dir = d / dist; out.dist = dist;
+  var e = a2.rgb / dist2;
+  let facing = dot(-out.dir, a1.xyz);
+  if (kind == 1u) { e *= smoothstep(a2.w, a3.w, facing); }
+  if (kind == 3u) { e *= max(facing, 0.0) * area; }
+  out.value = e * f32(n);
+  return out;
+}
+
 // ---------- lamps ----------
 fn lampCount() -> u32 { return u32(lamps[0].x); }
 fn lampPower(m: Material) -> f32 { return dot(m.color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * m.a.w * fluxScale(m.b.y); }
@@ -881,17 +934,30 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         // Out of diffuse bounces: still take the sun here, then stop.
         done = true;
       } else { diffLeft--; }
-      // Direct light: the sun, the HDR sky or a lamp, one picked at random.
+      // Direct light: the sun, the HDR sky, a lamp or a light, one picked at random.
       let useSun = P.sunColor.w > 0.5;
       let useEnv = envSampling();
       let useLamps = lampCount() > 0u && inside == 0u;
-      let kinds = select(0u, 1u, useSun) + select(0u, 1u, useEnv) + select(0u, 1u, useLamps);
+      let useLights = lightCount() > 0u && inside == 0u;
+      let nSun = select(0u, 1u, useSun);
+      let nEnv = select(0u, 1u, useEnv);
+      let nLamp = select(0u, 1u, useLamps);
+      let kinds = nSun + nEnv + nLamp + select(0u, 1u, useLights);
       let weight = f32(max(kinds, 1u));
-      let pick = min(u32(rand() * weight), kinds - 1u);
+      let pick = min(u32(rand() * weight), max(kinds, 1u) - 1u);
       let pickSun = useSun && pick == 0u;
-      let pickLamp = useLamps && pick == kinds - 1u;
+      let pickLamp = useLamps && pick == nSun + nEnv;
+      let pickLight = useLights && pick == kinds - 1u;
       lampChance = select(0.0, 1.0 / weight, useLamps && !done);
-      if (pickLamp) {
+      if (pickLight) {
+        let ls = sampleLight(p);
+        let ndl = dot(h.n, ls.dir);
+        if (ndl > 0.0 && max(ls.value.r, max(ls.value.g, ls.value.b)) > 0.0) {
+          neeValue = throughput * albedo * (1.0 / PI) * ls.value * ndl * weight;
+          neeOrigin = p; neeDir = ls.dir; neeInside = inside; neePending = true;
+          neeLamp = true; neeMax = select(ls.dist - 2.0 * EPS, BIG, ls.dist >= BIG);
+        }
+      } else if (pickLamp) {
         let ls = sampleLamp(p, h.n);
         let ndl = dot(h.n, ls.dir);
         if (ls.pdf > 0.0 && ndl > 0.0) {
@@ -910,7 +976,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
           neeValue = throughput * albedo * (1.0 / PI) * P.sunColor.rgb * ndl * weight;
           neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
         }
-      } else if (useEnv) {
+      } else if (useEnv && pick == nSun) {
         let s = sampleEnv();
         let ndl = dot(h.n, s.xyz);
         if (ndl > 0.0 && s.w > 0.0) {
