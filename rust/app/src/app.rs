@@ -1429,6 +1429,15 @@ impl MirrorApp {
                 self.editor.invert_selection(&s.baker.file);
             }
         }
+        // Ctrl+1 / 2 / 3 while editing: repeat strokes along X / Y / Z (the Edit panel's toggles).
+        if cmd && self.editor.editing.is_some() {
+            for (i, key) in [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3].into_iter().enumerate() {
+                if k(key) {
+                    self.editor.axis_repeat[i] = !self.editor.axis_repeat[i];
+                    self.say(format!("Repeat along {} {}", ["X", "Y", "Z"][i], if self.editor.axis_repeat[i] { "on" } else { "off" }));
+                }
+            }
+        }
         if cmd {
             return;
         }
@@ -1444,6 +1453,13 @@ impl MirrorApp {
         }
         if k(egui::Key::Num5) && self.scene.is_some() {
             self.reset_camera();
+        }
+        // 6 aligns the view to the nearest face; K keys the camera at this frame.
+        if k(egui::Key::Num6) && self.scene.is_some() {
+            self.align_view();
+        }
+        if k(egui::Key::K) && self.scene.is_some() {
+            self.key_camera();
         }
         if k(egui::Key::Num8) {
             let id = self.slot.unwrap_or(0);

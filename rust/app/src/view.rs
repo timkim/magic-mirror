@@ -755,7 +755,7 @@ impl MirrorApp {
             let (shift, ctrl, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.alt));
             // MagicaVoxel's keys: Shift adds to a selection, Shift + Alt (or Ctrl) takes away;
             // in Transform, Shift goes along the face's normal (Scale: both sides), Ctrl loops.
-            let mods = edit::Mods { add: shift && !alt, remove: ctrl || (shift && alt), axis: shift, two_sided: shift, looped: ctrl };
+            let mods = edit::Mods { add: shift && !alt, remove: ctrl || (shift && alt), axis: shift, two_sided: shift, looped: ctrl, swap: shift && !alt };
             let ray = |p: Pos2| {
                 let (o, d) = lens.ray(p);
                 edit::Ray { o, d, ortho: lens.cam.orthographic }
@@ -1020,7 +1020,8 @@ impl MirrorApp {
                             lens.cells(&painter, lo, hi, Stroke::new(1.5, theme::LIVE));
                         }
                     } else {
-                        let tool = self.editor.tool;
+                        // (Shift swaps Attach and Erase for the stroke; during it the tool already is.)
+                        let tool = self.editor.tool_with(!self.editor.dragging() && ui.input(|i| i.modifiers.shift && !i.modifiers.alt));
                         let local = if tool == edit::Tool::Attach { t.above() } else { t.hit };
                         let color = match tool {
                             edit::Tool::Erase | edit::Tool::RegionRemove => Color32::from_rgb(0xf0, 0x60, 0x50),
@@ -1029,7 +1030,11 @@ impl MirrorApp {
                         };
                         // The Voxel brush shows its whole footprint; the rest show the one cell.
                         let (lo, hi) = if tool.draws() && self.editor.brush == edit::Brush::Voxel && self.editor.opts.size > 1 {
-                            let cells = self.editor.voxel_shape(local, (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2));
+                            let axis = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
+                            // Surface: the box round the layer it would change (small brushes;
+                            // big ones show the whole reach, as the other shapes do).
+                            let surface = if self.editor.opts.surface && self.editor.opts.size <= 24 { self.editor.voxel_cells(file, local, axis, tool == edit::Tool::Attach) } else { vec![] };
+                            let cells = if surface.is_empty() { self.editor.voxel_shape(local, axis) } else { surface };
                             let ws: Vec<[i32; 3]> = cells.iter().map(|c| transform_voxel(file, &pl, c[0], c[1], c[2])).collect();
                             ([0, 1, 2].map(|i| ws.iter().map(|p| p[i]).min().unwrap()), [0, 1, 2].map(|i| ws.iter().map(|p| p[i]).max().unwrap()))
                         } else {
