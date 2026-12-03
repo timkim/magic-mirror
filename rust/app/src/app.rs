@@ -181,6 +181,8 @@ pub struct MirrorApp {
     pub sel_shown: Option<(u64, Option<i32>, i32)>,
     title: String,
     confirm_close: bool,
+    /// The Selection panel's fields in progress and the new-model size (selection.rs).
+    pub sel_ui: crate::selection::SelectionUi,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -268,6 +270,7 @@ impl MirrorApp {
             sel_shown: None,
             title: String::new(),
             confirm_close: false,
+            sel_ui: Default::default(),
         };
         if let Some(p) = path {
             app.open(PathBuf::from(p));
@@ -837,7 +840,7 @@ impl MirrorApp {
     }
 
     fn editor_dragging_object(&self) -> bool {
-        self.moving.is_some()
+        self.moving.is_some() || self.sel_ui.scrubbing()
     }
 
     /// Size the grid for the scene as it is now (after something moved outside it).
@@ -935,6 +938,8 @@ impl MirrorApp {
         let snap = self.editor.snapshot(&s.baker.file);
         let focus = self.editor.focus.clone();
         let Some(g) = crate::objects::group(&mut s.baker.file, &focus, &objs) else { return };
+        // Its pivot in the middle of what it holds, so turning it turns it on the spot.
+        crate::selection::centre_group_pivot(&mut s.baker.file, g);
         self.editor.commit_graph(snap, &s.baker.file);
         self.editor.select_only(Some(g));
         self.graph_changed(true);
@@ -1012,12 +1017,13 @@ impl MirrorApp {
         let ground = self.ground() as i32;
         let at = [t[0].round() as i32, t[1].round() as i32, ground];
         let time = self.time;
-        self.with_graph(true, |f, _, focus| crate::objects::add_model(f, focus, [32, 32, 32], at, time));
+        let size = self.sel_ui.new_size.map(|v| v.clamp(1, 256));
+        self.with_graph(true, |f, _, focus| crate::objects::add_model(f, focus, size, at, time));
         // Straight into editing it.
         if let (Some(n), Some(s)) = (self.editor.selected, &self.scene) {
             self.editor.enter(&s.baker, n);
         }
-        self.say("New 32 × 32 × 32 model: build on its floor");
+        self.say(format!("New {} × {} × {} model: build on its floor", size[0], size[1], size[2]));
     }
 
     /// Move the selected object by whole voxels.
@@ -1470,6 +1476,11 @@ impl MirrorApp {
             }
             if k(egui::Key::H) {
                 self.toggle_hidden();
+            }
+            // R turns the selected objects 90° clockwise about Z, Shift+R counter-clockwise
+            // (while editing, R is MagicaVoxel's Marquee Rect, below).
+            if k(egui::Key::R) {
+                self.rotate_selected(if shift { 1 } else { -1 });
             }
             // Arrow keys move along the world axis nearest the screen direction.
             let yaw = self.settings.num("cam.yaw", -135.0).to_radians();

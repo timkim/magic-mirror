@@ -35,6 +35,7 @@ mod turn;
 mod sidecar;
 mod update;
 mod view;
+mod selection;
 #[cfg(test)]
 mod ported_tests;
 
