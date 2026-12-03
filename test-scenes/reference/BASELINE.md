@@ -77,3 +77,14 @@ Put `<name>.magicavoxel.png` here (or in a subfolder) with `<name>.settings.json
 is a .vox saved by MagicaVoxel with the render's camera in a slot: copy it here as `<name>.vox`
 and write `{"cam.slot": "0"}`. `"vox"` in the sidecar names a scene somewhere else, and any other
 key is a render setting (see `tools/match-score.py`).
+
+## Checking a change against the baseline
+
+`baseline-scores.json` in this folder holds the scores of every reference with the native
+renderer (`prism`, 0.5 scale, 64 samples, denoise on; lavapipe, 2026-12-03, mean blur 1.14: the
+same numbers the TypeScript renderer gives). After a change to the renderer:
+
+    python3 tools/match-score.py --check test-scenes/reference/baseline-scores.json
+
+lists the scenes whose blur got worse by more than 0.3 (`--tolerance`) and exits with status 1 if
+there are any. To make a new baseline after an improvement, run with `--json` and replace the file.

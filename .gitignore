@@ -8,3 +8,4 @@ farm-output/
 rust/target/
 
 match-out/
+__pycache__/
