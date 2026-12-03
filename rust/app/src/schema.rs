@@ -92,6 +92,7 @@ pub static SKY: Group = Group {
         when(num("atm.rayleighDensity", "Rayleigh", || json!(0.4), 0.0, 2.0, 0.01, "Blue sky scattering"), atmosphere),
         when(Field { key: "atm.rayleighColor", label: "Rayleigh colour", kind: Kind::Color, default: || json!([0.176, 0.408, 1.0]), help: "", resets: true, when: None }, atmosphere),
         when(num("atm.mieDensity", "Haze", || json!(0.4), 0.0, 2.0, 0.01, "Mie scattering"), atmosphere),
+        when(Field { key: "atm.mieColor", label: "Mie colour", kind: Kind::Color, default: || json!([1.0, 1.0, 1.0]), help: "Colour of the haze and of the glow around the sun", resets: true, when: None }, atmosphere),
         when(num("atm.mieG", "Glow size", || json!(0.85), 0.0, 0.99, 0.01, "Higher = tighter glow around the sun"), atmosphere),
         when(num("hdr.intensity", "HDR intensity", || json!(1.0), 0.0, 10.0, 0.01, ""), hdr),
         when(num("hdr.rotation", "HDR rotation", || json!(0.0), -180.0, 180.0, 0.5, ""), hdr),
