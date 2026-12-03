@@ -1,7 +1,8 @@
-// Bloom, fitted against MagicaVoxel's renders of lamp-test.vox (Mix 25-100, Size 1-100, Aspect
-// 0-100): downsample the averaged image to quarter resolution, keeping the light above the
-// threshold (by brightness, in its own colour), then add up nine blurs of it, each twice as wide
-// as the last, weighted by renderer.rs bloom_weights. The present pass adds the result.
+// Bloom, fitted in scene light (before the tone curve) against MagicaVoxel's renders of
+// lamp-test.vox (Mix 25-100, Size 1-100, Aspect 0-100): downsample the averaged image to quarter
+// resolution, keeping the light above the threshold (by its brightest channel, in its own
+// colour), then add up nine Gaussian blurs of it, each twice as wide as the last, weighted by
+// bloomWeights (renderer.ts; renderer.rs bloom_weights). The present pass adds Mix × the result.
 
 export const BLOOM_WGSL = /* wgsl */ `
 struct Bloom {
@@ -38,24 +39,31 @@ fn prep(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   c = c / (n * max(B.samples, 1.0)) * B.exposure;
-  let lum = dot(c, vec3f(0.2126, 0.7152, 0.0722));
-  c = c * max(lum - B.threshold, 0.0) / max(lum, 1e-6);
-  textureStore(dst, gid.xy, vec4f(min(c, vec3f(64.0)), 1.0));
+  // What is above the threshold glows, keeping its hue (a saturated lamp glows in its colour
+  // however bright it is). The cap only guards the half-float texture.
+  let peak = max(c.r, max(c.g, c.b));
+  c = c * max(peak - B.threshold, 0.0) / max(peak, 1e-6);
+  c *= min(1.0, 16000.0 / max(peak, 1e-6));
+  textureStore(dst, gid.xy, vec4f(c, 1.0));
 }
 
 @compute @workgroup_size(8, 8)
 fn blur(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= B.dstSize.x || gid.y >= B.dstSize.y) { return; }
-  let r = max(B.radius, 0.5);
-  let taps = i32(min(ceil(r), 48.0));
-  let sigma = max(r / 2.0, 0.5);
+  // radius = 2 sigma; the kernel runs to 2.5 sigma, so its width is close to the sigma asked for.
+  let r = max(B.radius, 0.0);
+  let taps = i32(clamp(ceil(r * 1.25), 1.0, 60.0));
+  let sigma = max(r / 2.0, 0.05);
   var c = vec3f(0.0);
   var wsum = 0.0;
   for (var i = -taps; i <= taps; i++) {
-    let p = clamp(vec2i(gid.xy) + vec2i(B.dir * f32(i)), vec2i(0), vec2i(B.dstSize) - vec2i(1));
+    let p = vec2i(gid.xy) + vec2i(B.dir * f32(i));
     let w = exp(-f32(i * i) / (2.0 * sigma * sigma));
-    c += textureLoad(src, p, 0).rgb * w;
     wsum += w;
+    // Nothing glows beyond the frame: light spread past an edge is lost, as in MagicaVoxel
+    // (its wide glows dim towards the edges).
+    if (any(p < vec2i(0)) || any(p >= vec2i(B.dstSize))) { continue; }
+    c += textureLoad(src, p, 0).rgb * w;
   }
   textureStore(dst, gid.xy, vec4f(c / wsum, 1.0));
 }

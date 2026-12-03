@@ -1,0 +1,9 @@
+{
+  "_note": "lamp-test.vox with its stored camera (slot 0); bloom from MagicaVoxel's panel values in the file name (Mix, Size, Aspect 0-100 -> _mix, _scale, _aspect 0-1; our bloom.aspect is 0.5 + _aspect / 2), Threshold 1.",
+  "vox": "../../lamp-test.vox",
+  "cam.slot": "0",
+  "bloom.mix": 0.5,
+  "bloom.scale": 0.01,
+  "bloom.aspect": 0.5,
+  "bloom.threshold": 1
+}
