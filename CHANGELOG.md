@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.14.1
+
+Fixes from the first test of 0.14.0 at the window, plus two things asked for: every render setting
+is saved, and the sampling settings are the app's own.
+
+Saving
+- Saving writes every render setting into the .vox, not only the atmosphere: sky type, sun,
+  uniform sky, HDR intensity and rotation, fog, aperture, exposure, vignette, tone mapping, gamma,
+  bloom, ground and background. A scene saved with the Atmosphere sky reopens with it. Changing
+  any of them marks the scene unsaved.
+- Settings MagicaVoxel has no place for (sun on/off, atmosphere brightness, focus distance,
+  Reinhard, denoise strength, Stochastic, Shadow, Anti-aliasing, Pixelated) are kept in Magic
+  Mirror's own entry in the file, which MagicaVoxel ignores.
+- Only the entries that changed are rewritten; an untouched save stays byte for byte.
+- A new scene's file has everything a MagicaVoxel save has (16 layers, 256 materials, all render
+  settings, 10 camera slots), so MagicaVoxel no longer shows the previous scene's look for it.
+  New scenes start with MagicaVoxel's default look (sky 0.7, sun size 2.1, bloom 0.5).
+
+Sampling
+- Changed: the bounce counts, energy, MIS-Reflect, MIS-Scatter and TR-Shadow are app preferences.
+  They start at Diffuse 10, Specular 10, Scatter 10, Energy 3 with the three switches on, stay as
+  you set them when you open another file, and are saved in preferences.json, not in the .vox.
+  `prism render` and the renderer's own defaults are unchanged.
+
+Fixed
+- Sections of the left and right columns (Sampling, Library and the rest) open as you left them
+  after a restart.
+- Reset camera (5) goes back to the view a newly opened scene gets instead of all zeros.
+- Region select's four kinds sit on one row.
+- A click is taken where the button went down, even if the pointer has already moved on; a click
+  on a rotate ring, camera handle or move arrow no longer selects what is behind it.
+- Assistant replies are shown as formatted text (bold, lists, code, headings, links) instead of
+  raw Markdown. Copy and Copy chat still give the text as written.
+- Windows: sending a message to the assistant, checking for Claude Code and making a video no
+  longer open a console window.
+- Library: removing the last asset of a category also removes its empty folder.
+- Assistant: `add_model` says clearly that position is the model's centre and where the ground
+  is, and warns when the model ends up under the ground.
+
 ## 0.14.0
 
 The native app catches up with the web app: everything the web app could do that the native one
