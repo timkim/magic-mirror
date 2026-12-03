@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.0
+
+MagicaVoxel's media options for Glass, Blend and Cloud.
+
+- Media in the palette's material settings: Absorb (tints light by the colour), Scatter (clouds,
+  smoke), Emissive (the volume glows) and Subsurface (wax, skin, marble), plus Phase for the two
+  that scatter. They're read from and saved to `_media_type` / `_media` as MagicaVoxel does, and
+  older files that only have the `_media` number open with the right medium.
+- The renderer handles all four, in all three materials: a cloud has no surface (rays go
+  straight in), glass and blend keep their surface (refraction and reflection) with the medium
+  inside. Emissive media glow. Glass with a scattering or subsurface medium scatters inside
+  (it used to only absorb). A Cloud set to Absorb or Emissive no longer scatters.
+- Blend now shows Specular, Emit shows LDR, and the Cloud's second slider is called Phase (it
+  was mislabelled Glow).
+- Densities for emissive, absorb and subsurface aren't matched to MagicaVoxel yet.
+
 ## 0.11.3
 
 Clouds (_media scatter, MagicaVoxel's Cloud material) look much closer to MagicaVoxel.

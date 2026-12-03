@@ -36,7 +36,7 @@ struct Material {
   color: vec4f,  // linear rgb, a = alpha
   a: vec4f,      // x type (0 diffuse, 1 metal, 2 glass, 3 emit, 4 blend, 5 media), y rough, z metal, w emit
   b: vec4f,      // x ior, y flux, z spec, w transparency (0-1)
-  c: vec4f,      // x density, y 1 = scattering medium inside, z phase anisotropy g, w _ldr (0-1)
+  c: vec4f,      // x density, y medium (0 absorb, 1 scatter, 2 emissive, 3 subsurface), z phase g, w _ldr
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -80,6 +80,9 @@ const EPS = 1e-3;
 const ABSORB_SCALE = 4.0;
 const MEDIA_SCALE = 40.0;
 const CLOUD_SCALE = 1.0;
+// Light given off per voxel of travel through an emissive medium, per unit of density.
+// TODO(match): calibrate against MagicaVoxel.
+const MEDIA_EMIT_SCALE = 1.0;
 
 // ---------- random numbers ----------
 var<private> rngState: u32;
@@ -244,15 +247,25 @@ fn isClear(m: Material) -> bool {
 
 // Light absorbed per voxel of travel inside a transparent material (Beer's law).
 // TODO(match): calibrate against MagicaVoxel's _d density.
+fn mediaKind(m: Material) -> u32 { return u32(m.c.y + 0.5); }
+fn isCloud(m: Material) -> bool { return m.a.x > 4.5; }
 fn absorption(m: Material) -> vec3f {
-  if (m.c.y > 0.5) { return vec3f(0.0); } // media scatter instead (see the main loop)
-  return (vec3f(1.0) - m.color.rgb) * m.c.x * ABSORB_SCALE;
+  if (mediaKind(m) != 0u) { return vec3f(0.0); } // scatter, glow or subsurface instead (main loop)
+  return (vec3f(1.0) - m.color.rgb) * m.c.x * select(ABSORB_SCALE, CLOUD_SCALE, isCloud(m));
 }
 
-fn isMedium(m: Material) -> bool { return m.c.y > 0.5; }
+// A medium that scatters light inside (scatter or subsurface).
+fn isMedium(m: Material) -> bool { let k = mediaKind(m); return k == 1u || k == 3u; }
+// Light an emissive medium gives off per voxel of travel.
+fn mediaGlow(m: Material) -> vec3f {
+  if (mediaKind(m) != 2u) { return vec3f(0.0); }
+  return m.color.rgb * m.c.x * MEDIA_EMIT_SCALE;
+}
 // Clouds and smoke (_media) are thinner per unit of density than subsurface blends: fitted so
 // a _scatter cloud looks soft and see-through, as in MagicaVoxel.
-fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-4) * select(MEDIA_SCALE, CLOUD_SCALE, m.a.x > 4.5); }
+// Clouds (the Cloud material) use their density as it is; scatter and subsurface inside glass
+// and blend are denser per unit (fitted earlier on subsurface blends).
+fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-4) * select(MEDIA_SCALE, CLOUD_SCALE, isCloud(m)); }
 
 // Light lost per voxel along a shadow ray inside a material (absorption or scattering out).
 fn shadowExtinction(m: Material) -> vec3f {
@@ -462,7 +475,7 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
       let m = mats[h.id];
       if (!isClear(m)) { return vec3f(0.0); }
       // Without TR-Shadow (MagicaVoxel's default) glass casts a full shadow from the sun.
-      if (!isMedium(m) && !flag(FLAG_TR_SHADOW)) { return vec3f(0.0); }
+      if (!isCloud(m) && !flag(FLAG_TR_SHADOW)) { return vec3f(0.0); }
       T *= m.b.w;
       inside = h.id;
     }
@@ -753,7 +766,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     bounce++;
 
     let h = traceScene(ro, rd, inside);
-    if (inside != 0u) { throughput *= exp(-absorption(mats[inside]) * min(h.t, 64.0)); }
+    if (inside != 0u) {
+      // An emissive medium glows along the way (up to where the ray next meets something).
+      let glow = mediaGlow(mats[inside]);
+      if (max(glow.r, max(glow.g, glow.b)) > 0.0) { radiance += throughput * glow * min(select(64.0, h.t, h.hit), 64.0); }
+      throughput *= exp(-absorption(mats[inside]) * min(h.t, 64.0));
+    }
 
     // Scattering inside a medium (smoke, clouds, subsurface) or in the fog.
     var scatterT = BIG;
@@ -820,8 +838,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let hp = ro + rd * h.t;
 
-    // Leaving a medium: no surface, just carry on.
-    if (inside != 0u && h.id == 0u && isMedium(mats[inside])) {
+    // Leaving a cloud: no surface, just carry on.
+    if (inside != 0u && h.id == 0u && isCloud(mats[inside])) {
       inside = 0u;
       ro = hp - h.n * EPS;
       bounce--;
@@ -857,8 +875,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       m = mats[h.id];
     }
 
-    // Entering a medium: no surface, the ray continues inside and may scatter.
-    if (h.id != GROUND_ID && h.id != inside && isMedium(m) && isClear(m) && rand() < m.b.w) {
+    // Entering a cloud: no surface, the ray continues inside (and may scatter, glow or be
+    // absorbed). Glass and blend have a surface even with a medium inside (below).
+    if (h.id != GROUND_ID && h.id != inside && isCloud(m) && isClear(m) && rand() < m.b.w) {
       inside = h.id;
       ro = hp - h.n * EPS;
       bounce--;

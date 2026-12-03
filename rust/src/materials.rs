@@ -1,4 +1,5 @@
 //! GPU material table (mirrors src/render/materials.ts): 256 materials × 16 floats.
+//! c.y (float 13) is the medium kind (see `media_kind`).
 
 use crate::vox::{Dict, VoxFile};
 
@@ -9,6 +10,25 @@ fn srgb_to_linear(c: u8) -> f32 {
 
 fn num(d: Option<&Dict>, key: &str, fallback: f32) -> f32 {
     d.and_then(|d| d.get(key)).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(fallback)
+}
+
+/// What fills a see-through voxel (MagicaVoxel's Media options for Glass, Blend and Cloud):
+/// 0 absorb (tints light by the colour), 1 scatter, 2 emissive (glows), 3 subsurface. Read from
+/// `_media_type`, or `_media` (0-3) in files that only have the number. Clouds (_media) scatter
+/// unless told otherwise; glass and blend absorb. Other materials have no medium.
+pub fn media_kind(m: Option<&Dict>, ty: i32) -> u32 {
+    if !matches!(ty, 2 | 4 | 5) {
+        return 0;
+    }
+    let named = m.and_then(|d| d.get("_media_type")).and_then(|s| match s.as_str() {
+        "_absorb" => Some(0),
+        "_scatter" => Some(1),
+        "_emit" => Some(2),
+        "_sss" => Some(3),
+        _ => None,
+    });
+    let numbered = m.and_then(|d| d.get("_media")).and_then(|s| s.trim().parse::<u32>().ok()).filter(|&k| k <= 3);
+    named.or(numbered).unwrap_or(if ty == 5 { 1 } else { 0 })
 }
 
 pub fn build_material_table(file: &VoxFile) -> Vec<f32> {
@@ -43,8 +63,7 @@ pub fn build_material_table(file: &VoxFile) -> Vec<f32> {
             _ => 0.0,
         };
         out[o + 12] = num(m, "_d", 0.0);
-        let media_type = m.map(|d| d.contains_key("_media_type")).unwrap_or(false);
-        out[o + 13] = if ty == 5 || (ty == 4 && media_type) { 1.0 } else { 0.0 };
+        out[o + 13] = media_kind(m, ty) as f32;
         out[o + 14] = num(m, "_g", 0.0);
         out[o + 15] = if ty == 3 { num(m, "_ldr", 0.0) } else { 0.0 };
     }
