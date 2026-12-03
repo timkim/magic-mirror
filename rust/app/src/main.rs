@@ -27,6 +27,7 @@ mod outliner;
 mod palette;
 mod panels;
 mod schema;
+mod scene_info;
 mod assistant;
 mod theme;
 mod timeline;

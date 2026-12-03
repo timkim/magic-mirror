@@ -79,6 +79,8 @@ pub struct Info {
     pub other_chunks: Vec<String>,
     /// The HDR sky image the file names (`_ibl` `_path`), if any.
     pub hdr_path: Option<String>,
+    /// The file's own sky mode is an HDR image (`_env` `_mode` 2).
+    pub sky_is_hdr: bool,
     /// The frame `grid` was baked at.
     pub frame: i32,
 }
@@ -198,6 +200,7 @@ pub fn gather(file: &VoxFile, grid: &Grid, frame: i32) -> Info {
         storage_bytes: bricks * 512 + grid.map.len() * 4,
         other_chunks,
         hdr_path: file.render_object("_ibl").and_then(|d| d.get("_path")).filter(|p| !p.trim().is_empty()).cloned(),
+        sky_is_hdr: file.render_object("_env").and_then(|d| d.get("_mode")).is_some_and(|m| m == "2"),
         frame,
     }
 }
@@ -415,6 +418,7 @@ mod tests {
         let i = info(&bytes);
         assert_eq!(i.other_chunks, vec!["NOTE".to_string(), "IMAP".to_string()]);
         assert_eq!(i.hdr_path.as_deref(), Some("skies/dusk.hdr"));
+        assert!(i.sky_is_hdr && !scene("04-glass.vox").sky_is_hdr);
         assert_eq!((i.objects, i.groups, i.models, i.placed, i.voxels, i.colours_in_use), (3, 0, 3, 3, 24, 2));
         assert_eq!(i.names, vec!["a".to_string(), "b".to_string()]);
         assert_eq!((i.camera_keys, i.timeline_end, i.last_frame, i.moving, i.flipbooks), (2, 24, 0, 0, 0));
