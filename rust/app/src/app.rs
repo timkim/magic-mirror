@@ -191,6 +191,9 @@ pub struct MirrorApp {
     pub untitled: bool,
     /// What's remembered between runs (prefs.rs).
     pub prefs: crate::prefs::Store,
+    /// The render settings that are saved in the .vox, as they were when the scene was opened or
+    /// last saved (`vox_settings::settings_fingerprint`): different now means unsaved.
+    saved_look: String,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -289,6 +292,7 @@ impl MirrorApp {
             sel_ui: Default::default(),
             untitled: false,
             prefs: crate::prefs::Store::at(PathBuf::new(), Default::default()),
+            saved_look: String::new(),
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply(render);
@@ -307,7 +311,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || self.scene.as_ref().is_some_and(|s| vox_settings::atm_differs(&s.baker.file, &self.settings))
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || (self.scene.is_some() && vox_settings::settings_fingerprint(&self.settings) != self.saved_look)
     }
 
     /// Ask what to do with unsaved edits. False = cancel.
@@ -467,6 +471,8 @@ impl MirrorApp {
                 if !self.camera_keys().is_empty() {
                     settings::apply_camera_keys(&mut self.settings, 0.0);
                 }
+                // The render settings as opened: a change from here is something to save.
+                self.saved_look = vox_settings::settings_fingerprint(&self.settings);
                 self.changed();
             }
         }
@@ -499,12 +505,13 @@ impl MirrorApp {
             let file = &mut self.scene.as_mut().unwrap().baker.file;
             vox_settings::keys_to_vox(file, &keys, end);
         }
-        // Atmosphere settings that differ from the file's (Haze, Mie colour...) go into its _atm.
-        let atm = vox_settings::atm_to_vox(&mut self.scene.as_mut().unwrap().baker.file, &self.settings);
+        // Render settings that differ from the file's (sky type, sun, fog, bounces...) go into
+        // its rOBJ entries; only those entries are written again.
+        let look = vox_settings::settings_to_vox(&mut self.scene.as_mut().unwrap().baker.file, &self.settings);
         let scene = self.scene.as_ref().unwrap();
         let mut changes = Changes {
             materials: self.materials_dirty,
-            render_objects: self.keys_dirty || atm,
+            render_objects: self.keys_dirty || look,
             models: self.editor.changed_models.clone(),
             palette: self.palette_dirty,
             cameras: self.cameras_dirty,
@@ -551,6 +558,7 @@ impl MirrorApp {
         self.cameras_dirty = false;
         self.layers_dirty = false;
         self.keys_dirty = false;
+        self.saved_look = vox_settings::settings_fingerprint(&self.settings);
         let name = scene.name.clone();
         self.say(if as_new { format!("Saved as {name}: you're working on {name} now") } else { format!("Saved {name}") });
         true
