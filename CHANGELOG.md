@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.3
+
+- The native app's atmosphere defaults now match the renderer's fitted values: Brightness 1 (the
+  panel still started at 0.8, which made every atmosphere sky and its light 20% dimmer than
+  MagicaVoxel in the app) and Rayleigh colour 45 / 104 / 255.
+- The reference scoring can run the native renderer (`tools/match-score.py --renderer rust`); it
+  scores the same as the TypeScript one on all 52 references.
+
 ## 0.13.2
 
 Clouds with TR-Shadow on, fitted to MagicaVoxel renders of cloud_mandelbulb.vox with TR-Shadow
