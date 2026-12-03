@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """Score Magic Prism against the MagicaVoxel reference renders.
 
-  npm run match                       (builds .build/render.mjs, then scores at --scale 0.5, 64 samples)
-  npm run match -- --scale 1 --samples 256 --only glass,fog
   python3 tools/match-score.py [--scale 0.5] [--samples 64] [--out match-out] [--only a,b]
                                [--no-denoise] [--set key=value] [--json scores.json]
+                               [--check baseline.json [--tolerance 0.3]]
+                               [--renderer rust|node] [--no-build]
+  python3 tools/match-score.py --scale 1 --samples 256 --only glass,fog
+  python3 tools/match-score.py --check test-scenes/reference/baseline-scores.json
+  npm run match                       (the TypeScript renderer: builds .build/render.mjs, then
+                                       scores with --renderer node)
+
+It renders with the native renderer, rust/target/release/prism (built first with cargo when it
+is missing or older than its sources); nothing needs Node. `--renderer node` scores the headless
+TypeScript renderer instead (.build/render.mjs, a cross-check while the web app exists).
 
 Every test-scenes/reference/**/<name>.magicavoxel.png is a reference. Beside it,
 <name>.settings.json (optional) says how MagicaVoxel rendered it: a flat dict of render settings
-(the same keys as render-headless's --set: cam.yaw, cam.target, bloom.mix, ...; lists are vectors)
+(the same keys as `prism render --set`: cam.yaw, cam.target, bloom.mix, ...; lists are vectors)
 plus two special keys:
   "vox"   the scene, relative to the sidecar (default: <name>.vox beside the PNG, then
           test-scenes/<name>.vox). A .vox saved by MagicaVoxel carries its camera, so
@@ -25,8 +33,15 @@ size with an area filter) and compared in 8-bit levels:
   bias    mean of ours minus the reference for R, G, B (positive = we are brighter)
 It writes <out>/<name>.sheet.png (MagicaVoxel | Magic Prism | difference x4) and ends with a
 summary table. Lower is better. test-scenes/reference/BASELINE.md records the last full run.
+
+--check compares the run with an earlier one (any file written by --json; the repository's is
+test-scenes/reference/baseline-scores.json, 0.5 scale, 64 samples, the native renderer): it lists
+the scenes whose blur score is worse than the baseline's by more than --tolerance and exits with
+status 1 if there are any, or if a scene of the baseline didn't render (with --only, only the
+scenes scored are checked). Use it after any change to the renderer.
 """
 import argparse, glob, json, os, subprocess, sys, time
+import renderers
 from PIL import Image
 import numpy as np
 
@@ -89,20 +104,27 @@ def main():
     ap.add_argument('--no-denoise', action='store_true')
     ap.add_argument('--set', action='append', default=[], help='extra key=value for every render')
     ap.add_argument('--json', default='', help='also write the scores here')
-    ap.add_argument('--renderer', default='node', choices=['node', 'rust'],
-                    help='node: the headless TypeScript renderer; rust: rust/target/release/prism (cargo build --release in rust/ first)')
+    ap.add_argument('--renderer', default='rust', choices=['rust', 'node'],
+                    help='rust (default): rust/target/release/prism, built with cargo when missing or out of date; '
+                         'node: the headless TypeScript renderer, .build/render.mjs (npm run match builds it)')
+    ap.add_argument('--no-build', action='store_true', help="don't rebuild prism, use the binary that is there")
+    ap.add_argument('--check', default='', metavar='BASELINE.json',
+                    help='compare blur scores with this earlier --json file; exit 1 if any scene got worse by more than --tolerance')
+    ap.add_argument('--tolerance', type=float, default=0.3, help='how much worse (in blur levels) a scene may be under --check')
     a = ap.parse_args()
-    render = os.path.join(ROOT, '.build', 'render.mjs')
-    prism = os.path.join(ROOT, 'rust', 'target', 'release', 'prism')
-    if a.renderer == 'rust' and not os.path.exists(prism):
-        sys.exit('rust/target/release/prism is missing: run `cargo build --release` in rust/')
-    if not os.path.exists(render):
-        sys.exit('.build/render.mjs is missing: use `npm run match`, or run `npm run render` once')
+    baseline = None
+    if a.check:
+        try:
+            baseline = json.load(open(a.check))['scenes']
+        except (OSError, ValueError, KeyError) as e:
+            sys.exit(f'--check {a.check}: not a scores file written by --json ({e})')
+    render_cmd = renderers.command(a.renderer, build=not a.no_build)
     out = a.out if os.path.isabs(a.out) else os.path.join(ROOT, a.out)
     os.makedirs(out, exist_ok=True)
     sigma = max(0.5, BLUR_SIGMA * a.scale)
-    rows, t_all = {}, time.time()
-    for it in references([s for s in a.only.split(',') if s]):
+    rows, failed, t_all = {}, [], time.time()
+    only = [s for s in a.only.split(',') if s]
+    for it in references(only):
         name = it['name']
         if not it['vox']:
             print(f'{name}: no .vox found, skipped')
@@ -113,7 +135,7 @@ def main():
             r = r.resize((w, h), Image.BOX)
         png = os.path.join(out, name.replace('/', '-') + '.prism.png')
         sets = dict(it['sets'])
-        cmd = ([prism, 'render'] if a.renderer == 'rust' else ['node', render]) + [it['vox'], png, '--samples', str(a.samples)]
+        cmd = render_cmd + [it['vox'], png, '--samples', str(a.samples)]
         if 'cam.slot' in sets:  # loading a slot overwrites the camera, so it goes first
             cmd += ['--set', 'cam.slot=' + setting_arg(sets.pop('cam.slot'))]
         for k, v in sets.items():
@@ -130,12 +152,12 @@ def main():
         secs = time.time() - t0
         if p.returncode != 0 or not os.path.exists(png):
             print(f'{name}: render failed\n{p.stderr[-400:]}')
+            failed.append(name)
             continue
-        if 'unknown setting' in p.stderr:
-            print(f'{name}: ' + ' / '.join(l for l in p.stderr.splitlines() if 'unknown setting' in l))
         m = Image.open(png).convert('RGB')
         if m.size != r.size:
             print(f'{name}: size {m.size} != reference {r.size}')
+            failed.append(name)
             continue
         d = np.asarray(m, dtype=np.float32) - np.asarray(r, dtype=np.float32)
         bd = np.abs(blur(d, sigma))
@@ -158,7 +180,7 @@ def main():
 
     total = time.time() - t_all
     if rows:
-        print(f'\nMagic Prism vs MagicaVoxel: scale {a.scale:g}, {a.samples} samples, denoise {"off" if a.no_denoise else "on"}'
+        print(f'\nMagic Prism ({a.renderer}) vs MagicaVoxel: scale {a.scale:g}, {a.samples} samples, denoise {"off" if a.no_denoise else "on"}'
               + (', ' + ' '.join(a.set) if a.set else '') + f' ({total:.0f}s)\n')
         print('| scene | size | diff | blur | p99 | bias R | bias G | bias B | secs |')
         print('|---|---|---:|---:|---:|---:|---:|---:|---:|')
@@ -171,8 +193,34 @@ def main():
         mean = lambda k: sum(v[k] for v in rows.values()) / n
         print(f"| **mean of {n}** | | {mean('diff'):.2f} | {mean('blur'):.2f} | {mean('p99'):.1f} | | | | {total:.0f} |")
     if a.json:
-        json.dump({'scale': a.scale, 'samples': a.samples, 'denoise': not a.no_denoise, 'set': a.set, 'seconds': round(total, 1), 'scenes': rows},
+        json.dump({'renderer': a.renderer, 'scale': a.scale, 'samples': a.samples, 'denoise': not a.no_denoise, 'set': a.set, 'seconds': round(total, 1), 'scenes': rows},
                   open(a.json, 'w'), indent=1)
+    if baseline is not None:
+        sys.exit(check(rows, failed, baseline, a.tolerance, a.check, bool(only)))
+    if failed:
+        sys.exit(f"\n{len(failed)} scene(s) did not render: {', '.join(failed)}")
+
+
+def check(rows, failed, baseline, tolerance, path, partial):
+    """Compare this run's blur scores with a baseline's; returns the exit status."""
+    worse = [(n, baseline[n]['blur'], v['blur']) for n, v in rows.items() if n in baseline and v['blur'] - baseline[n]['blur'] > tolerance]
+    better = [(n, baseline[n]['blur'], v['blur']) for n, v in rows.items() if n in baseline and baseline[n]['blur'] - v['blur'] > tolerance]
+    new = [n for n in rows if n not in baseline]
+    missing = list(failed) + ([] if partial else [n for n in baseline if n not in rows and n not in failed])
+    print(f'\nCheck against {path} (blur, tolerance {tolerance:g}): {len(rows) - len(new)} scene(s) compared')
+    for n, was, now in better:
+        print(f'  better  {n}: {was:.2f} -> {now:.2f} ({now - was:+.2f})')
+    for n in new:
+        print(f'  new     {n}: {rows[n]["blur"]:.2f} (not in the baseline)')
+    for n, was, now in worse:
+        print(f'  WORSE   {n}: {was:.2f} -> {now:.2f} ({now - was:+.2f})')
+    for n in missing:
+        print(f'  MISSING {n}: in the baseline but not scored in this run')
+    if worse or missing:
+        print(f'FAILED: {len(worse)} scene(s) worse than the baseline by more than {tolerance:g}' + (f', {len(missing)} not scored' if missing else ''))
+        return 1
+    print('OK: no scene is worse than the baseline' + (' (update the baseline to keep the gains: --json)' if better else ''))
+    return 0
 
 
 if __name__ == '__main__':
