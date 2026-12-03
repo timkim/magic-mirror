@@ -143,6 +143,8 @@ pub struct MirrorApp {
     pub ring_drag: Option<(usize, f64, [f64; 3])>,
     /// Dragging the camera gizmo: 0-2 an axis arrow (pan along it), 3-5 a ring (orbit about it).
     pub cam_drag: Option<usize>,
+    /// The Lights layer is locked in the timeline (its markers can't be picked).
+    pub lights_locked: bool,
     /// The Turn fields' Smooth switch (also used by the rotate rings).
     pub turn_smooth: bool,
     /// The timeline panel's open rows and key cache.
@@ -241,6 +243,7 @@ impl MirrorApp {
             light_clip: None,
             ring_drag: None,
             cam_drag: None,
+            lights_locked: false,
             turn_smooth: false,
             tl: Default::default(),
             pal: Default::default(),
@@ -376,12 +379,15 @@ impl MirrorApp {
                 self.editor.reset();
                 self.light_sel = None;
                 self.lights_dirty = false;
+                self.lights_locked = false;
                 let vox_path = self.scene.as_ref().unwrap().path.clone();
                 match crate::sidecar::load(&vox_path) {
                     Ok(Some(side)) => {
                         magic_prism::lights::to_settings(&mut self.settings, &side.lights);
                         self.settings.set("lights.on", serde_json::json!(side.lights_on.unwrap_or(true)));
                         self.editor.turns = side.turns.into_iter().map(|t| (t.model, t)).collect();
+                        self.editor.locked_layers = side.locked_layers.into_iter().collect();
+                        self.lights_locked = side.lights_locked;
                         self.log.add("file", format!("Read {} light(s) and {} open turn(s) from {}", side.lights.len(), self.editor.turns.len(), crate::sidecar::path_for(&vox_path).display()));
                     }
                     Ok(None) => {}
@@ -446,7 +452,9 @@ impl MirrorApp {
         let side = {
             let file = &self.scene.as_ref().unwrap().baker.file;
             let turns = self.editor.turns.values().filter(|t| file.models.get(t.model).is_some_and(|m| crate::turn::fingerprint(m.size, &m.voxels) == t.result)).cloned().collect();
-            crate::sidecar::Sidecar { version: 1, lights: magic_prism::lights::from_settings(&self.settings), lights_on: Some(magic_prism::lights::layer_on(&self.settings)), turns }
+            let mut locked_layers: Vec<i32> = self.editor.locked_layers.iter().copied().collect();
+            locked_layers.sort_unstable();
+            crate::sidecar::Sidecar { version: 1, lights: magic_prism::lights::from_settings(&self.settings), lights_on: Some(magic_prism::lights::layer_on(&self.settings)), turns, locked_layers, lights_locked: self.lights_locked }
         };
         if let Err(e) = crate::sidecar::save(&path, &side) {
             self.say(format!("Saved the .vox, but couldn't save the lights and turns: {e}"));
@@ -1392,7 +1400,7 @@ impl MirrorApp {
                 if !shift {
                     let all: Vec<i32> = crate::objects::children_at(file, &self.editor.focus)
                         .into_iter()
-                        .filter(|n| !crate::objects::is_hidden(file, *n))
+                        .filter(|n| !crate::objects::is_hidden(file, *n) && !self.editor.locked(file, *n))
                         .filter(|n| !matches!(file.nodes.get(n), Some(magic_prism::vox::Node::Transform { layer, .. }) if file.hidden_layers.contains(layer)))
                         .collect();
                     for n in all.into_iter().rev() {

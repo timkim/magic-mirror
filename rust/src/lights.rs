@@ -50,6 +50,9 @@ impl Kind {
 pub struct Light {
     pub name: String,
     pub kind: Kind,
+    /// Shown (the eye): a hidden light doesn't light anything, whatever its On keys say.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub visible: bool,
     pub on: bool,
     /// World position (voxels). Directional lights ignore it.
     pub position: [f64; 3],
@@ -95,8 +98,16 @@ pub const PROPS: [(&str, &str); 9] = [("on", "On"), ("position", "Position"), ("
 
 impl Default for Light {
     fn default() -> Self {
-        Light { name: "Light".into(), kind: Kind::Point, on: true, position: [0.0, 0.0, 40.0], yaw: 0.0, pitch: 60.0, roll: 0.0, color: [1.0, 1.0, 1.0], intensity: 1.0, radius: 3.0, cone: 40.0, softness: 0.3, size: [10.0, 10.0], keys: BTreeMap::new() }
+        Light { name: "Light".into(), kind: Kind::Point, visible: true, on: true, position: [0.0, 0.0, 40.0], yaw: 0.0, pitch: 60.0, roll: 0.0, color: [1.0, 1.0, 1.0], intensity: 1.0, radius: 3.0, cone: 40.0, softness: 0.3, size: [10.0, 10.0], keys: BTreeMap::new() }
     }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// The distance at which `intensity` is measured (see `Light::intensity`).
@@ -232,6 +243,7 @@ impl Light {
     pub fn take_edit(&mut self, before: &Light, after: &Light, frame: i32) {
         self.name = after.name.clone();
         self.kind = after.kind;
+        self.visible = after.visible;
         for (p, _) in PROPS {
             let v = after.get(p);
             if v != before.get(p) {
@@ -318,7 +330,7 @@ pub fn pack(s: &Snapshot, frame: f64) -> Vec<f32> {
     if !layer_on(s) {
         return vec![];
     }
-    let lights: Vec<Light> = from_settings(s).into_iter().map(|l| l.at(frame)).filter(|l| l.on && l.intensity > 0.0).collect();
+    let lights: Vec<Light> = from_settings(s).into_iter().map(|l| l.at(frame)).filter(|l| l.visible && l.on && l.intensity > 0.0).collect();
     if lights.is_empty() {
         return vec![];
     }

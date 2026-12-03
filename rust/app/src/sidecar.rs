@@ -1,5 +1,6 @@
 //! What Magic Mirror keeps that a .vox can't hold, in `<name>.vox.mm.json` next to the scene:
-//! the lights (and whether the Lights layer is on) and open any-angle turns. MagicaVoxel never
+//! the lights (and whether the Lights layer is on), open any-angle turns, and which layers are
+//! locked in the timeline. MagicaVoxel never
 //! reads it, so it can't break the .vox; without it the scene opens as before, just without
 //! lights and with its turns already final.
 
@@ -15,11 +16,14 @@ pub struct Sidecar {
     /// The Lights layer's switch (absent = on).
     pub lights_on: Option<bool>,
     pub turns: Vec<crate::turn::Turn>,
+    /// Layers locked in the timeline, and whether the Lights layer is.
+    pub locked_layers: Vec<i32>,
+    pub lights_locked: bool,
 }
 
 impl Sidecar {
     pub fn is_empty(&self) -> bool {
-        self.lights.is_empty() && self.turns.is_empty()
+        self.lights.is_empty() && self.turns.is_empty() && self.locked_layers.is_empty() && !self.lights_locked
     }
 }
 
@@ -47,7 +51,7 @@ pub fn save(vox: &Path, s: &Sidecar) -> Result<(), String> {
         }
         return Ok(());
     }
-    let text = serde_json::to_string_pretty(&Sidecar { version: 1, lights: s.lights.clone(), lights_on: s.lights_on, turns: s.turns.clone() }).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&Sidecar { version: 1, lights: s.lights.clone(), lights_on: s.lights_on, turns: s.turns.clone(), locked_layers: s.locked_layers.clone(), lights_locked: s.lights_locked }).map_err(|e| e.to_string())?;
     std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))
 }
 
