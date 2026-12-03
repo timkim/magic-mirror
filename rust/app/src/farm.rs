@@ -62,7 +62,7 @@ pub fn reveal(dir: &std::path::Path) {
     let cmd = "open";
     #[cfg(all(unix, not(target_os = "macos")))]
     let cmd = "xdg-open";
-    let _ = std::process::Command::new(cmd).arg(dir).spawn();
+    let _ = magic_prism::coordinator::quiet_command(cmd).arg(dir).spawn();
 }
 
 fn agent() -> ureq::Agent {

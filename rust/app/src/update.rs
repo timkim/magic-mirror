@@ -48,11 +48,11 @@ pub fn check() -> Arc<Mutex<Option<Newer>>> {
 /// Open a web page in the default browser.
 pub fn open_url(url: &str) {
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(url).spawn();
+    let _ = magic_prism::coordinator::quiet_command("explorer").arg(url).spawn();
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
+    let _ = magic_prism::coordinator::quiet_command("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = magic_prism::coordinator::quiet_command("xdg-open").arg(url).spawn();
 }
 
 #[cfg(test)]
