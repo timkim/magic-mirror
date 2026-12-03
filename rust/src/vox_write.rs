@@ -260,6 +260,115 @@ pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
     out
 }
 
+/// A dictionary with its keys in the order given (MagicaVoxel doesn't mind the order; keeping
+/// it makes generated files reproducible byte for byte).
+pub type Pairs = Vec<(String, String)>;
+
+/// One model and where it sits, for `write_new`.
+pub struct NewObject {
+    pub name: String,
+    pub size: [i32; 3],
+    /// x, y, z, colour index.
+    pub voxels: Vec<[u8; 4]>,
+    pub translation: Option<[i32; 3]>,
+    /// The nTRN `_r` byte.
+    pub rotation: Option<u8>,
+}
+
+/// A scene made from nothing (generated test scenes), for `write_new`.
+#[derive(Default)]
+pub struct NewScene {
+    pub objects: Vec<NewObject>,
+    /// Colour index (1-255) → r, g, b. Missing entries are grey.
+    pub palette: Vec<(usize, [u8; 3])>,
+    pub materials: Vec<(i32, Pairs)>,
+    pub render_objects: Vec<Pairs>,
+    pub cameras: Vec<(i32, Pairs)>,
+}
+
+fn pairs(out: &mut Vec<u8>, d: &[(String, String)]) {
+    out.extend_from_slice(&(d.len() as i32).to_le_bytes());
+    for (k, v) in d {
+        string(out, k);
+        string(out, v);
+    }
+}
+
+/// A new .vox file, laid out the way MagicaVoxel 0.99.7 accepts (and byte for byte what
+/// writeVox in src/vox/writer.ts produces): version 200, the models, the scene graph depth-first
+/// with ids 0..n-1 (root transform → group → a transform and shape per object), one layer, the
+/// palette, materials in index order, render settings, cameras.
+pub fn write_new(scene: &NewScene) -> Vec<u8> {
+    let mut body = vec![];
+    for o in &scene.objects {
+        size_chunk(&mut body, &Model { size: o.size, voxels: o.voxels.clone() });
+        xyzi_chunk(&mut body, &Model { size: o.size, voxels: o.voxels.clone() });
+    }
+    let mut c = vec![];
+    i32s(&mut c, &[0, 0, 1, -1, -1, 1, 0]);
+    chunk(&mut body, b"nTRN", &c);
+    let mut c = vec![];
+    i32s(&mut c, &[1, 0, scene.objects.len() as i32]);
+    for i in 0..scene.objects.len() as i32 {
+        i32s(&mut c, &[2 + i * 2]);
+    }
+    chunk(&mut body, b"nGRP", &c);
+    for (i, o) in scene.objects.iter().enumerate() {
+        let tid = 2 + i as i32 * 2;
+        let mut c = vec![];
+        i32s(&mut c, &[tid]);
+        let name: Pairs = if o.name.is_empty() { vec![] } else { vec![("_name".into(), o.name.clone())] };
+        pairs(&mut c, &name);
+        i32s(&mut c, &[tid + 1, -1, 0, 1]);
+        let mut frame: Pairs = vec![];
+        if let Some(t) = o.translation {
+            frame.push(("_t".into(), format!("{} {} {}", t[0], t[1], t[2])));
+        }
+        if let Some(r) = o.rotation {
+            frame.push(("_r".into(), r.to_string()));
+        }
+        pairs(&mut c, &frame);
+        chunk(&mut body, b"nTRN", &c);
+        let mut c = vec![];
+        i32s(&mut c, &[tid + 1, 0, 1, i as i32, 0]);
+        chunk(&mut body, b"nSHP", &c);
+    }
+    let mut c = vec![];
+    i32s(&mut c, &[0, 0, -1]);
+    chunk(&mut body, b"LAYR", &c);
+    let mut c = vec![];
+    for k in 1..=256usize {
+        let rgb = scene.palette.iter().rev().find(|(i, _)| *i == k).map(|(_, c)| *c).unwrap_or([128, 128, 128]);
+        c.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+    chunk(&mut body, b"RGBA", &c);
+    let mut materials: Vec<&(i32, Pairs)> = scene.materials.iter().collect();
+    materials.sort_by_key(|m| m.0);
+    for (id, d) in materials {
+        let mut c = id.to_le_bytes().to_vec();
+        pairs(&mut c, d);
+        chunk(&mut body, b"MATL", &c);
+    }
+    for d in &scene.render_objects {
+        let mut c = vec![];
+        pairs(&mut c, d);
+        chunk(&mut body, b"rOBJ", &c);
+    }
+    for (id, d) in &scene.cameras {
+        let mut c = id.to_le_bytes().to_vec();
+        pairs(&mut c, d);
+        chunk(&mut body, b"rCAM", &c);
+    }
+    let mut out = Vec::with_capacity(body.len() + 20);
+    out.extend_from_slice(b"VOX ");
+    out.extend_from_slice(&200i32.to_le_bytes());
+    out.extend_from_slice(b"MAIN");
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&(body.len() as i32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
