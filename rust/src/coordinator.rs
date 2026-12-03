@@ -289,8 +289,27 @@ fn body(req: &mut tiny_http::Request, limit: u64) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 
+/// A child process that never opens a console window of its own. On Windows a program without
+/// a console (the Magic Mirror app) otherwise gets a new console window, taking the focus, for
+/// every console program it starts (claude, ffmpeg). Does nothing on other systems. Output
+/// that is piped or inherited still arrives.
+pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Windows' process creation flag CREATE_NO_WINDOW (winbase.h).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn has_ffmpeg() -> bool {
-    std::process::Command::new("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    quiet_command("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// Stitch `dir/name_####.png` (from frame `first`) into `dir/name.mp4` with ffmpeg, when it's
@@ -300,7 +319,7 @@ pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32) -> Result<Pat
         return Err("ffmpeg isn't installed (or isn't on PATH)".into());
     }
     let video = dir.join(format!("{name}.mp4"));
-    let ok = std::process::Command::new("ffmpeg")
+    let ok = quiet_command("ffmpeg")
         .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
         .arg(dir.join(format!("{name}_%04d.png")))
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])
@@ -323,7 +342,7 @@ fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
         return;
     }
     let video = format!("{name}.mp4");
-    let ok = std::process::Command::new("ffmpeg")
+    let ok = quiet_command("ffmpeg")
         .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
         .arg(dir.join(format!("{name}_%04d.png")))
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])

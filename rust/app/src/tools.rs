@@ -17,7 +17,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Coordinates are integers and Z is up. A scene has models (voxel volumes, each up to 256 per axis) placed by objects (transforms). Several objects can share one model.
 - Voxel edits use the model's own coordinates: 0..size-1 on each axis. Colours are palette indices 1-255; colour 0 erases.
 - Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
-- To build something new, add_model with a size that fits it, then draw into it. Put its bottom on the ground: position z = size z / 2 plus the ground height that get_scene reports.
+- To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (the lowest z of the scene; 0 in a new scene). To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
 - Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
@@ -50,7 +50,7 @@ pub fn defs() -> Value {
           "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "shapes": { "type": "array", "items": { "type": "object", "properties": {
               "shape": { "type": "string", "enum": ["box", "sphere", "cylinder", "line"] }, "from": vec3("box/line start"), "to": vec3("box/line end"), "center": vec3("sphere centre, or cylinder bottom centre"),
               "radius": { "type": "number" }, "height": { "type": "integer" }, "color": int("Palette index 1-255 (ignored for erase)"), "mode": { "type": "string", "enum": ["set", "add", "paint", "erase"] }, "hollow": { "type": "boolean" } }, "required": ["shape"] } } }, "required": ["model_id", "shapes"] } },
-        { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the model centre. Returns model_id and object_id.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre") }, "required": ["name", "size", "position"] } },
+        { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the CENTRE of the model's box (not its base): the box fills z from position z - floor(size z / 2) to that plus size z - 1, and likewise in x and y. To stand it on the ground use position z = ground_height (from get_scene) + floor(size z / 2), e.g. size z 10 on ground 0: z = 5. Returns model_id, object_id, the box's world_bounds [[min], [max]], its bottom_z and the ground_height before it was added.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre of the model's box; for a model standing on the ground z = ground_height + floor(size z / 2)") }, "required": ["name", "size", "position"] } },
         { "name": "move_object", "description": "Place an object at a position (relative to its parent; usually world). Removes its animation keyframes. rotation_z: 0, 90, 180 or 270 degrees.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id from get_scene"), "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["object_id", "position"] } },
         { "name": "set_object", "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15).", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "move_by": vec3("Voxels to move by"), "rotate": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" }, "layer": { "type": "integer" } }, "required": ["object_id"] } },
         { "name": "list_assets", "description": "The asset library open in the app's Library panel: the user's own folder of reusable .vox pieces, or the starter set when they have chosen it (SimCity-style pieces on a 16-voxel tile grid: terrain and road tiles 16×16, buildings on 16/32 lots, props such as trees, cars, street lights). Optional category or search text. Place pieces from it only when the user asks for them.", "inputSchema": { "type": "object", "properties": { "category": { "type": "string" }, "search": { "type": "string" } } } },
@@ -92,6 +92,25 @@ pub fn text(v: impl Into<Value>) -> Value {
 
 pub fn error(msg: impl std::fmt::Display) -> Value {
     json!({ "content": [{ "type": "text", "text": msg.to_string() }], "isError": true })
+}
+
+/// What add_model tells Claude about where a new model's box is: `position` is its centre (as
+/// MagicaVoxel places models: cell 0 is at position - floor(size / 2)), so the result spells out
+/// the box in the world, its bottom and the ground, and says so when it is under the ground.
+pub fn added_box(size: [i32; 3], position: [i32; 3], ground: i32) -> Value {
+    let lo = [0, 1, 2].map(|i| position[i] - size[i] / 2);
+    let hi = [0, 1, 2].map(|i| lo[i] + size[i] - 1);
+    let mut v = json!({ "world_bounds": [lo, hi], "bottom_z": lo[2], "ground_height": ground });
+    if lo[2] < ground {
+        v["note"] = json!(format!(
+            "The model's bottom (z {}) is {} below the ground (z {ground}): position is the box's centre. To stand it on the ground, move it to z = {} (move_object, or set_object move_by [0, 0, {}]).",
+            lo[2],
+            ground - lo[2],
+            ground + size[2] / 2,
+            ground - lo[2]
+        ));
+    }
+    v
 }
 
 fn v3(v: &Value) -> Option<[f64; 3]> {
@@ -966,6 +985,8 @@ impl SceneTools<'_> {
                 let name = a["name"].as_str().unwrap_or("model").to_string();
                 // add_model stands the model on `at`; position is its centre.
                 let at = [pos[0], pos[1], pos[2] - size[2] / 2];
+                // Where the ground was before the model came (a model put below it moves it).
+                let ground = self.baker.grid.origin[2];
                 self.with_graph(fx, |f| {
                     let n = objects::add_model(f, &[], size, at, time)?;
                     objects::set_name(f, n, &name);
@@ -973,7 +994,11 @@ impl SceneTools<'_> {
                 });
                 let n = self.editor.selected.unwrap_or(-1);
                 let m = self.baker.file.models.len() - 1;
-                Ok(text(json!({ "object_id": n, "model_id": m })))
+                let mut out = json!({ "object_id": n, "model_id": m });
+                for (k, v) in added_box(size, pos, ground).as_object().unwrap() {
+                    out[k] = v.clone();
+                }
+                Ok(text(out))
             }
             "move_object" | "set_object" | "duplicate_object" | "delete_object" | "set_object_animation" => {
                 let id = a["object_id"].as_i64().ok_or("object_id needed")? as i32;
@@ -1278,6 +1303,55 @@ mod tests {
             self.ok("set_palette", json!({ "colors": [{ "index": 200, "hex": "#ff8800" }, { "index": 201, "hex": "#000000" }] }));
             (model_id, object_id)
         }
+    }
+
+    /// add_model's position is the centre of the model's box; the result says where the box
+    /// is, and that it is under the ground when it is (a 10 cube "on the ground" at z 0).
+    #[test]
+    fn add_model_says_where_the_box_is() {
+        assert_eq!(added_box([10, 10, 10], [0, 0, 5], 0), json!({ "world_bounds": [[-5, -5, 0], [4, 4, 9]], "bottom_z": 0, "ground_height": 0 }));
+        // Odd sizes: the centre cell is floor(size / 2) above the bottom.
+        assert_eq!(added_box([9, 9, 21], [0, 0, 10], 0)["world_bounds"], json!([[-4, -4, 0], [4, 4, 20]]));
+        assert_eq!(added_box([1, 1, 1], [3, 4, 5], 5)["world_bounds"], json!([[3, 4, 5], [3, 4, 5]]));
+        // Above the ground (on a roof): no remark.
+        assert!(added_box([4, 4, 4], [0, 0, 30], 0).get("note").is_none());
+        // Centre at the ground: half of it is under, and the note gives the fix.
+        let low = added_box([10, 10, 10], [0, 0, 0], 0);
+        assert_eq!(low["bottom_z"], -5);
+        let note = low["note"].as_str().unwrap();
+        assert!(note.contains("5 below the ground (z 0)") && note.contains("z = 5") && note.contains("move_by [0, 0, 5]"), "{note}");
+        assert!(added_box([10, 10, 10], [0, 0, 2], 3)["note"].as_str().unwrap().contains("z = 8"));
+
+        // The tool itself: the box it reports is where the model's cells are in the world.
+        let mut b = Bench::new();
+        let ground = b.baker.grid.origin[2];
+        let made = b.ok("add_model", json!({ "name": "cube", "size": [10, 10, 10], "position": [40, 40, ground + 5] }));
+        assert_eq!(made["ground_height"], ground);
+        assert_eq!(made["bottom_z"], ground);
+        assert!(made.get("note").is_none());
+        let object = made["object_id"].as_i64().unwrap() as i32;
+        let bounds = magic_prism::scene::node_bounds(&b.baker.file, 0)[&object];
+        assert_eq!(made["world_bounds"], json!([bounds.0, bounds.1]));
+        // What went wrong in the 0.14.0 test: the centre given as the ground's height.
+        let low = b.ok("add_model", json!({ "name": "low", "size": [10, 10, 10], "position": [60, 60, ground] }));
+        assert_eq!(low["bottom_z"], ground - 5);
+        assert_eq!(low["ground_height"], ground);
+        assert!(low["note"].as_str().unwrap().contains("5 below the ground"));
+        let object = low["object_id"].as_i64().unwrap() as i32;
+        let bounds = magic_prism::scene::node_bounds(&b.baker.file, 0)[&object];
+        assert_eq!(low["world_bounds"], json!([bounds.0, bounds.1]));
+    }
+
+    /// The text Claude gets says what position means and where the ground is.
+    #[test]
+    fn the_guide_and_add_model_say_position_is_the_centre() {
+        assert!(GUIDE.contains("position is the CENTRE of the model's box, not its base"));
+        assert!(GUIDE.contains("position z = ground_height + floor(size z / 2)"));
+        let defs = defs();
+        let add = defs.as_array().unwrap().iter().find(|d| d["name"] == "add_model").unwrap();
+        let d = add["description"].as_str().unwrap();
+        assert!(d.contains("CENTRE") && d.contains("not its base") && d.contains("ground_height") && d.contains("world_bounds"));
+        assert!(add["inputSchema"]["properties"]["position"]["description"].as_str().unwrap().contains("centre"));
     }
 
     /// test/assistant.test.ts "builds, animates and undoes as single steps": every tool call is
