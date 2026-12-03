@@ -41,8 +41,12 @@ export function buildMaterialTable(palette: Uint8Array, materials: Map<number, V
     // Media (_media/_cloud) are entered every time; blend uses its _trans.
     out[o + 11] = type === 2 ? num(m, '_trans', num(m, '_alpha', 1)) : type === 5 ? 1 : type === 4 ? num(m, '_trans', num(m, '_alpha', 0)) : 0;
     out[o + 12] = num(m, '_d', 0); // density: absorption in glass, scattering in media
-    // Scattering medium inside the voxels: media types, or blend with a _media_type (e.g. _sss).
-    out[o + 13] = type === 5 || (type === 4 && m?._media_type !== undefined) ? 1 : 0;
+    // What fills the voxel (mirrors rust/src/materials.rs media_kind): 0 absorb, 1 scatter,
+    // 2 emissive, 3 subsurface; glass, blend and cloud only.
+    const named: Record<string, number> = { _absorb: 0, _scatter: 1, _emit: 2, _sss: 3 };
+    const numbered = m?._media !== undefined ? parseInt(m._media, 10) : NaN;
+    const kind = m?._media_type !== undefined && named[m._media_type] !== undefined ? named[m._media_type] : numbered >= 0 && numbered <= 3 ? numbered : type === 5 ? 1 : 0;
+    out[o + 13] = type === 2 || type === 4 || type === 5 ? kind : 0;
     out[o + 14] = num(m, '_g', 0); // phase anisotropy
     out[o + 15] = type === 3 ? num(m, '_ldr', 0) : 0;
     out[o + 15] = 0;

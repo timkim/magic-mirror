@@ -476,7 +476,31 @@ impl MirrorApp {
                 changed = true;
                 done = true;
             }
-            for &(key, label, min, max, def) in material_fields(mat.get("_type").map(|s| s.as_str()).unwrap_or("_diffuse")) {
+            // Glass, blend and cloud: what fills the voxel (MagicaVoxel's Media), and for media
+            // that scatter, which way light tends to go (Phase).
+            let now = mat.get("_type").cloned().unwrap_or_else(|| "_diffuse".into());
+            let tyn = match now.as_str() { "_glass" => 2, "_blend" => 4, "_media" | "_cloud" => 5, _ => 0 };
+            if tyn != 0 {
+                let kind = magic_prism::materials::media_kind(Some(&mat), tyn);
+                let kinds = [("_absorb", "Absorb", "Tints the light passing through by the colour"), ("_scatter", "Scatter", "Light bounces around inside: clouds, smoke, fog"), ("_emit", "Emissive", "The volume glows with the colour"), ("_sss", "Subsurface", "Light enters and spreads under the surface: wax, skin, marble")];
+                ui.label(theme::dim("Media"));
+                let mut pick = kind;
+                egui::ComboBox::from_id_salt("mat-media").selected_text(kinds[kind as usize].1).show_ui(ui, |ui| {
+                    for (k, (_, l, tip)) in kinds.iter().enumerate() {
+                        ui.selectable_value(&mut pick, k as u32, *l).on_hover_text(*tip);
+                    }
+                });
+                ui.end_row();
+                if pick != kind {
+                    mat.insert("_media_type".into(), kinds[pick as usize].0.into());
+                    mat.insert("_media".into(), pick.to_string());
+                    changed = true;
+                    done = true;
+                }
+            }
+            let scatters = tyn != 0 && matches!(magic_prism::materials::media_kind(Some(&mat), tyn), 1 | 3);
+            let extra: &[(&str, &str, f64, f64, f64)] = if scatters { &[("_g", "Phase", -0.9, 0.9, 0.0)] } else { &[] };
+            for &(key, label, min, max, def) in material_fields(&now).iter().chain(extra) {
                 ui.label(theme::dim(label));
                 let mut v: f64 = mat.get(key).and_then(|x| x.parse().ok()).unwrap_or(def);
                 let r = ui.add(egui::Slider::new(&mut v, min..=max).max_decimals(2));
@@ -1396,9 +1420,9 @@ pub fn material_fields(ty: &str) -> &'static [(&'static str, &'static str, f64, 
     match ty {
         "_metal" => &[("_metal", "Metal", 0.0, 1.0, 1.0), ("_rough", "Rough", 0.0, 1.0, 0.1), ("_sp", "Specular", 0.0, 1.0, 0.5)],
         "_glass" => &[("_trans", "Transparent", 0.0, 1.0, 1.0), ("_rough", "Rough", 0.0, 1.0, 0.1), ("_ri", "IOR", 1.0, 3.0, 1.3), ("_d", "Density", 0.0, 1.0, 0.0)],
-        "_emit" => &[("_emit", "Emission", 0.0, 1.0, 0.5), ("_flux", "Power", 0.0, 4.0, 1.0)],
-        "_blend" => &[("_trans", "Transparent", 0.0, 1.0, 0.5), ("_rough", "Rough", 0.0, 1.0, 0.1), ("_metal", "Metal", 0.0, 1.0, 0.0), ("_ri", "IOR", 1.0, 3.0, 1.3), ("_d", "Density", 0.0, 1.0, 0.0)],
-        "_media" | "_cloud" => &[("_d", "Density", 0.0, 1.0, 0.5), ("_g", "Glow", -0.9, 0.9, 0.0)],
+        "_emit" => &[("_emit", "Emission", 0.0, 1.0, 0.5), ("_flux", "Power", 0.0, 4.0, 1.0), ("_ldr", "LDR", 0.0, 1.0, 0.0)],
+        "_blend" => &[("_trans", "Transparent", 0.0, 1.0, 0.5), ("_rough", "Rough", 0.0, 1.0, 0.1), ("_metal", "Metal", 0.0, 1.0, 0.0), ("_sp", "Specular", 0.0, 2.0, 0.5), ("_ri", "IOR", 1.0, 3.0, 1.3), ("_d", "Density", 0.0, 1.0, 0.0)],
+        "_media" | "_cloud" => &[("_d", "Density", 0.0, 1.0, 0.5)],
         _ => &[],
     }
 }
