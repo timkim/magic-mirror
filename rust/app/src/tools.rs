@@ -188,6 +188,38 @@ fn shape_cells(sh: &Value) -> Result<Vec<[i32; 3]>, String> {
     Ok(out)
 }
 
+/// The chain of transforms from the top level down to object `id`.
+pub(crate) fn path_of(file: &magic_prism::vox::VoxFile, id: i32) -> Result<Vec<i32>, String> {
+    // Walk down from the root to find the chain of transforms to this one.
+    fn find(file: &magic_prism::vox::VoxFile, node: i32, target: i32, path: &mut Vec<i32>, depth: u32) -> bool {
+        if depth > 256 {
+            return false;
+        }
+        match file.nodes.get(&node) {
+            Some(Node::Transform { child, .. }) => {
+                if node != 0 {
+                    path.push(node);
+                }
+                if node == target || find(file, *child, target, path, depth + 1) {
+                    return true;
+                }
+                if node != 0 {
+                    path.pop();
+                }
+                false
+            }
+            Some(Node::Group { children, .. }) => children.iter().any(|&c| find(file, c, target, path, depth + 1)),
+            _ => false,
+        }
+    }
+    let mut path = vec![];
+    if id != 0 && find(file, 0, id, &mut path, 0) {
+        Ok(path)
+    } else {
+        Err(format!("No object {id} (see get_scene)"))
+    }
+}
+
 impl MirrorApp {
     /// Run one tool call; the result is MCP's `{content, isError?}`.
     pub fn run_tool(&mut self, name: &str, a: &Value) -> Value {
@@ -242,39 +274,19 @@ impl MirrorApp {
     }
 
     pub(crate) fn object_path(&self, id: i32) -> Result<Vec<i32>, String> {
-        let file = &self.scene.as_ref().unwrap().baker.file;
-        // Walk down from the root to find the chain of transforms to this one.
-        fn find(file: &magic_prism::vox::VoxFile, node: i32, target: i32, path: &mut Vec<i32>, depth: u32) -> bool {
-            if depth > 256 {
-                return false;
-            }
-            match file.nodes.get(&node) {
-                Some(Node::Transform { child, .. }) => {
-                    if node != 0 {
-                        path.push(node);
-                    }
-                    if node == target || find(file, *child, target, path, depth + 1) {
-                        return true;
-                    }
-                    if node != 0 {
-                        path.pop();
-                    }
-                    false
-                }
-                Some(Node::Group { children, .. }) => children.iter().any(|&c| find(file, c, target, path, depth + 1)),
-                _ => false,
-            }
-        }
-        let mut path = vec![];
-        if id != 0 && find(file, 0, id, &mut path, 0) {
-            Ok(path)
-        } else {
-            Err(format!("No object {id} (see get_scene)"))
-        }
+        path_of(&self.scene.as_ref().unwrap().baker.file, id)
     }
 
     fn tool(&mut self, name: &str, a: &Value) -> Result<Value, String> {
         let time = self.time;
+        // The tools that only need the scene, the editor and the settings (SceneTools below).
+        if let Some(s) = self.scene.as_mut() {
+            if let Some(r) = (SceneTools { baker: &mut s.baker, editor: &mut self.editor, settings: &mut self.settings, time }).run(name, a) {
+                let (v, fx) = r?;
+                self.apply_effects(fx);
+                return Ok(v);
+            }
+        }
         match name {
             "get_scene" => Ok(text(self.scene_summary())),
             "list_objects" => {
@@ -348,132 +360,6 @@ impl MirrorApp {
                 let max = a["max_voxels"].as_u64().unwrap_or(5000).min(50000) as usize;
                 Ok(text(json!({ "model_id": id, "size": m.size, "voxel_count": m.voxels.len(), "voxels": m.voxels.iter().take(max).map(|v| [v[0], v[1], v[2], v[3]]).collect::<Vec<_>>(), "truncated": m.voxels.len() > max })))
             }
-            "set_voxels" => {
-                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
-                let cells: Vec<([i32; 3], u8)> = a["voxels"]
-                    .as_array()
-                    .ok_or("voxels needed")?
-                    .iter()
-                    .filter_map(|v| {
-                        let v = v.as_array()?;
-                        Some(([v.first()?.as_i64()? as i32, v.get(1)?.as_i64()? as i32, v.get(2)?.as_i64()? as i32], v.get(3)?.as_i64()?.clamp(0, 255) as u8))
-                    })
-                    .collect();
-                let s = self.scene.as_mut().unwrap();
-                if id >= s.baker.file.models.len() {
-                    return Err(format!("No model {id}"));
-                }
-                let (boxes, n) = self.editor.set_cells(&mut s.baker, id, &cells);
-                self.upload(&boxes);
-                Ok(text(format!("Changed {n} voxels")))
-            }
-            "draw_shapes" => {
-                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
-                let s = self.scene.as_mut().unwrap();
-                let model = s.baker.file.models.get(id).ok_or(format!("No model {id}"))?;
-                let mut cur: std::collections::HashMap<[i32; 3], u8> = model.voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])).collect();
-                let mut cells = vec![];
-                for sh in a["shapes"].as_array().ok_or("shapes needed")? {
-                    let mode = sh["mode"].as_str().unwrap_or("set");
-                    let color = if mode == "erase" { 0 } else { sh["color"].as_i64().unwrap_or(self.editor.color as i64).clamp(1, 255) as u8 };
-                    for p in shape_cells(sh)? {
-                        let filled = cur.get(&p).copied().unwrap_or(0) != 0;
-                        let ok = match mode {
-                            "add" => !filled,
-                            "paint" | "erase" => filled,
-                            _ => true,
-                        };
-                        if ok {
-                            cur.insert(p, color);
-                            cells.push((p, color));
-                        }
-                    }
-                }
-                let (boxes, n) = self.editor.set_cells(&mut s.baker, id, &cells);
-                self.upload(&boxes);
-                Ok(text(format!("Changed {n} voxels")))
-            }
-            "add_model" => {
-                let size = i3(&a["size"]).ok_or("size needed")?.map(|v| v.clamp(1, 256));
-                let pos = i3(&a["position"]).ok_or("position needed")?;
-                let name = a["name"].as_str().unwrap_or("model").to_string();
-                // add_model stands the model on `at`; position is its centre.
-                let at = [pos[0], pos[1], pos[2] - size[2] / 2];
-                self.with_graph(true, |f, _, _| {
-                    let n = objects::add_model(f, &[], size, at, time)?;
-                    objects::set_name(f, n, &name);
-                    Some(n)
-                });
-                let n = self.editor.selected.unwrap_or(-1);
-                let m = self.scene.as_ref().unwrap().baker.file.models.len() - 1;
-                Ok(text(json!({ "object_id": n, "model_id": m })))
-            }
-            "move_object" | "set_object" | "duplicate_object" | "delete_object" | "set_object_animation" => {
-                let id = a["object_id"].as_i64().ok_or("object_id needed")? as i32;
-                let path = self.object_path(id)?;
-                let mut result = json!({ "object_id": id });
-                let a = a.clone();
-                let mut new_id = None;
-                self.with_graph(true, |f, _, _| {
-                    match name {
-                        "move_object" => {
-                            let pos = i3(&a["position"]).unwrap_or([0; 3]);
-                            objects::set_position(f, id, pos, a["rotation_z"].as_f64().map(rot_z));
-                        }
-                        "set_object" => {
-                            if let Some(d) = i3(&a["move_by"]) {
-                                objects::translate_all(f, &path, d, time);
-                            }
-                            if let Some(q) = a["rotate"].as_i64() {
-                                objects::rotate_z(f, id, q as i32);
-                            }
-                            if let Some(n) = a["name"].as_str() {
-                                objects::set_name(f, id, n);
-                            }
-                            if let Some(h) = a["hidden"].as_bool() {
-                                objects::set_hidden(f, id, h);
-                            }
-                            if let Some(l) = a["layer"].as_i64() {
-                                objects::set_layer(f, id, l as i32);
-                            }
-                        }
-                        "duplicate_object" => {
-                            let copy = objects::duplicate(f, &path)?;
-                            let b = magic_prism::scene::node_bounds(f, time);
-                            let w = b.get(&id).map(|(lo, hi)| hi[0] - lo[0] + 2).unwrap_or(1);
-                            let off = i3(&a["offset"]).unwrap_or([w, 0, 0]);
-                            let mut cp = path.clone();
-                            *cp.last_mut().unwrap() = copy;
-                            objects::translate_all(f, &cp, off, time);
-                            new_id = Some(copy);
-                            return Some(copy);
-                        }
-                        "delete_object" => objects::delete(f, &path),
-                        _ => {
-                            let keys: Vec<(i32, [i32; 3], Option<Rot3>)> = a["keyframes"]
-                                .as_array()
-                                .map(|k| k.iter().filter_map(|k| Some((k["frame"].as_i64()? as i32, i3(&k["position"])?, k["rotation_z"].as_f64().map(rot_z)))).collect())
-                                .unwrap_or_default();
-                            objects::set_animation(f, id, &keys);
-                            for k in a["keyframes"].as_array().into_iter().flatten() {
-                                if let (Some(fr), Some(e)) = (k["frame"].as_i64(), k["ease"].as_str()) {
-                                    objects::set_key_ease(f, id, fr as i32, e);
-                                }
-                            }
-                        }
-                    }
-                    Some(id)
-                });
-                if name == "delete_object" {
-                    self.editor.select_only(None);
-                }
-                if let Some(n) = new_id {
-                    result = json!({ "object_id": n });
-                }
-                let frames = animation_length(&self.scene.as_ref().unwrap().baker.file);
-                self.scene.as_mut().unwrap().frames = frames;
-                Ok(text(result))
-            }
             "resize_model" => {
                 let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
                 let size = i3(&a["size"]).ok_or("size needed")?;
@@ -494,6 +380,7 @@ impl MirrorApp {
                 let id = a["layer_id"].as_i64().ok_or("layer_id needed")? as i32;
                 let s = self.scene.as_mut().unwrap();
                 let file = &mut s.baker.file;
+                let before = crate::edit::layer_state(file);
                 if !file.layers.iter().any(|l| l.0 == id) {
                     file.layers.push((id, Default::default()));
                 }
@@ -506,23 +393,9 @@ impl MirrorApp {
                 if let Some(h) = a["hidden"].as_bool() {
                     self.set_layer_hidden(id, h);
                 }
+                let after = crate::edit::layer_state(&self.scene.as_ref().unwrap().baker.file);
+                self.editor.push_layers(before, after);
                 Ok(text("Done"))
-            }
-            "set_palette" => {
-                let s = self.scene.as_mut().unwrap();
-                let mut n = 0;
-                for c in a["colors"].as_array().ok_or("colors needed")? {
-                    let i = c["index"].as_u64().unwrap_or(0) as usize;
-                    let h = c["hex"].as_str().unwrap_or("").trim_start_matches('#');
-                    if !(1..=255).contains(&i) || h.len() != 6 {
-                        continue;
-                    }
-                    let p = |k: usize| u8::from_str_radix(&h[k..k + 2], 16).unwrap_or(0);
-                    s.baker.file.palette[i] = [p(0), p(2), p(4), 255];
-                    n += 1;
-                }
-                self.palette_changed();
-                Ok(text(format!("Set {n} colours")))
             }
             "set_material" => {
                 let i = a["index"].as_u64().filter(|i| (1..=255).contains(i)).ok_or("index 1-255 needed")? as usize;
@@ -566,15 +439,6 @@ impl MirrorApp {
                 }
                 Ok(text(Value::Array(out)))
             }
-            "set_settings" => {
-                let values = a["values"].as_object().ok_or("values needed")?;
-                for (k, v) in values {
-                    self.settings.set(k, v.clone());
-                }
-                self.changed();
-                self.image_dirty = true;
-                Ok(text(format!("Set {} settings", values.len())))
-            }
             "set_lights" => {
                 if let Some(given) = a["lights"].as_array() {
                     let mut lights = vec![];
@@ -594,37 +458,6 @@ impl MirrorApp {
                 self.image_dirty = true;
                 let now = magic_prism::lights::from_settings(&self.settings);
                 Ok(text(format!("Lights layer {}; {} light(s): {}", if magic_prism::lights::layer_on(&self.settings) { "on" } else { "off" }, now.len(), serde_json::to_string(&now).unwrap_or_default())))
-            }
-            "set_camera_keyframes" => {
-                let replace = a["replace"].as_bool().unwrap_or(true);
-                let mut keys = if replace { vec![] } else { self.camera_keys() };
-                let s = &self.settings;
-                let mut prev = json!({ "target": s.vec("cam.target", [0.0; 3]), "yaw": s.num("cam.yaw", -135.0), "pitch": s.num("cam.pitch", 30.0), "roll": s.num("cam.roll", 0.0), "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0) });
-                let mut given: Vec<Value> = a["keyframes"].as_array().cloned().unwrap_or_default();
-                given.sort_by_key(|k| k["frame"].as_i64().unwrap_or(0));
-                for k in given {
-                    let mut key = prev.clone();
-                    key["frame"] = k["frame"].clone();
-                    for (from, to) in [("target", "target"), ("yaw", "yaw"), ("pitch", "pitch"), ("roll", "roll"), ("distance", "distance"), ("fov", "fov"), ("ortho_size", "orthoSize"), ("ease", "ease")] {
-                        if !k[from].is_null() {
-                            key[to] = k[from].clone();
-                        }
-                    }
-                    keys.retain(|x| x["frame"] != key["frame"]);
-                    prev = key.clone();
-                    prev.as_object_mut().unwrap().remove("ease");
-                    keys.push(key);
-                }
-                keys.sort_by_key(|k| k["frame"].as_i64().unwrap_or(0));
-                let n = keys.len();
-                self.settings.set("cam.keys", json!(Value::Array(keys).to_string()));
-                if let Some(e) = a["end_frame"].as_i64() {
-                    self.settings.set("anim.end", json!(e));
-                }
-                self.keys_dirty = true;
-                magic_prism::settings::apply_camera_keys(&mut self.settings, self.time as f64);
-                self.changed();
-                Ok(text(format!("{n} camera keys; the timeline ends at frame {}", self.timeline_end())))
             }
             "group_objects" => {
                 let ids: Vec<i32> = a["object_ids"].as_array().ok_or("object_ids needed")?.iter().filter_map(|x| x.as_i64()).map(|x| x as i32).collect();
@@ -969,6 +802,8 @@ impl MirrorApp {
         // Back to the Render view's size (it starts over).
         self.renderer.resize(w, h);
         self.changed();
+        // The assistant column shows it under the tool call.
+        self.assistant.shot = Some((pw, ph, px));
         use base64::Engine;
         Ok(json!({ "content": [
             { "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" },
@@ -976,6 +811,301 @@ impl MirrorApp {
         ] }))
     }
 }
+
+/// What a scene tool changed, for the app to show (`MirrorApp::apply_effects`).
+#[derive(Default)]
+pub struct Effects {
+    /// Grid regions to upload.
+    pub boxes: Vec<magic_prism::scene::GridBox>,
+    /// Objects were added, removed, moved or keyed.
+    pub graph: bool,
+    pub palette: bool,
+    /// The camera keys changed.
+    pub keys: bool,
+    /// Settings changed: the render starts over...
+    pub changed: bool,
+    /// ...and the image settings may have too.
+    pub image: bool,
+}
+
+/// The parts of the app that the scene-changing tools work on. They run on these alone, so the
+/// tests can run them without the window or a GPU; `MirrorApp::tool` then shows what changed.
+pub struct SceneTools<'a> {
+    pub baker: &'a mut magic_prism::scene::SceneBaker,
+    pub editor: &'a mut crate::edit::Editor,
+    pub settings: &'a mut magic_prism::settings::Snapshot,
+    /// The frame shown.
+    pub time: i32,
+}
+
+/// Camera keyframes (the `cam.keys` setting), sorted by frame.
+fn camera_keys(settings: &magic_prism::settings::Snapshot) -> Vec<Value> {
+    let mut keys: Vec<Value> = serde_json::from_str(&settings.string("cam.keys", "[]")).unwrap_or_default();
+    keys.retain(|k| k["frame"].as_f64().is_some());
+    keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
+    keys
+}
+
+impl SceneTools<'_> {
+    /// Run `name` if it is one of these tools (None otherwise): the result and what to refresh.
+    pub fn run(&mut self, name: &str, a: &Value) -> Option<Result<(Value, Effects), String>> {
+        let scene_tool = matches!(name, "set_voxels" | "draw_shapes" | "add_model" | "move_object" | "set_object" | "duplicate_object" | "delete_object" | "set_object_animation" | "set_palette" | "set_settings" | "set_camera_keyframes");
+        scene_tool.then(|| {
+            let mut fx = Effects::default();
+            self.tool(name, a, &mut fx).map(|v| (v, fx))
+        })
+    }
+
+    /// Change the scene graph as one undo step; `f` returns what to select (None keeps it).
+    fn with_graph(&mut self, fx: &mut Effects, f: impl FnOnce(&mut magic_prism::vox::VoxFile) -> Option<i32>) {
+        let snap = self.editor.snapshot(&self.baker.file);
+        let select = f(&mut self.baker.file);
+        self.editor.commit_graph(snap, &self.baker.file);
+        if let Some(n) = select {
+            self.editor.select_only(Some(n));
+        }
+        fx.graph = true;
+    }
+
+    fn tool(&mut self, name: &str, a: &Value, fx: &mut Effects) -> Result<Value, String> {
+        let time = self.time;
+        match name {
+            "set_voxels" => {
+                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
+                let cells: Vec<([i32; 3], u8)> = a["voxels"]
+                    .as_array()
+                    .ok_or("voxels needed")?
+                    .iter()
+                    .filter_map(|v| {
+                        let v = v.as_array()?;
+                        Some(([v.first()?.as_i64()? as i32, v.get(1)?.as_i64()? as i32, v.get(2)?.as_i64()? as i32], v.get(3)?.as_i64()?.clamp(0, 255) as u8))
+                    })
+                    .collect();
+                if id >= self.baker.file.models.len() {
+                    return Err(format!("No model {id}"));
+                }
+                let (boxes, n) = self.editor.set_cells(self.baker, id, &cells);
+                fx.boxes = boxes;
+                Ok(text(format!("Changed {n} voxels")))
+            }
+            "draw_shapes" => {
+                let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
+                let model = self.baker.file.models.get(id).ok_or(format!("No model {id}"))?;
+                let mut cur: std::collections::HashMap<[i32; 3], u8> = model.voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])).collect();
+                let mut cells = vec![];
+                for sh in a["shapes"].as_array().ok_or("shapes needed")? {
+                    let mode = sh["mode"].as_str().unwrap_or("set");
+                    let color = if mode == "erase" { 0 } else { sh["color"].as_i64().unwrap_or(self.editor.color as i64).clamp(1, 255) as u8 };
+                    for p in shape_cells(sh)? {
+                        let filled = cur.get(&p).copied().unwrap_or(0) != 0;
+                        let ok = match mode {
+                            "add" => !filled,
+                            "paint" | "erase" => filled,
+                            _ => true,
+                        };
+                        if ok {
+                            cur.insert(p, color);
+                            cells.push((p, color));
+                        }
+                    }
+                }
+                let (boxes, n) = self.editor.set_cells(self.baker, id, &cells);
+                fx.boxes = boxes;
+                Ok(text(format!("Changed {n} voxels")))
+            }
+            "add_model" => {
+                let size = i3(&a["size"]).ok_or("size needed")?.map(|v| v.clamp(1, 256));
+                let pos = i3(&a["position"]).ok_or("position needed")?;
+                let name = a["name"].as_str().unwrap_or("model").to_string();
+                // add_model stands the model on `at`; position is its centre.
+                let at = [pos[0], pos[1], pos[2] - size[2] / 2];
+                self.with_graph(fx, |f| {
+                    let n = objects::add_model(f, &[], size, at, time)?;
+                    objects::set_name(f, n, &name);
+                    Some(n)
+                });
+                let n = self.editor.selected.unwrap_or(-1);
+                let m = self.baker.file.models.len() - 1;
+                Ok(text(json!({ "object_id": n, "model_id": m })))
+            }
+            "move_object" | "set_object" | "duplicate_object" | "delete_object" | "set_object_animation" => {
+                let id = a["object_id"].as_i64().ok_or("object_id needed")? as i32;
+                let path = path_of(&self.baker.file, id)?;
+                let mut result = json!({ "object_id": id });
+                let mut new_id = None;
+                self.with_graph(fx, |f| {
+                    match name {
+                        "move_object" => {
+                            let pos = i3(&a["position"]).unwrap_or([0; 3]);
+                            objects::set_position(f, id, pos, a["rotation_z"].as_f64().map(rot_z));
+                        }
+                        "set_object" => {
+                            if let Some(d) = i3(&a["move_by"]) {
+                                objects::translate_all(f, &path, d, time);
+                            }
+                            if let Some(q) = a["rotate"].as_i64() {
+                                objects::rotate_z(f, id, q as i32);
+                            }
+                            if let Some(n) = a["name"].as_str() {
+                                objects::set_name(f, id, n);
+                            }
+                            if let Some(h) = a["hidden"].as_bool() {
+                                objects::set_hidden(f, id, h);
+                            }
+                            if let Some(l) = a["layer"].as_i64() {
+                                objects::set_layer(f, id, l as i32);
+                            }
+                        }
+                        "duplicate_object" => {
+                            let copy = objects::duplicate(f, &path)?;
+                            let b = magic_prism::scene::node_bounds(f, time);
+                            let w = b.get(&id).map(|(lo, hi)| hi[0] - lo[0] + 2).unwrap_or(1);
+                            let off = i3(&a["offset"]).unwrap_or([w, 0, 0]);
+                            let mut cp = path.clone();
+                            *cp.last_mut().unwrap() = copy;
+                            objects::translate_all(f, &cp, off, time);
+                            new_id = Some(copy);
+                            return Some(copy);
+                        }
+                        "delete_object" => objects::delete(f, &path),
+                        _ => {
+                            let keys: Vec<(i32, [i32; 3], Option<Rot3>)> = a["keyframes"]
+                                .as_array()
+                                .map(|k| k.iter().filter_map(|k| Some((k["frame"].as_i64()? as i32, i3(&k["position"])?, k["rotation_z"].as_f64().map(rot_z)))).collect())
+                                .unwrap_or_default();
+                            objects::set_animation(f, id, &keys);
+                            for k in a["keyframes"].as_array().into_iter().flatten() {
+                                if let (Some(fr), Some(e)) = (k["frame"].as_i64(), k["ease"].as_str()) {
+                                    objects::set_key_ease(f, id, fr as i32, e);
+                                }
+                            }
+                        }
+                    }
+                    Some(id)
+                });
+                if name == "delete_object" {
+                    self.editor.select_only(None);
+                }
+                if let Some(n) = new_id {
+                    result = json!({ "object_id": n });
+                }
+                Ok(text(result))
+            }
+            "set_palette" => {
+                // One undo step for all the colours; each keeps its material.
+                let len = self.editor.undo_len();
+                let mut n = 0;
+                for c in a["colors"].as_array().ok_or("colors needed")? {
+                    let i = c["index"].as_u64().unwrap_or(0) as usize;
+                    let h = c["hex"].as_str().unwrap_or("").trim_start_matches('#');
+                    if !(1..=255).contains(&i) || h.len() != 6 || !h.is_ascii() {
+                        continue;
+                    }
+                    let p = |k: usize| u8::from_str_radix(&h[k..k + 2], 16).unwrap_or(0);
+                    let material = self.baker.file.materials.get(&(i as i32)).cloned();
+                    self.editor.seal_palette();
+                    self.editor.set_palette(&mut self.baker.file, i, [p(0), p(2), p(4), 255], material);
+                    n += 1;
+                }
+                self.editor.seal_palette();
+                self.editor.join_since(len);
+                fx.palette = true;
+                Ok(text(format!("Set {n} colours")))
+            }
+            "set_settings" => {
+                let values = a["values"].as_object().ok_or("values needed")?;
+                let before: crate::edit::SettingValues = values.keys().map(|k| (k.clone(), self.settings.0.get(k).cloned())).collect();
+                for (k, v) in values {
+                    self.settings.set(k, v.clone());
+                }
+                self.editor.push_settings(before, values.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect());
+                fx.changed = true;
+                fx.image = true;
+                Ok(text(format!("Set {} settings", values.len())))
+            }
+            "set_camera_keyframes" => {
+                let replace = a["replace"].as_bool().unwrap_or(true);
+                let mut keys = if replace { vec![] } else { camera_keys(self.settings) };
+                let s = &self.settings;
+                let mut prev = json!({ "target": s.vec("cam.target", [0.0; 3]), "yaw": s.num("cam.yaw", -135.0), "pitch": s.num("cam.pitch", 30.0), "roll": s.num("cam.roll", 0.0), "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0) });
+                let mut given: Vec<Value> = a["keyframes"].as_array().cloned().unwrap_or_default();
+                given.sort_by_key(|k| k["frame"].as_i64().unwrap_or(0));
+                for k in given {
+                    let mut key = prev.clone();
+                    key["frame"] = k["frame"].clone();
+                    for (from, to) in [("target", "target"), ("yaw", "yaw"), ("pitch", "pitch"), ("roll", "roll"), ("distance", "distance"), ("fov", "fov"), ("ortho_size", "orthoSize"), ("ease", "ease")] {
+                        if !k[from].is_null() {
+                            key[to] = k[from].clone();
+                        }
+                    }
+                    keys.retain(|x| x["frame"] != key["frame"]);
+                    prev = key.clone();
+                    prev.as_object_mut().unwrap().remove("ease");
+                    keys.push(key);
+                }
+                keys.sort_by_key(|k| k["frame"].as_i64().unwrap_or(0));
+                let n = keys.len();
+                // The keys and the timeline's end are one undo step.
+                let len = self.editor.undo_len();
+                let before = self.settings.string("cam.keys", "[]");
+                let after = Value::Array(keys).to_string();
+                self.settings.set("cam.keys", json!(after.clone()));
+                self.editor.push_camera_keys(before, after);
+                if let Some(e) = a["end_frame"].as_i64() {
+                    let before = self.settings.0.get("anim.end").cloned();
+                    self.settings.set("anim.end", json!(e));
+                    self.editor.push_settings(vec![("anim.end".into(), before)], vec![("anim.end".into(), Some(json!(e)))]);
+                }
+                self.editor.join_since(len);
+                fx.keys = true;
+                fx.changed = true;
+                magic_prism::settings::apply_camera_keys(self.settings, self.time as f64);
+                Ok(text(format!("{n} camera keys; the timeline ends at frame {}", self.timeline_end())))
+            }
+            _ => Err(format!("Unknown tool {name}")),
+        }
+    }
+
+    /// The timeline's last frame (as `MirrorApp::timeline_end`).
+    fn timeline_end(&self) -> i32 {
+        let set = self.settings.num("anim.end", 0.0) as i32;
+        if set > 0 {
+            return set;
+        }
+        let last_key = camera_keys(self.settings).iter().filter_map(|k| k["frame"].as_f64()).fold(0.0, f64::max) as i32;
+        animation_length(&self.baker.file).max(last_key)
+    }
+}
+
+impl MirrorApp {
+    /// Show what a scene tool changed.
+    fn apply_effects(&mut self, fx: Effects) {
+        self.upload(&fx.boxes);
+        if fx.graph {
+            self.graph_changed(true);
+            if let Some(s) = &mut self.scene {
+                s.frames = animation_length(&s.baker.file);
+            }
+        }
+        if fx.palette {
+            self.palette_changed();
+        }
+        if fx.keys {
+            self.keys_dirty = true;
+        }
+        if fx.image {
+            self.image_dirty = true;
+        }
+        if fx.changed {
+            self.changed();
+        }
+    }
+}
+
+/// The small .vox writer the tests build their scenes with.
+#[cfg(test)]
+#[path = "../../tests/support/mod.rs"]
+mod support;
 
 #[cfg(test)]
 mod tests {
@@ -992,5 +1122,283 @@ mod tests {
         let c = shape_cells(&json!({ "shape": "cylinder", "center": [0, 0, 0], "radius": 1, "height": 3 })).unwrap();
         assert_eq!(c.iter().map(|p| p[2]).max(), Some(2));
         assert!(defs().as_array().unwrap().iter().all(|d| d["name"].is_string() && d["inputSchema"].is_object()));
+    }
+
+    // ---- The scene tools without the window (test/assistant.test.ts) ----
+
+    use super::support;
+    use crate::edit::{Editor, ReplyState, Undone};
+    use magic_prism::scene::SceneBaker;
+    use magic_prism::settings::Snapshot;
+
+    /// The scene, editor and settings the tools work on, standing in for the app.
+    struct Bench {
+        baker: SceneBaker,
+        editor: Editor,
+        settings: Snapshot,
+        time: i32,
+    }
+
+    impl Bench {
+        /// A scene with one small model ("seed", object 2, model 0, colour 3).
+        fn new() -> Self {
+            let bytes = support::write_vox(&support::SceneSpec { objects: vec![support::Obj { name: "seed", size: [2, 2, 2], voxels: vec![[0, 0, 0, 3]], ..Default::default() }], ..Default::default() });
+            Bench { baker: SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap(), editor: Editor::new(), settings: crate::schema::defaults(), time: 0 }
+        }
+
+        /// What the app does after an object change (`MirrorApp::graph_changed`).
+        fn placed(&mut self) {
+            if self.baker.reposition().is_none() {
+                self.baker = SceneBaker::new(self.baker.file.clone(), self.time).unwrap();
+            }
+            self.editor.sync_editing(&self.baker);
+        }
+
+        /// Run a scene tool as `MirrorApp::tool` does.
+        fn run(&mut self, name: &str, a: Value) -> Result<(Value, Effects), String> {
+            let r = (SceneTools { baker: &mut self.baker, editor: &mut self.editor, settings: &mut self.settings, time: self.time }).run(name, &a).unwrap_or_else(|| panic!("{name} isn't a scene tool"));
+            if matches!(&r, Ok((_, fx)) if fx.graph) {
+                self.placed();
+            }
+            r
+        }
+
+        fn ok(&mut self, name: &str, a: Value) -> Value {
+            let (v, _) = self.run(name, a).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let t = v["content"][0]["text"].as_str().unwrap();
+            serde_json::from_str(t).unwrap_or_else(|_| json!(t))
+        }
+
+        /// What the app does with an undone or redone step (`MirrorApp::undone`).
+        fn show(&mut self, r: Undone) {
+            match r {
+                Undone::Multi(all) => all.into_iter().for_each(|r| self.show(r)),
+                Undone::Graph => {
+                    // A model changed in place, or a whole reply was undone: rebuild (`regrid`).
+                    if std::mem::take(&mut self.editor.model_replaced) {
+                        self.baker = SceneBaker::new(self.baker.file.clone(), self.time).unwrap();
+                    }
+                    self.placed();
+                }
+                Undone::CameraKeys(t) => self.settings.set("cam.keys", json!(t)),
+                Undone::Settings(values) => {
+                    for (k, v) in values {
+                        match v {
+                            Some(v) => self.settings.set(&k, v),
+                            None => {
+                                self.settings.0.remove(&k);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn undo(&mut self) {
+            let r = self.editor.undo(&mut self.baker);
+            self.show(r);
+        }
+
+        fn redo(&mut self) {
+            let r = self.editor.redo(&mut self.baker);
+            self.show(r);
+        }
+
+        fn colours_in_use(&self) -> Vec<u8> {
+            let mut c: Vec<u8> = self.baker.file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect();
+            c.sort();
+            c.dedup();
+            c
+        }
+
+        fn camera_keys(&self) -> usize {
+            camera_keys(&self.settings).len()
+        }
+
+        /// The steps the web test's chat makes: a tower, drawn, animated, a setting and colours.
+        fn build_tower(&mut self) -> (i64, i64) {
+            let made = self.ok("add_model", json!({ "name": "tower", "size": [9, 9, 20], "position": [0, 0, 10] }));
+            let (model_id, object_id) = (made["model_id"].as_i64().unwrap(), made["object_id"].as_i64().unwrap());
+            let shapes = json!([
+                { "shape": "cylinder", "center": [4, 4, 0], "radius": 4, "height": 18, "color": 10, "hollow": true },
+                { "shape": "sphere", "center": [4, 4, 18], "radius": 3, "color": 20, "mode": "add" },
+                { "shape": "box", "from": [0, 0, 0], "to": [8, 8, 0], "color": 30 },
+            ]);
+            self.ok("draw_shapes", json!({ "model_id": model_id, "shapes": shapes }));
+            self.ok("set_object_animation", json!({ "object_id": object_id, "keyframes": [{ "frame": 0, "position": [0, 0, 10] }, { "frame": 20, "position": [30, 0, 10] }] }));
+            self.ok("set_settings", json!({ "values": { "cam.yaw": 12, "nope.key": 1 } }));
+            self.ok("set_palette", json!({ "colors": [{ "index": 200, "hex": "#ff8800" }, { "index": 201, "hex": "#000000" }] }));
+            (model_id, object_id)
+        }
+    }
+
+    /// test/assistant.test.ts "builds, animates and undoes as single steps": every tool call is
+    /// one undo step, and undoing them all leaves the scene as it was.
+    #[test]
+    fn builds_animates_and_undoes_as_single_steps() {
+        let mut b = Bench::new();
+        let before_yaw = b.settings.0.get("cam.yaw").cloned();
+        let before_colour = b.baker.file.palette[200];
+        let nodes = b.baker.file.nodes.len();
+
+        let made = b.ok("add_model", json!({ "name": "tower", "size": [9, 9, 20], "position": [0, 0, 10] }));
+        let (model_id, object_id) = (made["model_id"].as_u64().unwrap() as usize, made["object_id"].as_i64().unwrap() as i32);
+        assert_eq!(b.editor.undo_len(), 1);
+        assert_eq!(model_id, 1);
+        assert_eq!(b.baker.file.models[model_id].size, [9, 9, 20]);
+        assert_eq!(crate::edit::name_of(&b.baker.file, object_id), "tower");
+        assert_eq!(path_of(&b.baker.file, object_id), Ok(vec![object_id]));
+
+        let (drawn, fx) = b.run("draw_shapes", json!({ "model_id": model_id, "shapes": [
+            { "shape": "cylinder", "center": [4, 4, 0], "radius": 4, "height": 18, "color": 10, "hollow": true },
+            { "shape": "sphere", "center": [4, 4, 18], "radius": 3, "color": 20, "mode": "add" },
+            { "shape": "box", "from": [0, 0, 0], "to": [8, 8, 0], "color": 30 },
+        ] })).unwrap();
+        let said = drawn["content"][0]["text"].as_str().unwrap();
+        let changed: usize = said.strip_prefix("Changed ").and_then(|t| t.strip_suffix(" voxels")).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(changed, b.baker.file.models[model_id].voxels.len());
+        assert!(changed > 81 && !fx.boxes.is_empty() && !fx.graph);
+        assert_eq!(b.editor.undo_len(), 2);
+        assert_eq!(b.colours_in_use(), vec![3, 10, 20, 30]);
+        // The voxels are in the world too (the grid the renderer draws).
+        assert_eq!(b.baker.grid.voxel_count as usize, changed + 1);
+
+        b.ok("set_object_animation", json!({ "object_id": object_id, "keyframes": [{ "frame": 0, "position": [0, 0, 10] }, { "frame": 20, "position": [30, 0, 10] }] }));
+        assert_eq!(animation_length(&b.baker.file), 20);
+        let (_, fx) = b.run("set_settings", json!({ "values": { "cam.yaw": 12, "nope.key": 1 } })).unwrap();
+        assert!(fx.changed && fx.image);
+        assert_eq!(b.settings.num("cam.yaw", 0.0), 12.0);
+        let (_, fx) = b.run("set_palette", json!({ "colors": [{ "index": 200, "hex": "#ff8800" }, { "index": 201, "hex": "#000000" }, { "index": 0, "hex": "#ffffff" }, { "index": 5, "hex": "#fff" }] })).unwrap();
+        assert!(fx.palette);
+        assert_eq!(b.baker.file.palette[200], [255, 136, 0, 255]);
+        assert_eq!(b.baker.file.palette[201], [0, 0, 0, 255]);
+        assert_eq!(b.editor.undo_len(), 5, "five tool calls, five undo steps");
+
+        for _ in 0..5 {
+            b.undo();
+        }
+        assert!(!b.editor.can_undo());
+        assert_eq!(b.baker.file.models.len(), 1);
+        assert_eq!(b.baker.file.nodes.len(), nodes);
+        assert_eq!(b.baker.file.palette[200], before_colour);
+        assert_eq!(b.settings.0.get("cam.yaw").cloned(), before_yaw);
+        assert!(!b.settings.0.contains_key("nope.key"));
+        assert_eq!(animation_length(&b.baker.file), 0);
+        assert_eq!(b.baker.grid.voxel_count, 1);
+        // And redo builds it all again.
+        for _ in 0..5 {
+            b.redo();
+        }
+        assert_eq!(b.colours_in_use(), vec![3, 10, 20, 30]);
+        assert_eq!(b.baker.grid.voxel_count as usize, changed + 1);
+        assert_eq!(b.settings.num("cam.yaw", 0.0), 12.0);
+        assert_eq!(b.baker.file.palette[200], [255, 136, 0, 255]);
+    }
+
+    /// test/assistant.test.ts "animates the camera": missing values carry over, the keys drive
+    /// the camera, and the keys with the timeline's end are one undo step.
+    #[test]
+    fn animates_the_camera() {
+        let mut b = Bench::new();
+        b.ok("add_model", json!({ "name": "m", "size": [4, 4, 4], "position": [0, 0, 2] }));
+        let (said, fx) = b.run("set_camera_keyframes", json!({ "keyframes": [
+            { "frame": 0, "target": [0, 0, 2], "yaw": 0, "pitch": 20, "distance": 50, "ease": "linear" },
+            { "frame": 120, "yaw": 360 },
+        ], "end_frame": 119 })).unwrap();
+        assert!(fx.keys && fx.changed);
+        assert_eq!(said["content"][0]["text"], "2 camera keys; the timeline ends at frame 119");
+        assert_eq!(b.camera_keys(), 2);
+        magic_prism::settings::apply_camera_keys(&mut b.settings, 30.0);
+        assert!((b.settings.num("cam.yaw", 0.0) - 90.0).abs() < 1e-6);
+        assert_eq!(b.settings.num("cam.pitch", 0.0), 20.0, "carried over from the first key");
+        assert_eq!(b.editor.undo_len(), 2);
+        b.undo();
+        assert_eq!(b.camera_keys(), 0);
+        assert_ne!(b.settings.num("anim.end", 0.0), 119.0);
+        b.redo();
+        assert_eq!(b.camera_keys(), 2);
+        assert_eq!(b.settings.num("anim.end", 0.0), 119.0);
+        // Adding to the keys instead of replacing them.
+        b.ok("set_camera_keyframes", json!({ "keyframes": [{ "frame": 60, "yaw": 100 }], "replace": false }));
+        assert_eq!(b.camera_keys(), 3);
+        b.undo();
+        b.undo();
+        b.undo();
+        assert_eq!(b.camera_keys(), 0);
+        assert_eq!(b.baker.file.models.len(), 1);
+    }
+
+    /// "Undo this reply" over real tool calls: a whole reply goes in one undo and comes back in
+    /// one redo, and the user's own edit before it stays.
+    #[test]
+    fn a_whole_reply_of_tool_calls_undoes_as_one() {
+        let mut b = Bench::new();
+        b.ok("set_voxels", json!({ "model_id": 0, "voxels": [[1, 1, 1, 7]] })); // the user's own edit
+        let from = b.editor.undo_len();
+        let (model_id, object_id) = b.build_tower();
+        b.ok("set_camera_keyframes", json!({ "keyframes": [{ "frame": 0, "yaw": 0 }, { "frame": 40, "yaw": 90 }] }));
+        b.ok("duplicate_object", json!({ "object_id": object_id, "offset": [20, 0, 0] }));
+        assert_eq!(b.editor.undo_len(), from + 7);
+        assert!(b.editor.tag_reply(from, 1));
+        assert_eq!(b.editor.undo_len(), from + 7, "still seven steps for Ctrl+Z");
+        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Ready);
+        let built = (b.baker.file.models.len(), b.baker.grid.voxel_count);
+        assert_eq!(built.0, 3);
+
+        assert!(b.editor.group_reply(1));
+        b.undo();
+        assert_eq!(b.editor.undo_len(), from);
+        assert_eq!(b.baker.file.models.len(), 1);
+        assert_eq!(b.colours_in_use(), vec![3, 7]);
+        assert_eq!(b.baker.grid.voxel_count, 2);
+        assert_eq!(b.camera_keys(), 0);
+        assert!(!b.settings.0.contains_key("nope.key"));
+        assert_ne!(b.baker.file.palette[200], [255, 136, 0, 255]);
+        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Undone);
+
+        b.redo();
+        assert_eq!((b.baker.file.models.len(), b.baker.grid.voxel_count), built);
+        assert_eq!(b.baker.file.models[model_id as usize].size, [9, 9, 20]);
+        assert_eq!(b.camera_keys(), 2);
+        assert_eq!(b.baker.file.palette[200], [255, 136, 0, 255]);
+        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Ready);
+        // An edit of the user's own on top: the reply is no longer offered.
+        b.ok("set_voxels", json!({ "model_id": 0, "voxels": [[1, 1, 0, 8]] }));
+        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Buried);
+        assert!(!b.editor.group_reply(1));
+    }
+
+    /// The other scene tools: one step each, with errors that change nothing.
+    #[test]
+    fn object_tools_are_single_steps() {
+        let mut b = Bench::new();
+        assert!(b.run("set_voxels", json!({ "model_id": 9, "voxels": [[0, 0, 0, 1]] })).is_err());
+        assert!(b.run("move_object", json!({ "object_id": 99, "position": [0, 0, 0] })).is_err());
+        assert!(b.run("draw_shapes", json!({ "model_id": 0, "shapes": [{ "shape": "blob" }] })).is_err());
+        assert_eq!(b.editor.undo_len(), 0);
+        assert!((SceneTools { baker: &mut b.baker, editor: &mut b.editor, settings: &mut b.settings, time: 0 }).run("get_scene", &json!({})).is_none());
+
+        b.ok("move_object", json!({ "object_id": 2, "position": [5, 6, 7], "rotation_z": 90 }));
+        let Some(Node::Transform { frames, .. }) = b.baker.file.nodes.get(&2) else { panic!() };
+        assert_eq!((frames[0].translation, z_of(&frames[0].rotation)), ([5, 6, 7], 90));
+        b.ok("set_object", json!({ "object_id": 2, "move_by": [1, 0, 0], "name": "moved", "hidden": true }));
+        assert_eq!(crate::edit::name_of(&b.baker.file, 2), "moved");
+        assert!(objects::is_hidden(&b.baker.file, 2));
+        let copy = b.ok("duplicate_object", json!({ "object_id": 2 }))["object_id"].as_i64().unwrap() as i32;
+        assert_ne!(copy, 2);
+        assert_eq!(b.baker.file.models.len(), 2);
+        assert_eq!(b.editor.selected, Some(copy));
+        b.ok("delete_object", json!({ "object_id": copy }));
+        assert!(path_of(&b.baker.file, copy).is_err());
+        assert_eq!(b.editor.selected, None);
+        assert_eq!(b.editor.undo_len(), 4);
+        for _ in 0..4 {
+            b.undo();
+        }
+        let Some(Node::Transform { frames, .. }) = b.baker.file.nodes.get(&2) else { panic!() };
+        assert_eq!(frames[0].translation, [0, 0, 0]);
+        assert_eq!(crate::edit::name_of(&b.baker.file, 2), "seed");
+        assert_eq!(b.baker.file.models.len(), 1);
     }
 }
