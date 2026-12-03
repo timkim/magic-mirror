@@ -181,7 +181,7 @@ The **File render settings** panel lists the raw `rOBJ`/`rCAM` dictionaries stor
 
 ## Native Magic Prism worker (Rust)
 
-`rust/` is `prism`, the native renderer and farm worker, built on [wgpu](https://wgpu.rs) (Vulkan, DirectX 12 or Metal). It runs the **same WGSL shaders** as the app (extracted from `src/render/shaders` at build time), so its frames match the browser and Node renderers pixel for pixel. Compared with the Node worker it keeps the GPU and the scene loaded between frames instead of reloading for every frame, needs no Node install, and is one file you can copy to each PC.
+`rust/` is `prism`, the native renderer and farm worker, built on [wgpu](https://wgpu.rs) (Vulkan, DirectX 12 or Metal). It runs the **same WGSL shaders** as the app (the shaders live in `rust/shaders/*.wgsl`; the web app imports the same files), so its frames match the browser and Node renderers pixel for pixel. Compared with the Node worker it keeps the GPU and the scene loaded between frames instead of reloading for every frame, needs no Node install, and is one file you can copy to each PC.
 
 ```bash
 cd rust
@@ -269,7 +269,7 @@ test-scenes/  one small scene per feature being matched
 
 **Lamps:** glowing voxels with an open face are light sources the path tracer aims at directly (picked by brightness, weighed against bounce rays that find them), so lamp-lit scenes clean up far faster; lamp light is otherwise unchanged. The ground's fade into the horizon is blended rather than picked per sample, which removed most of the grain in the far ground. Before/after: `test-scenes/reference/quality-2026-11-29.png`.
 
-**Denoising:** on by default (Image panel → Denoise). The path tracer also records what each pixel's camera ray first hits (colour, surface direction, depth); an edge-aware à-trous filter (`src/render/shaders/denoise.wgsl.ts`) smooths the noise in the lighting without crossing voxel edges, then puts the colours back. It estimates each pixel's noise from its own samples, so it fades out as a frame converges. At 4 samples per pixel the result is closer to a 1,024-sample reference than 16 raw samples are, so farm frames can use far fewer samples. Browser, Node and Rust renderers run the same shader. Volumes (fog, clouds) have no surface to guide it, so they clean up less.
+**Denoising:** on by default (Image panel → Denoise). The path tracer also records what each pixel's camera ray first hits (colour, surface direction, depth); an edge-aware à-trous filter (`rust/shaders/denoise.wgsl`) smooths the noise in the lighting without crossing voxel edges, then puts the colours back. It estimates each pixel's noise from its own samples, so it fades out as a frame converges. At 4 samples per pixel the result is closer to a 1,024-sample reference than 16 raw samples are, so farm frames can use far fewer samples. Browser, Node and Rust renderers run the same shader. Volumes (fog, clouds) have no surface to guide it, so they clean up less.
 
 **Animation:** the voxel grid covers every frame's bounds, and moving to another frame rewrites and re-uploads only the regions where models moved (well under 1% of the grid per frame for a typical city scene).
 
