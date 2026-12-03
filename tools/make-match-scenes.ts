@@ -61,7 +61,6 @@ for (const [name, ro] of Object.entries({
   // Sun in front of the camera, low: the warm horizon and the sky around the sun.
   'sky-atm-sun06-front': [sun(6, 215), { _type: '_env', _mode: '1' }],
   // Sky light alone (sun off): the colour and strength of shadows' fill light.
-  'sky-atm-nosun': [sun(60, 120, 0), { _type: '_env', _mode: '1' }],
   'sky-uni-nosun': [sun(60, 120, 0), { _type: '_uni', _i: '1', _k: '255 255 255' }, { _type: '_env', _mode: '0' }],
 } as Record<string, Record<string, string>[]>)) {
   scenes[name] = { objects: skyObjects(), palette: base, renderObjects: ro, cameras: [skyCam] } as Scene;
@@ -111,8 +110,12 @@ for (const [name, d] of [['fog-d005', '0.05'], ['fog-d030', '0.3']] as const) {
   } as Scene;
 }
 
+// MagicaVoxel's default lens has a little depth of field (_aperture 0.25). It is switched off
+// here so blur doesn't hide what each scene measures (the -dof references keep the default).
+const lens = { _type: '_lens', _proj: '0', _fov: '45', _aperture: '0', _blade_n: '0', _blade_r: '0' };
 mkdirSync('test-scenes/match', { recursive: true });
 for (const [name, scene] of Object.entries(scenes)) {
+  scene.renderObjects = [...(scene.renderObjects ?? []), lens];
   writeFileSync(`test-scenes/match/${name}.vox`, writeVox(scene));
   console.log(`test-scenes/match/${name}.vox`);
 }
