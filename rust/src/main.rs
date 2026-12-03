@@ -6,37 +6,42 @@
 //!   prism coordinator [--port 8080] [--out farm-output] [--lease 600]
 //!       Run the farm: hand frames to workers, save their PNGs, stitch a video (with ffmpeg).
 //!
-//!   prism render scene.vox out.png --settings snapshot.json [--frame N | --frames A-B]
-//!             [--samples N] [--hdr sky.hdr] [--set key=value ...]
-//!       Render frames locally. `snapshot.json` is the app's settings (Magic Prism farm panel →
-//!       "Save settings"). With --frames, `####` in the output name becomes the frame number.
+//!   prism render scene.vox out.png [--settings snapshot.json] [--frame N | --frames A-B]
+//!             [--samples N] [--hdr sky.hdr] [--set key=value ...] [--dump-settings out.json]
+//!       Render frames locally. Without --settings the file's own render settings and camera
+//!       are used; `snapshot.json` is the app's settings (Magic Prism farm panel → "Save
+//!       settings") or a file written by --dump-settings. With --frames, `####` in the output
+//!       name becomes the frame number. --set takes any setting by name (cam.yaw=-90,
+//!       cam.target=-4,1,20, out.resolution=540x960, dn.enabled=false; cam.slot=3 loads the
+//!       file's camera slot 3, cam.slot=auto frames the whole scene); an unknown name is an error.
+//!
+//!   prism inspect scene.vox
+//!       Print what's in a .vox file: models, layers, materials, render settings, cameras, bounds.
+//!
+//!   prism scenes <dir>
+//!       Write the generated test scenes (<dir>/*.vox, <dir>/test-sky.hdr, <dir>/match/*.vox).
 
 use magic_prism::renderer::Renderer;
-use magic_prism::settings::Snapshot;
-use magic_prism::{farm, Session};
+use magic_prism::{farm, setting_defs, Session};
 use serde_json::Value;
 use std::time::Instant;
 
-fn parse_value(v: &str) -> Value {
-    if let Ok(n) = v.parse::<f64>() {
-        return serde_json::json!(n);
+const RENDER_USAGE: &str = "usage: prism render <scene.vox> <out.png> [--settings snapshot.json] [--frame N | --frames A-B] [--samples N] [--hdr sky.hdr] [--set key=value] [--dump-settings out.json]";
+
+/// frames/city_####.png → frames/city_0007.png; without #### the number goes before .png.
+fn frame_name(pattern: &str, f: i32) -> String {
+    let n = format!("{f:04}");
+    if pattern.contains("####") {
+        return pattern.replacen("####", &n, 1);
     }
-    if v == "true" || v == "false" {
-        return Value::Bool(v == "true");
-    }
-    if v.contains(',') {
-        let parts: Option<Vec<f64>> = v.trim_matches(|c| c == '[' || c == ']').split(',').map(|p| p.trim().parse().ok()).collect();
-        if let Some(p) = parts {
-            return serde_json::json!(p);
-        }
-    }
-    Value::String(v.to_string())
+    let stem = if pattern.to_ascii_lowercase().ends_with(".png") { &pattern[..pattern.len() - 4] } else { pattern };
+    format!("{stem}_{n}.png")
 }
 
 fn render_cmd(args: &[String]) -> Result<(), String> {
     let mut pos = vec![];
     let (mut samples, mut frame, mut frames) = (128u32, 0i32, None::<(i32, i32)>);
-    let (mut settings_path, mut hdr_path) = (None::<String>, None::<String>);
+    let (mut settings_path, mut hdr_path, mut dump_path) = (None::<String>, None::<String>, None::<String>);
     let mut sets = vec![];
     let mut i = 0;
     while i < args.len() {
@@ -54,45 +59,37 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
                 frames = Some((x.parse().map_err(|_| "bad --frames")?, y.parse().map_err(|_| "bad --frames")?));
             }
             "--settings" => settings_path = Some(next()?),
+            "--dump-settings" => dump_path = Some(next()?),
             "--hdr" => hdr_path = Some(next()?),
             "--set" => sets.push(next()?),
+            _ if a.starts_with("--") => return Err(format!("unknown option {a}\n{RENDER_USAGE}")),
             _ => pos.push(a.clone()),
         }
         i += 1;
     }
-    if pos.len() < 2 {
-        return Err("usage: prism render <scene.vox> <out.png> --settings snapshot.json [--frame N | --frames A-B] [--samples N] [--hdr sky.hdr] [--set key=value]".into());
+    if pos.len() != 2 {
+        return Err(RENDER_USAGE.into());
     }
-    let mut snap = match &settings_path {
+    let snapshot = match &settings_path {
         Some(p) => {
             let text = std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?;
             match serde_json::from_str::<Value>(&text).map_err(|e| format!("{p}: {e}"))? {
-                Value::Object(m) => Snapshot(m),
+                Value::Object(m) => Some(m),
                 _ => return Err(format!("{p}: expected a JSON object")),
             }
         }
-        None => Snapshot(Default::default()),
+        None => None,
     };
-    // Like the Node renderer: an HDR on the command line switches the sky to it unless --set says otherwise.
-    if hdr_path.is_some() && !sets.iter().any(|s| s.starts_with("sky.mode=")) {
-        snap.set("sky.mode", Value::String("hdr".into()));
-    }
-    for s in &sets {
-        let (k, v) = s.split_once('=').ok_or(format!("--set {s}: expected key=value"))?;
-        snap.set(k, parse_value(v));
-    }
     let vox_bytes = std::fs::read(&pos[0]).map_err(|e| format!("{}: {e}", pos[0]))?;
-    // Without --settings, use the file's own render settings and camera, as the app does.
-    if settings_path.is_none() {
-        let file = magic_prism::vox::parse(&vox_bytes)?;
-        for (k, v) in magic_prism::vox_settings::settings_from_vox(&file) {
-            if !snap.0.contains_key(&k) {
-                snap.set(&k, v);
-            }
-        }
-    }
-    let hdr_bytes = hdr_path.as_ref().map(std::fs::read).transpose().map_err(|e| e.to_string())?;
+    let file = magic_prism::vox::parse(&vox_bytes)?;
+    let snap = setting_defs::resolve(&file, snapshot, &sets, hdr_path.is_some())?;
+    drop(file);
     let (first, last) = frames.unwrap_or((frame, frame));
+    // The settings this render uses (file, --settings, --set), for other runs and renderers.
+    if let Some(p) = &dump_path {
+        std::fs::write(p, setting_defs::dump(&snap, first)).map_err(|e| format!("{p}: {e}"))?;
+    }
+    let hdr_bytes = hdr_path.as_ref().map(|p| std::fs::read(p).map_err(|e| format!("{p}: {e}"))).transpose()?;
     let t0 = Instant::now();
     let renderer = Renderer::new()?;
     eprintln!("GPU: {}", renderer.adapter_name);
@@ -100,13 +97,8 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
     eprintln!("loaded in {:.2}s: {}×{}, {} voxels", t0.elapsed().as_secs_f64(), session.renderer.width, session.renderer.height, session.baker.grid.voxel_count);
     for f in first..=last {
         let t = Instant::now();
-        let png = session.render_frame(f, samples)?;
-        let out = if frames.is_some() {
-            let n = format!("{f:04}");
-            if pos[1].contains("####") { pos[1].replace("####", &n) } else { pos[1].trim_end_matches(".png").to_string() + "_" + &n + ".png" }
-        } else {
-            pos[1].clone()
-        };
+        let png = session.render_frame_with(f, samples, &mut |_| true)?.ok_or("render stopped")?;
+        let out = if frames.is_some() { frame_name(&pos[1], f) } else { pos[1].clone() };
         if let Some(dir) = std::path::Path::new(&out).parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -114,6 +106,21 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
         }
         std::fs::write(&out, png).map_err(|e| format!("{out}: {e}"))?;
         println!("{out}: {} samples in {:.2}s", samples, t.elapsed().as_secs_f64());
+    }
+    Ok(())
+}
+
+fn inspect_cmd(args: &[String]) -> Result<(), String> {
+    let [path] = args else { return Err("usage: prism inspect <scene.vox>".into()) };
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    print!("{}", magic_prism::inspect::report(&bytes).map_err(|e| format!("{path}: {e}"))?);
+    Ok(())
+}
+
+fn scenes_cmd(args: &[String]) -> Result<(), String> {
+    let [dir] = args else { return Err("usage: prism scenes <dir>   (the repository's are in test-scenes)".into()) };
+    for f in magic_prism::scenes::write_all(std::path::Path::new(dir))? {
+        println!("{}", f.display());
     }
     Ok(())
 }
@@ -137,8 +144,10 @@ fn main() {
     let result = match args.first().map(|s| s.as_str()) {
         Some("render") => render_cmd(&args[1..]),
         Some("coordinator") => coordinator_cmd(&args[1..]),
+        Some("inspect") => inspect_cmd(&args[1..]),
+        Some("scenes") => scenes_cmd(&args[1..]),
         Some(url) if url.starts_with("http://") || url.starts_with("https://") => farm::run(url, &args[1..]),
-        _ => Err("usage:\n  prism <coordinator-url> [--name NAME] [--once]\n  prism coordinator [--port 8080] [--out farm-output] [--lease 600]\n  prism render <scene.vox> <out.png> --settings snapshot.json [options]".into()),
+        _ => Err("usage:\n  prism <coordinator-url> [--name NAME] [--once]\n  prism coordinator [--port 8080] [--out farm-output] [--lease 600]\n  prism render <scene.vox> <out.png> [--settings snapshot.json] [--set key=value] [options]\n  prism inspect <scene.vox>\n  prism scenes <dir>".into()),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

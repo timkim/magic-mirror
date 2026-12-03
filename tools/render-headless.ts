@@ -73,7 +73,7 @@ export async function main() {
   if (args.settingsFile) settings.apply(JSON.parse(readFileSync(args.settingsFile, 'utf8')));
   for (const [k, v] of Object.entries(args.sets)) {
     const def = settings.def(k);
-    if (!def) { console.warn(`unknown setting ${k}`); continue; }
+    if (!def) throw new Error(`unknown setting ${k}`);
     let val: SettingValue = v;
     if (def.type === 'number') val = Number(v);
     else if (def.type === 'bool') val = v === 'true' || v === '1';

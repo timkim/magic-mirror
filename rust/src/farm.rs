@@ -89,7 +89,8 @@ pub fn work(base: &str, name: &str, once: bool, stop: &AtomicBool, log: &dyn Fn(
             }
             let (_, s) = session.as_mut().unwrap();
             let t = Instant::now();
-            let png = s.render_frame(frame, samples)?;
+            // Lights can be animated, so they are set again for each frame (render_frame_with).
+            let png = s.render_frame_with(frame, samples, &mut |_| true)?.ok_or("render stopped")?;
             let r = agent
                 .put(&format!("{base}/api/jobs/{job_id}/frames/{frame}?worker={id}"))
                 .set("Content-Type", "image/png")
