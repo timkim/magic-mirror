@@ -672,3 +672,25 @@ fn app_fallbacks_match_the_schema() {
 /// These are never used (the app's settings always hold every schema default): they are reads
 /// for the log, the camera gizmo and the assistant's state report.
 const APP_FALLBACKS_THAT_DIFFER: [(&str, &str); 4] = [("cam.yaw", "0.0"), ("cam.pitch", "0.0"), ("cam.distance", "0.0"), ("out.resolution", "\"\"")];
+
+// ---- Assistant tools (test/assistant.test.ts: "every tool has a schema and a handler") ----
+
+/// Every tool the assistant is offered has an object schema, a description, a name of its own,
+/// and a handler: its name is matched somewhere in `run_tool` (which needs the whole app, so
+/// the handlers themselves can't be called from a unit test; this reads the source instead).
+#[test]
+fn every_assistant_tool_has_a_schema_and_a_handler() {
+    let defs = crate::tools::defs();
+    let defs = defs.as_array().unwrap();
+    assert!(defs.len() >= 25);
+    let source = include_str!("tools.rs");
+    let handlers = &source[source.find("pub fn run_tool").unwrap()..source.find("#[cfg(test)]").unwrap()];
+    let mut names = std::collections::BTreeSet::new();
+    for d in defs {
+        let name = d["name"].as_str().unwrap();
+        assert!(names.insert(name), "{name} is defined twice");
+        assert_eq!(d["inputSchema"]["type"], "object", "{name}");
+        assert!(d["description"].as_str().is_some_and(|t| t.len() > 20), "{name}");
+        assert!(handlers.contains(&format!("\"{name}\"")), "{name} has no handler in run_tool");
+    }
+}
