@@ -226,7 +226,9 @@ fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
 // World-space scene query: voxels plus the optional ground plane.
 fn traceScene(ro: vec3f, rd: vec3f, inside: u32) -> Hit {
   var h = traceGrid(ro - P.gridOrigin.xyz, rd, BIG, inside);
-  if (inside == 0u && P.ground.w > 0.5 && rd.z < 0.0) {
+  // The ground stops rays inside glass or a cloud too: a cloud sitting on the ground ends there
+  // (the bounce off it stays inside the cloud) instead of letting rays through to the sky.
+  if (P.ground.w > 0.5 && rd.z < 0.0) {
     let tg = (P.gridOrigin.w - ro.z) / rd.z;
     if (tg > 0.0 && (!h.hit || tg < h.t)) {
       h.hit = true; h.t = tg; h.n = vec3f(0.0, 0.0, 1.0); h.id = GROUND_ID;
@@ -442,7 +444,8 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
   var o = p;
   var inside = startInside;
   var left = tMax;
-  for (var i = 0; i < 12; i++) {
+  // Enough steps for a cloud full of pockets (each pocket is two steps).
+  for (var i = 0; i < 40; i++) {
     let h = traceScene(o, l, inside);
     let reach = select(BIG, h.t, h.hit);
     if (reach >= left) {
@@ -727,6 +730,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var lampChance = 0.0;     // chance that bounce sampled a lamp directly (0 = it didn't)
   var done = false;
   var bounce = 0u;
+  // Stepping into or out of a cloud isn't a bounce: those steps are counted here instead, so a
+  // cloud full of small pockets doesn't use up the bounces (and come out darker).
+  var crossings = 0u;
   // First thing the camera ray meets, for the denoiser (sky and volumes: no normal).
   var fSet = false;
   var fAlbedo = vec3f(1.0);
@@ -818,6 +824,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (inside != 0u && h.id == 0u && isMedium(mats[inside])) {
       inside = 0u;
       ro = hp - h.n * EPS;
+      bounce--;
+      crossings++;
+      if (crossings > 96u) { done = true; }
       continue;
     }
 
@@ -852,6 +861,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (h.id != GROUND_ID && h.id != inside && isMedium(m) && isClear(m) && rand() < m.b.w) {
       inside = h.id;
       ro = hp - h.n * EPS;
+      bounce--;
+      crossings++;
+      if (crossings > 96u) { done = true; }
       continue;
     }
 
