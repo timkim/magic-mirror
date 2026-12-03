@@ -212,6 +212,7 @@ impl MirrorApp {
                 self.light_markers(ui, &lens);
                 self.draw_rings(ui, &response, &lens);
                 self.draw_cam_gizmo(ui, &response, &lens);
+                self.library_drop(ui, &lens);
             }
             View::Render => {
                 let (w, h) = settings::output_size(&self.settings);
@@ -241,6 +242,7 @@ impl MirrorApp {
                 }
                 ui.painter().rect_stroke(image, 0.0, Stroke::new(1.0, theme::RULE), egui::StrokeKind::Outside);
                 self.render_click(ui, &response, &Lens { cam: f.camera.clone(), rect: image });
+                self.library_drop(ui, &Lens { cam: f.camera.clone(), rect: image });
                 if self.settings.boolean("view.thirds", false) {
                     // 3 × 3 rectangles filling the render, with a dark line under a light one so
                     // it shows on any image.
@@ -266,6 +268,29 @@ impl MirrorApp {
             ui.painter().text(rect.center_bottom() - egui::vec2(0.0, 16.0), egui::Align2::CENTER_BOTTOM, t, egui::FontId::proportional(12.0), theme::DIM);
         }
         self.note_camera_keys();
+    }
+
+    /// An asset being dragged here from the Library panel: outline where it would stand (on
+    /// the voxel under the pointer, or the floor), and put it there when the button is let go.
+    fn library_drop(&mut self, ui: &egui::Ui, lens: &Lens) {
+        let Some(e) = self.lib.drag.clone() else { return };
+        let (down, released, pos) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_released(), i.pointer.latest_pos()));
+        if !down && !released {
+            self.lib.drag = None;
+            return;
+        }
+        let Some(p) = pos.filter(|p| lens.rect.contains(*p)) else { return };
+        let (o, d) = lens.ray(p);
+        let Some(at) = self.scene.as_ref().and_then(|s| crate::libstore::drop_point(&s.baker.grid, o, d, s.baker.grid.origin[2])) else { return };
+        let size = e.size.map(|v| (v as i32).max(1));
+        let lo = [at[0] - size[0] / 2, at[1] - size[1] / 2, at[2]];
+        let hi = [0, 1, 2].map(|i| lo[i] + size[i] - 1);
+        lens.cells(&ui.painter_at(lens.rect), lo, hi, Stroke::new(1.5, theme::LIVE));
+        if released {
+            self.lib.drag = None;
+            self.place_asset_at(&e, at);
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Log when the camera moves off its keys or back (the timeline's camera row shows it).

@@ -891,6 +891,9 @@ pub struct Fragment {
     models: Vec<Model>,
     /// The copied objects' transform nodes, in order.
     pub roots: Vec<i32>,
+    /// The palette entries its voxels use, as they looked where it was copied (index, colour,
+    /// material), so it can keep its look in a file with another palette (libstore.rs).
+    pub palette: Vec<(u8, [u8; 4], Option<Dict>)>,
 }
 
 impl Fragment {
@@ -957,6 +960,7 @@ pub fn extract(file: &VoxFile, roots: &[i32]) -> Fragment {
         };
         frag.nodes.insert(id, node);
     }
+    frag.palette = frag.colours().into_iter().map(|c| (c, file.palette[c as usize], file.materials.get(&(c as i32)).cloned())).collect();
     frag
 }
 
