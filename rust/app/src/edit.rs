@@ -70,6 +70,17 @@ pub enum MarqueeKind {
     Box,
 }
 
+/// What a region tool takes from the voxel clicked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RegionKind {
+    /// Its colour: every voxel of it, or the connected ones (`Options::same_colour`).
+    Colour,
+    /// The whole connected piece, whatever the colours.
+    Volume,
+    /// The flat face clicked: connected voxels in its plane, open on the same side, any colour.
+    Face,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TransformKind {
     Move,
@@ -96,11 +107,19 @@ pub struct Options {
     pub same_colour: bool,
     pub marquee: MarqueeKind,
     pub transform: TransformKind,
+    /// Voxel brush: only the model's outside layer within the brush (see `brush::surface_cells`).
+    pub surface: bool,
+    /// Region tools: what joins the region.
+    pub region: RegionKind,
+    /// Geometry: rectangles and circles filled in instead of outlined.
+    pub fill: bool,
+    /// Geometry: a rectangle becomes a square drawn from its centre (circles always are).
+    pub from_centre: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { shape: Shape::Line, project: true, size: 1, round: true, solid: true, face_colour: true, face_eight: false, same_colour: true, marquee: MarqueeKind::Rect, transform: TransformKind::Move }
+        Options { shape: Shape::Line, project: true, size: 1, round: true, solid: true, face_colour: true, face_eight: false, same_colour: true, marquee: MarqueeKind::Rect, transform: TransformKind::Move, surface: false, region: RegionKind::Colour, fill: false, from_centre: false }
     }
 }
 
@@ -117,6 +136,8 @@ pub struct Mods {
     pub two_sided: bool,
     /// Transform Move: wrap around the model's edges (Ctrl).
     pub looped: bool,
+    /// Drawing: Attach erases and Erase attaches for this stroke (Shift).
+    pub swap: bool,
 }
 
 /// A world ray from the pointer.
@@ -364,6 +385,8 @@ struct Active {
     base: HashSet<[i32; 3]>,
     /// Transform: the voxels being moved, as they were.
     content: Vec<([i32; 3], u8)>,
+    /// The tool to go back to when the stroke ends (Shift swapped Attach and Erase for it).
+    swapped_from: Option<Tool>,
 }
 
 pub struct Editor {
@@ -411,6 +434,8 @@ pub struct Editor {
     /// `record_selection`).
     sel_base: SelectionState,
     sel_depths: (usize, usize),
+    /// Axis repeat: strokes repeat along the whole model on these axes (see `brush::axis_cells`).
+    pub axis_repeat: [bool; 3],
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -554,13 +579,17 @@ impl Editor {
             locked_layers: HashSet::new(),
             sel_base: SelectionState::default(),
             sel_depths: (0, 0),
+            axis_repeat: [false; 3],
         }
     }
 
     pub fn reset(&mut self) {
+        self.end_swap();
         let (tool, brush, mirror, color, clip, opts) = (self.tool, self.brush, self.mirror, self.color, self.clip.take(), self.opts);
+        let axis_repeat = self.axis_repeat;
         *self = Editor::new();
         (self.tool, self.brush, self.mirror, self.color, self.clip, self.opts) = (tool, brush, mirror, color, clip, opts);
+        self.axis_repeat = axis_repeat;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -675,6 +704,7 @@ impl Editor {
         } else {
             self.selected = None;
         }
+        self.end_swap();
         self.active = None;
         self.version += 1;
     }
@@ -741,13 +771,15 @@ impl Editor {
             for dy in lo..=hi {
                 for dx in lo..=hi {
                     let d = [dx, dy, dz];
-                    if !self.opts.solid && d[axis] != 0 {
+                    // (Surface reaches like a solid brush, whatever 2D / 3D was before it.)
+                    let solid = self.opts.solid || self.opts.surface;
+                    if !solid && d[axis] != 0 {
                         continue;
                     }
                     if self.opts.round {
                         // Distance from the brush's middle (between cells for even sizes).
                         let mid = if n % 2 == 0 { 0.5 } else { 0.0 };
-                        let q: f64 = (0..3).filter(|&i| self.opts.solid || i != axis).map(|i| (d[i] as f64 - mid).powi(2)).sum();
+                        let q: f64 = (0..3).filter(|&i| solid || i != axis).map(|i| (d[i] as f64 - mid).powi(2)).sum();
                         if q > r * r + 0.01 {
                             continue;
                         }
@@ -757,6 +789,53 @@ impl Editor {
             }
         }
         out
+    }
+
+    /// The cells the Voxel brush changes around `c`: its shape, and with Surface only the
+    /// model's outside layer in it (Attach: the empty cells against the model; Erase and Paint:
+    /// the voxels with an open face).
+    pub fn voxel_cells(&self, file: &VoxFile, c: [i32; 3], axis: usize, attach: bool) -> Vec<[i32; 3]> {
+        self.voxel_cells_in(file, c, axis, attach, None)
+    }
+
+    /// `voxel_cells` during a stroke: the surface is the model's as the stroke began, so one
+    /// stroke adds or peels a single layer however long it is dragged over the same place.
+    fn voxel_cells_in(&self, file: &VoxFile, c: [i32; 3], axis: usize, attach: bool, stroke: Option<&Stroke>) -> Vec<[i32; 3]> {
+        let cells = self.voxel_shape(c, axis);
+        let Some(e) = self.editing.as_ref().filter(|_| self.opts.surface) else { return cells };
+        let solid = |p: [i32; 3]| match stroke.and_then(|s| s.cells.get(&p)) {
+            Some(&(old, _)) => old != 0,
+            None => e.color_at(file, p) != 0,
+        };
+        crate::brush::surface_cells(cells, attach, &solid)
+    }
+
+    /// The tool a press uses: holding Shift swaps Attach and Erase for that stroke.
+    pub fn tool_with(&self, swap: bool) -> Tool {
+        match (swap, self.tool) {
+            (true, Tool::Attach) => Tool::Erase,
+            (true, Tool::Erase) => Tool::Attach,
+            (_, t) => t,
+        }
+    }
+
+    /// Put back the tool a Shift stroke swapped.
+    fn end_swap(&mut self) {
+        if let Some(t) = self.active.as_mut().and_then(|a| a.swapped_from.take()) {
+            self.tool = t;
+        }
+    }
+
+    /// What a region tool takes from the voxel under `t`: its colour (all of it, or the
+    /// connected part), the whole connected piece, or the flat face clicked.
+    pub fn region_at(&self, file: &VoxFile, t: Target) -> Vec<[i32; 3]> {
+        let Some(e) = &self.editing else { return vec![] };
+        let get = |p: [i32; 3]| e.color_at(file, p);
+        match self.opts.region {
+            RegionKind::Colour => self.region(file, t.hit),
+            RegionKind::Volume => crate::brush::volume_region(e.size, t.hit, &get),
+            RegionKind::Face => crate::brush::face_region(e.size, t.hit, t.normal, false, false, &get),
+        }
     }
 
     /// The flat face region under `t`: neighbours in the face's plane that are open on the
@@ -903,6 +982,10 @@ impl Editor {
                     }
                 }
             }
+            // From the centre: a square (the web app's shape); filled, or its outline.
+            Shape::Rect if self.opts.from_centre => out = crate::brush::centre_cells(a, b, axis, false, self.opts.fill),
+            Shape::Rect if self.opts.fill => out = crate::brush::filled_rect(a, b, axis),
+            Shape::Circle if self.opts.fill => out = crate::brush::centre_cells(a, b, axis, true, true),
             Shape::Rect => {
                 let (x0, x1) = (a[u].min(b[u]), a[u].max(b[u]));
                 let (y0, y1) = (a[v].min(b[v]), a[v].max(b[v]));
@@ -995,7 +1078,7 @@ impl Editor {
         let ax = a.axis;
         let mut cells: Vec<[i32; 3]> = match self.brush {
             Brush::Voxel => match t {
-                Some(t) => self.voxel_shape(self.pos(&t), (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2)),
+                Some(t) => self.voxel_cells_in(file, self.pos(&t), (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2), self.tool == Tool::Attach, Some(&a.stroke)),
                 None => vec![],
             },
             Brush::Box => {
@@ -1059,13 +1142,16 @@ impl Editor {
                     None => vec![],
                 };
                 self.mirror_cells(e, &mut out);
-                return out;
+                // Each stamped cell keeps its own colour along the row.
+                return crate::brush::axis_cells(e.size, out, self.axis_repeat, false);
             }
         };
-        cells.retain(|c| (0..3).all(|i| c[i] >= 0 && c[i] < e.size[i]));
+        // Keep what's inside the model; along a repeated axis a cell past the edge still fills
+        // its row (Attach on the model's top with Z on fills the columns under it).
+        cells.retain(|c| (0..3).all(|i| self.axis_repeat[i] || (c[i] >= 0 && c[i] < e.size[i])));
         let mut out: Vec<([i32; 3], u8)> = cells.into_iter().map(|c| (c, ink)).collect();
         self.mirror_cells(e, &mut out);
-        out
+        crate::brush::axis_cells(e.size, out, self.axis_repeat, true)
     }
 
     /// Apply cells to the edited model, recording them in `stroke`. With `force` every cell is
@@ -1290,6 +1376,9 @@ impl Editor {
         let Some(ray) = self.local_ray(baker, ray) else { return vec![] };
         let file = &baker.file;
         let axis = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
+        // Shift: Attach erases and Erase attaches until the stroke ends (`end_swap`).
+        let swapped_from = (mods.swap && self.tool_with(true) != self.tool).then_some(self.tool);
+        self.tool = self.tool_with(mods.swap);
         let anchor = if self.tool.draws() { self.pos(&t) } else { t.hit };
         let mut active = Active {
             stroke: Stroke { model, cells: HashMap::new() },
@@ -1300,6 +1389,7 @@ impl Editor {
             ray0: ray,
             base: self.selection.clone(),
             content: vec![],
+            swapped_from,
         };
         match self.tool {
             Tool::Pick => {
@@ -1312,7 +1402,7 @@ impl Editor {
                 return vec![];
             }
             Tool::RegionSelect => {
-                let r = self.region(file, t.hit);
+                let r = self.region_at(file, t);
                 let base = active.base.clone();
                 self.select_into(&base, r, mods, &baker.file);
                 return vec![];
@@ -1338,7 +1428,7 @@ impl Editor {
             }
             Tool::RegionRemove | Tool::RegionReplace => {
                 let ink = if self.tool == Tool::RegionRemove { 0 } else { self.color };
-                let cells: Vec<([i32; 3], u8)> = self.region(file, t.hit).into_iter().map(|c| (c, ink)).collect();
+                let cells: Vec<([i32; 3], u8)> = self.region_at(file, t).into_iter().map(|c| (c, ink)).collect();
                 let changed = self.apply(&mut baker.file, &cells, &mut active.stroke, &mut active.added, false);
                 self.active = Some(active);
                 self.release();
@@ -1558,6 +1648,7 @@ impl Editor {
     }
 
     pub fn release(&mut self) {
+        self.end_swap();
         if let Some(a) = self.active.take() {
             if !a.stroke.cells.is_empty() {
                 self.undo.push(Step::Voxels(a.stroke));
@@ -2539,5 +2630,324 @@ mod shift_tests {
         let q = [p[0], (p[1] - 1).rem_euclid(size[1]), p[2]];
         assert!(ed.selection.contains(&q) && ed.selection.len() == 1);
         assert_eq!(cells(&baker).get(&q), after.get(&p));
+    }
+}
+
+/// Axis repeat, the Surface shape, Region by Volume and Face, Shift to swap, and the Geometry
+/// brush's filled and centred shapes, through `press` / `drag` / `release` as the view calls
+/// them. The numbers are the web app's test/brush.test.ts (same models, same hits).
+///
+/// Sizes: the web brush's `size` is a radius plus one (size 2 reaches one cell each way, 3
+/// across); here it is cells across. Web size s is size 2s - 1 here.
+#[cfg(test)]
+mod brush_extras_tests {
+    use super::*;
+
+    /// An empty model of `size` to draw in, `voxels` set in it, and where its corner is.
+    fn setup(size: [i32; 3], voxels: &[([i32; 3], u8)]) -> (SceneBaker, Editor, [f64; 3]) {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = crate::objects::add_model(&mut file, &[], size, [100, 100, 0], 0).unwrap();
+        let mut baker = SceneBaker::new(file, 0).unwrap();
+        let mut ed = Editor::new();
+        ed.start_editing(&baker, node);
+        let model = ed.editing.as_ref().unwrap().model;
+        ed.set_cells(&mut baker, model, voxels);
+        // (set_cells works on the file; index the model again.)
+        ed.editing = None;
+        ed.start_editing(&baker, node);
+        ed.undo.clear();
+        let p = ed.edit_placement(&baker).unwrap();
+        let w = transform_voxel(&baker.file, &p, 0, 0, 0);
+        (baker, ed, w.map(|v| v as f64))
+    }
+
+    fn voxels(b: &SceneBaker, ed: &Editor) -> Vec<[i32; 3]> {
+        let mut v: Vec<[i32; 3]> = b.file.models[ed.editing.as_ref().unwrap().model].voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).collect();
+        v.sort();
+        v
+    }
+
+    fn down(off: [f64; 3], x: f64, y: f64) -> Ray {
+        Ray { o: [off[0] + x, off[1] + y, off[2] + 100.0], d: [0.0, 0.0, -1.0], ortho: true }
+    }
+
+    fn floor(x: i32, y: i32) -> Target {
+        Target { hit: [x, y, -1], normal: [0, 0, 1] }
+    }
+
+    fn top(x: i32, y: i32, z: i32) -> Target {
+        Target { hit: [x, y, z], normal: [0, 0, 1] }
+    }
+
+    fn cube5() -> Vec<([i32; 3], u8)> {
+        (0..125).map(|i| ([i % 5, i / 5 % 5, i / 25], 1)).collect()
+    }
+
+    #[test]
+    fn web_brush_sizes_in_cells_across() {
+        // "voxel brush shapes": cube size 2 = 27, square size 2 = 9, disc size 3 = 21, sphere size 2 = 19.
+        let (_b, mut ed, _) = setup([9, 9, 9], &[]);
+        let mut count = |size, round, solid| {
+            (ed.opts.size, ed.opts.round, ed.opts.solid) = (size, round, solid);
+            ed.voxel_shape([4, 4, 4], 2).len()
+        };
+        assert_eq!(count(3, false, true), 27);
+        assert_eq!(count(3, false, false), 9);
+        assert_eq!(count(5, true, false), 21);
+        assert_eq!(count(3, true, true), 19);
+    }
+
+    #[test]
+    fn surface_touches_only_the_outside_layer() {
+        // "surface mode only touches the outside layer": a 5³ cube in a 7³ model, hit on its
+        // top at (2, 2, 4), web size 3 = 5 across here.
+        let (mut b, mut ed, off) = setup([7, 7, 7], &cube5());
+        (ed.opts.size, ed.opts.round, ed.opts.surface) = (5, true, true);
+        // (Surface reaches like a ball whatever 2D / 3D says.)
+        ed.opts.solid = false;
+        ed.tool = Tool::Paint;
+        let paint = ed.voxel_cells(&b.file, [2, 2, 4], 2, false);
+        let e = ed.editing.as_ref().unwrap();
+        assert!(paint.iter().all(|p| e.color_at(&b.file, *p) != 0 && (p[2] == 4 || p[0] == 0 || p[1] == 0 || p[0] == 4 || p[1] == 4)));
+        assert!(!paint.contains(&[2, 2, 3]));
+        // The top's disc of 21, and 12 on the sides one layer down.
+        assert_eq!(paint.len(), 33);
+        // Attach: the empty cells lying on the top, one layer.
+        ed.tool = Tool::Attach;
+        let attach = ed.voxel_cells(&b.file, [2, 2, 5], 2, true);
+        assert_eq!(attach.len(), 21);
+        assert!(attach.iter().all(|p| p[2] == 5));
+        // Without Surface the same brush is the whole ball.
+        ed.opts.surface = false;
+        ed.opts.solid = true;
+        assert_eq!(ed.voxel_cells(&b.file, [2, 2, 4], 2, false).len(), ed.voxel_shape([2, 2, 4], 2).len());
+        ed.opts.surface = true;
+
+        // A stroke dragged across the top adds one layer, however far it goes: one undo step.
+        ed.color = 9;
+        ed.press(&mut b, top(2, 2, 4), down(off, 2.5, 2.5), Mods::default());
+        ed.drag(&mut b, Some(top(3, 2, 4)), down(off, 3.5, 2.5), Mods::default());
+        ed.drag(&mut b, Some(top(3, 3, 4)), down(off, 3.5, 3.5), Mods::default());
+        ed.release();
+        let added: Vec<[i32; 3]> = voxels(&b, &ed).into_iter().filter(|p| e_color(&b, &ed, *p) == 9).collect();
+        // (Near the edge the layer wraps over the side; every new cell lies against the cube.)
+        let in_cube = |p: [i32; 3]| p.iter().all(|v| (0..5).contains(v));
+        let on_cube = |p: &[i32; 3]| [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|d| in_cube([p[0] + d[0], p[1] + d[1], p[2] + d[2]]));
+        assert!(added.len() >= 21 && added.iter().all(on_cube), "{added:?}");
+        ed.undo(&mut b);
+        assert_eq!(voxels(&b, &ed).len(), 125);
+        assert!(!ed.can_undo());
+
+        // Erase peels the skin: the layer under it stays, even dragged over the same place.
+        ed.tool = Tool::Erase;
+        ed.press(&mut b, top(2, 2, 4), down(off, 2.5, 2.5), Mods::default());
+        ed.drag(&mut b, Some(top(2, 2, 3)), down(off, 2.5, 2.5), Mods::default());
+        ed.drag(&mut b, Some(top(2, 3, 3)), down(off, 2.5, 3.5), Mods::default());
+        ed.release();
+        let left = voxels(&b, &ed);
+        assert!(left.contains(&[2, 2, 3]) && left.contains(&[2, 3, 3]) && !left.contains(&[2, 2, 4]));
+        assert!((1..4).all(|x| (1..4).all(|y| (0..4).all(|z| left.contains(&[x, y, z])))), "the inside is untouched");
+        ed.undo(&mut b);
+        assert_eq!(voxels(&b, &ed).len(), 125);
+
+        // Paint recolours the skin only.
+        ed.tool = Tool::Paint;
+        ed.press(&mut b, top(2, 2, 4), down(off, 2.5, 2.5), Mods::default());
+        ed.release();
+        let painted = voxels(&b, &ed).into_iter().filter(|p| e_color(&b, &ed, *p) == 9).count();
+        assert_eq!(painted, 33);
+    }
+
+    fn e_color(b: &SceneBaker, ed: &Editor, p: [i32; 3]) -> u8 {
+        ed.editing.as_ref().unwrap().color_at(&b.file, p)
+    }
+
+    #[test]
+    fn axis_repeat_runs_through_the_model() {
+        let (mut b, mut ed, off) = setup([16, 16, 16], &[]);
+        // Z on: one voxel on the floor becomes its whole column. One undo step.
+        ed.axis_repeat = [false, false, true];
+        ed.press(&mut b, floor(3, 4), down(off, 3.5, 4.5), Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed), (0..16).map(|z| [3, 4, z]).collect::<Vec<_>>());
+        // With Mirror X as well: the mirrored column too.
+        ed.mirror = [true, false, false];
+        ed.press(&mut b, floor(1, 1), down(off, 1.5, 1.5), Mods::default());
+        ed.release();
+        let v = voxels(&b, &ed);
+        assert_eq!(v.len(), 48);
+        assert!((0..16).all(|z| v.contains(&[1, 1, z]) && v.contains(&[14, 1, z])));
+        ed.undo(&mut b);
+        assert_eq!(voxels(&b, &ed).len(), 16);
+        ed.mirror = [false; 3];
+        // X on, erasing: every voxel with the same y and z goes; the rest of the column stays.
+        ed.axis_repeat = [true, false, false];
+        ed.tool = Tool::Erase;
+        ed.press(&mut b, Target { hit: [3, 4, 5], normal: [1, 0, 0] }, down(off, 3.5, 4.5), Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed).len(), 15);
+        // Painting along Z recolours the column and adds nothing.
+        ed.axis_repeat = [false, false, true];
+        ed.tool = Tool::Paint;
+        ed.color = 7;
+        ed.press(&mut b, top(3, 4, 15), down(off, 3.5, 4.5), Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed).len(), 15);
+        assert!(voxels(&b, &ed).iter().all(|p| e_color(&b, &ed, *p) == 7));
+        // Attaching on the model's top (a cell past the edge) with Z on fills the column's gap.
+        ed.tool = Tool::Attach;
+        ed.press(&mut b, top(3, 4, 15), down(off, 3.5, 4.5), Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed).len(), 16);
+        // The Box brush: a 2 × 3 box repeated along Y covers 2 × 16 × 1 (less what is there).
+        let (mut b, mut ed, off) = setup([16, 16, 16], &[]);
+        ed.brush = Brush::Box;
+        ed.axis_repeat = [false, true, false];
+        ed.press(&mut b, floor(2, 2), down(off, 2.5, 2.5), Mods::default());
+        ed.drag(&mut b, None, down(off, 3.5, 4.5), Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed).len(), 32);
+        // Selections don't repeat.
+        ed.tool = Tool::RegionSelect;
+        ed.opts.region = RegionKind::Colour;
+        ed.opts.same_colour = false;
+        ed.axis_repeat = [true, true, true];
+        ed.press(&mut b, top(2, 2, 0), down(off, 2.5, 2.5), Mods::default());
+        assert_eq!(ed.selection.len(), 32);
+        // All three axes: the whole model, still one undo step.
+        ed.tool = Tool::Attach;
+        ed.brush = Brush::Voxel;
+        ed.press(&mut b, top(2, 2, 0), down(off, 2.5, 2.5), Mods::default());
+        ed.release();
+        assert_eq!(voxels(&b, &ed).len(), 16 * 16 * 16);
+        ed.undo(&mut b);
+        assert_eq!(voxels(&b, &ed).len(), 32);
+    }
+
+    #[test]
+    fn pattern_keeps_its_colours_along_the_axis() {
+        let (mut b, mut ed, off) = setup([8, 8, 4], &[]);
+        ed.clip = Some(Clip { cells: vec![([0, 0, 0], 3), ([1, 0, 0], 5)] });
+        ed.brush = Brush::Pattern;
+        ed.axis_repeat = [false, false, true];
+        ed.press(&mut b, floor(4, 4), down(off, 4.5, 4.5), Mods::default());
+        ed.release();
+        let v = voxels(&b, &ed);
+        assert_eq!(v.len(), 8);
+        let (x0, x1) = (v[0][0], v[7][0]);
+        assert!((0..4).all(|z| e_color(&b, &ed, [x0, 4, z]) == 3 && e_color(&b, &ed, [x1, 4, z]) == 5));
+    }
+
+    #[test]
+    fn region_by_volume_face_and_colour_and_box_through() {
+        // "selection: region by volume, face and colour, and box through the model".
+        let (mut b, mut ed, off) = setup([5, 5, 5], &[([0, 0, 0], 1), ([1, 0, 0], 1), ([1, 0, 1], 2), ([4, 4, 4], 1)]);
+        ed.tool = Tool::RegionSelect;
+        let hit = top(0, 0, 0);
+        ed.opts.region = RegionKind::Volume;
+        ed.press(&mut b, hit, down(off, 0.5, 0.5), Mods::default());
+        assert_eq!(ed.selection.len(), 3);
+        ed.opts.region = RegionKind::Colour;
+        ed.opts.same_colour = true;
+        ed.press(&mut b, hit, down(off, 0.5, 0.5), Mods::default());
+        assert_eq!(ed.selection.len(), 3);
+        assert!(ed.selection.contains(&[4, 4, 4]) && !ed.selection.contains(&[1, 0, 1]));
+        // The face clicked from above: (1, 0, 0) is under another voxel, so not on it.
+        ed.opts.region = RegionKind::Face;
+        ed.press(&mut b, hit, down(off, 0.5, 0.5), Mods::default());
+        assert_eq!(ed.selection, HashSet::from([[0, 0, 0]]));
+        // The face of two colours seen from the side (y = 0, looking along +y): all three.
+        ed.press(&mut b, Target { hit: [0, 0, 0], normal: [0, -1, 0] }, down(off, 0.5, 0.5), Mods::default());
+        assert_eq!(ed.selection.len(), 3);
+        // Shift adds the far voxel's piece.
+        ed.opts.region = RegionKind::Volume;
+        ed.press(&mut b, top(4, 4, 4), down(off, 4.5, 4.5), Mods { add: true, ..Default::default() });
+        assert_eq!(ed.selection.len(), 4);
+        // Marquee Box: the rectangle (0, 0)-(1, 0) on the top face, all the way through: 3.
+        ed.selection.clear();
+        ed.tool = Tool::Marquee;
+        ed.opts.marquee = MarqueeKind::Box;
+        ed.press(&mut b, hit, down(off, 0.5, 0.5), Mods::default());
+        ed.drag(&mut b, None, down(off, 1.5, 0.5), Mods::default());
+        ed.release();
+        assert_eq!(ed.selection.len(), 3);
+        // Region remove by Volume deletes the piece in one undo step.
+        ed.selection.clear();
+        ed.tool = Tool::RegionRemove;
+        ed.opts.region = RegionKind::Volume;
+        ed.press(&mut b, hit, down(off, 0.5, 0.5), Mods::default());
+        assert_eq!(voxels(&b, &ed), vec![[4, 4, 4]]);
+        ed.undo(&mut b);
+        assert_eq!(voxels(&b, &ed).len(), 4);
+    }
+
+    #[test]
+    fn volume_region_of_a_full_model_is_quick() {
+        // The largest model, solid: one bounded fill, no hashing.
+        let size = [256, 256, 256];
+        let t = std::time::Instant::now();
+        let n = crate::brush::volume_region(size, [5, 5, 5], &|_| 1).len();
+        assert_eq!(n, 256 * 256 * 256);
+        assert!(t.elapsed().as_secs() < 20);
+    }
+
+    #[test]
+    fn shift_swaps_attach_and_erase_for_one_stroke() {
+        let (mut b, mut ed, off) = setup([8, 8, 8], &[([2, 2, 0], 1), ([3, 2, 0], 1)]);
+        let swap = Mods { swap: true, ..Default::default() };
+        assert_eq!(ed.tool, Tool::Attach);
+        ed.press(&mut b, top(2, 2, 0), down(off, 2.5, 2.5), swap);
+        assert_eq!(ed.tool, Tool::Erase);
+        ed.drag(&mut b, Some(top(3, 2, 0)), down(off, 3.5, 2.5), swap);
+        ed.release();
+        assert_eq!(ed.tool, Tool::Attach);
+        assert!(voxels(&b, &ed).is_empty());
+        ed.undo(&mut b);
+        assert_eq!(voxels(&b, &ed).len(), 2);
+        // Erase attaches.
+        ed.tool = Tool::Erase;
+        ed.press(&mut b, top(2, 2, 0), down(off, 2.5, 2.5), swap);
+        ed.release();
+        assert_eq!(ed.tool, Tool::Erase);
+        assert_eq!(voxels(&b, &ed), vec![[2, 2, 0], [2, 2, 1], [3, 2, 0]]);
+        // Paint and the other tools are left alone.
+        ed.tool = Tool::Paint;
+        ed.press(&mut b, top(2, 2, 1), down(off, 2.5, 2.5), swap);
+        ed.release();
+        assert_eq!(ed.tool, Tool::Paint);
+        assert_eq!(ed.tool_with(true), Tool::Paint);
+        // Leaving the model mid-stroke puts the tool back too.
+        ed.tool = Tool::Attach;
+        ed.press(&mut b, top(2, 2, 1), down(off, 2.5, 2.5), swap);
+        ed.exit();
+        assert_eq!(ed.tool, Tool::Attach);
+    }
+
+    #[test]
+    fn geometry_filled_and_from_the_centre() {
+        // "box, line, square and circle": centre (5, 5), dragged to (7, 5): 25 and 21.
+        let (mut b, mut ed, off) = setup([16, 16, 4], &[]);
+        ed.brush = Brush::Geometry;
+        ed.opts.project = false;
+        let mut draw = |ed: &mut Editor, shape, fill, centre, to: (f64, f64)| {
+            (ed.opts.shape, ed.opts.fill, ed.opts.from_centre) = (shape, fill, centre);
+            ed.press(&mut b, floor(5, 5), down(off, 5.5, 5.5), Mods::default());
+            ed.drag(&mut b, None, down(off, to.0, to.1), Mods::default());
+            ed.release();
+            let n = voxels(&b, ed).len();
+            ed.undo(&mut b);
+            assert!(voxels(&b, ed).is_empty());
+            n
+        };
+        assert_eq!(draw(&mut ed, Shape::Rect, true, true, (7.5, 5.5)), 25);
+        assert_eq!(draw(&mut ed, Shape::Circle, true, false, (7.5, 5.5)), 21);
+        // The square's outline from the centre; a filled and an outlined rectangle from the corner.
+        assert_eq!(draw(&mut ed, Shape::Rect, false, true, (7.5, 5.5)), 16);
+        assert_eq!(draw(&mut ed, Shape::Rect, true, false, (8.5, 6.5)), 8);
+        assert_eq!(draw(&mut ed, Shape::Rect, false, false, (8.5, 7.5)), 10);
+        // The defaults are as before: outlines, corner to corner.
+        let o = Options::default();
+        assert!(!o.fill && !o.from_centre && !o.surface && o.region == RegionKind::Colour);
     }
 }
