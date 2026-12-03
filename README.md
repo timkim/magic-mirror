@@ -245,7 +245,11 @@ What it does so far:
 
 - **Assistant** (chat button, top right): chat with Claude about the open scene. Like the web app, each message runs Claude Code (`claude -p`) on this PC with Magic Mirror's tools, so it uses your own Claude login and no API key: install Claude Code and run `claude` once to sign in. The tools (get_scene, list_objects, get_object, draw_shapes, set_voxels, add_model, set_object, duplicate, resize, layers, palette, settings, camera keyframes, render_preview, undo, save, the farm, …) have the web app's names and behaviour and are served over MCP on 127.0.0.1 only; other Claude apps on this PC can use them with `claude mcp add --transport http magic-mirror http://localhost:8791/mcp`. Every change is one undoable step.
 
-Not there yet: the web app's asset library (list_assets, place_asset, save_asset) and the cloud connector for the phone. CI builds the installer, `magic-mirror.exe` and `prism.exe` on every push (Actions → the latest run → **magic-mirror-windows**).
+- **Since 0.14.0:** the app starts in an empty scene (New scene: Ctrl+N) and remembers its layout, window and recent files in `%APPDATA%\Magic Mirror\preferences.json`. The Selection panel has Name, Position, Turn (R / Shift+R) and Resize; the outliner has an eye per row. Brushes repeat along an axis (Ctrl+1 / 2 / 3), follow the surface (Surface shape), and Shift swaps Attach and Erase; region select has Volume and Face modes; 6 aligns the view and K keys the camera. Haze has a Mie colour, atmosphere settings are saved into the .vox, and Scene info (bottom of the right column) shows what `prism inspect` prints.
+- **Library:** browse your library folder (index.json + .vox + .ppm, category folders optional) or the built-in starter set (embedded from `rust/app/assets/library`); click or drag an asset to place it, **Add selection to library**, right-click to remove. The assistant has list_assets, place_asset and save_asset.
+- **Assistant extras:** each reply that changed the scene ends with **Undo this reply** (greyed out once you have edited after it; undo your edits first). Previews appear in the chat. Tool calls from other Claude apps are listed under "From another Claude app".
+
+Not there yet: the cloud connector for the phone. CI builds the installer, `magic-mirror.exe` and `prism.exe` on every push (Actions → the latest run → **magic-mirror-windows**).
 
 ## How it's built
 

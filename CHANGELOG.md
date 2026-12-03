@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.14.0
+
+The native app catches up with the web app: everything the web app could do that the native one
+could not is now in `rust/app`, except the phone page's cloud connector (left out for now). None
+of this has been run at a window yet; the test checklist for this version covers it.
+
+Starting, saving and remembering
+- The app starts in an empty scene (`untitled.vox`, one 40 x 40 x 40 model open for editing). **New
+  scene** (page button left of Open, Ctrl+N) starts another. Save on an untitled scene asks where.
+- The app remembers its layout between runs in `%APPDATA%\Magic Mirror\preferences.json`: folded
+  panels, Model or Render view, view switches, farm settings, window size and place, the last
+  folders, and the last 10 files (clock button next to Open). View switches no longer reset when
+  a file is opened.
+
+Objects
+- Selection panel: a Name field, Position X / Y / Z fields (type or drag), Turn buttons (R and
+  Shift+R in the world view), Resize with Keep at Corner / Bottom / Centre, and a size row for New
+  model.
+- Outliner: an eye on each row hides and shows the object.
+- Ctrl+G centres the new group's pivot on its contents.
+
+Brushes and selecting
+- **Repeat along** X / Y / Z (Ctrl+1 / 2 / 3) repeats a stroke along the whole model.
+- **Surface** brush shape: the brush follows the surface under it.
+- Region select has **Volume** and **Face** modes beside the existing ones.
+- Shift swaps Attach and Erase for one stroke. Geometry shapes have Fill and From centre.
+- **Align view** (key 6) in the camera rail; 5 still resets. K keys the camera.
+
+Sky and scene info
+- **Mie colour** under Haze. Atmosphere settings are now written to the .vox on save, so
+  MagicaVoxel reads them back. Other render settings are still not saved.
+- **Scene info** at the bottom of the right column: models, layers, materials, bounds, the file's
+  render settings, with Copy (the same text as `prism inspect`).
+
+Library
+- **Add selection to library** saves the selected objects as one asset in your library folder
+  (.vox, picture and index.json entry). Right-click an asset to remove it.
+- Drag an asset onto the view to drop it where you point, with an outline of its footprint.
+- The starter set is built into the app (Folder… → Starter set). It is never the default and
+  nothing is copied into your folder.
+- A folder with no index.json is an empty library; assets without a picture get one drawn from
+  their .vox. Assets of several objects go in as one group.
+- Fixed: objects pasted into a file with a different palette keep their colours.
+
+Assistant
+- **Undo this reply** under each reply that changed the scene undoes all of it as one step; Ctrl+Y
+  brings it back.
+- Previews Claude renders are shown in the chat (click to enlarge).
+- Every tool call is a row showing what it did and whether it worked; calls from other Claude apps
+  appear under "From another Claude app".
+- New tools: `list_assets`, `place_asset`, `save_asset`. Settings, palette, layer and camera-key
+  changes made by Claude can now be undone.
+- Fixed: undoing a combined step that added a model and drew in it could crash.
+
 ## 0.13.4
 
 Rust now stands on its own: nothing in the native app, the renderer, the scoring or the day-to-day
