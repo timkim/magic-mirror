@@ -45,6 +45,18 @@ npm run inspect -- city.vox              # print models, materials, render setti
 npm run build                # static build in dist/
 ```
 
+The same jobs without Node, from the native renderer (`cargo build --release` in `rust/` builds `rust/target/release/prism`):
+
+```bash
+prism render scene.vox out.png --samples 256 --set out.previewScale=1 --dump-settings settings.json
+prism inspect city.vox                   # models, layers, materials, render settings, cameras, bounds
+prism scenes test-scenes                 # regenerate the test and calibration scenes
+python3 tools/match-score.py --check test-scenes/reference/baseline-scores.json   # score against MagicaVoxel
+cargo test                               # in rust/; add -p magic-mirror for the app's tests
+```
+
+The WGSL shaders live in `rust/shaders/`; the web app imports the same files.
+
 `npm run render` renders with no browser through Dawn (the `webgpu` npm package). The Node tools are bundled with esbuild and run with plain `node`, because Dawn's GPU threads don't get along with `tsx`.
 
 ## Model and Render views
@@ -162,7 +174,7 @@ These switches aren't saved in .vox files (MagicaVoxel keeps them as app setting
 
 ## Matching MagicaVoxel's look
 
-Reference renders from MagicaVoxel 0.99.7 are in `test-scenes/reference/`: the five original test scenes and the lamp and bloom sets, and in `match/` the calibration scenes (sky, fog, media, glass, cameras), each saved by MagicaVoxel with the camera and settings it rendered with (see the README there). `npm run match` renders every one and prints its average difference from MagicaVoxel in levels out of 255, with side-by-side sheets in `match-out/`; about 1.5 is the floor for two converged renders. Fitted so far: the sun's direction (MagicaVoxel's Sun yaw, minus 90°) and strength, exposure (ACES at 0.756), the uniform sky (0.794 per unit of intensity, shown and lighting alike), ground colour (0.078) and its fade into the horizon (1 - e^(-distance / 20000)), emission strength (×12), the atmosphere (a flat layer of even density with single scattering; constants in `src/render/params.ts`), fog (endless, 0.001 per voxel per unit, one scatter of the sun), bloom (nine Gaussians, additive), media densities (absorb, scatter, emissive) and glass shadows with and without TR-Shadow. The mean over all references is 1.15 levels and the worst is 2.3. Subsurface is a matt two-sided skin (0.3 reflected, 0.7 passed through) over the scatter medium, and Rayleigh and Mie depths grow as density^2.5 and density^2 (fitted at 0.4 and 1). Still off: Mie density away from its default (about 2 levels), glass with a scatter medium under TR-Shadow, and anything with no reference yet (ozone, HDR sky with sun, Glass with SSS).
+Reference renders from MagicaVoxel 0.99.7 are in `test-scenes/reference/`: the five original test scenes and the lamp and bloom sets, and in `match/` the calibration scenes (sky, fog, media, glass, cameras), each saved by MagicaVoxel with the camera and settings it rendered with (see the README there). `python3 tools/match-score.py` (native renderer; `npm run match` for the TypeScript one) renders every one and prints its average difference from MagicaVoxel in levels out of 255, with side-by-side sheets in `match-out/`; about 1.5 is the floor for two converged renders. Fitted so far: the sun's direction (MagicaVoxel's Sun yaw, minus 90°) and strength, exposure (ACES at 0.756), the uniform sky (0.794 per unit of intensity, shown and lighting alike), ground colour (0.078) and its fade into the horizon (1 - e^(-distance / 20000)), emission strength (×12), the atmosphere (a flat layer of even density with single scattering; constants in `src/render/params.ts`), fog (endless, 0.001 per voxel per unit, one scatter of the sun), bloom (nine Gaussians, additive), media densities (absorb, scatter, emissive) and glass shadows with and without TR-Shadow. The mean over all references is 1.15 levels and the worst is 2.3. Subsurface is a matt two-sided skin (0.3 reflected, 0.7 passed through) over the scatter medium, and Rayleigh and Mie depths grow as density^2.5 and density^2 (fitted at 0.4 and 1). Still off: Mie density away from its default (about 2 levels), glass with a scatter medium under TR-Shadow, and anything with no reference yet (ozone, HDR sky with sun, Glass with SSS).
 
 
 1. Open a scene in MagicaVoxel and in Magic Mirror.

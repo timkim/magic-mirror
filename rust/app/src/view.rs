@@ -323,8 +323,8 @@ impl MirrorApp {
         // Model point (continuous) to world: cells map as transform_voxel does.
         let col = |i: usize| magic_prism::scene::apply(&pl.rotation, [0, 1, 2].map(|j| (j == i) as i32)).map(|v| v as f64);
         let axes = [col(0), col(1), col(2)];
-        let q = [0, 1, 2].map(|i| mid[i] - 0.5 - (s[i] / 2) as f64);
-        let centre = [0, 1, 2].map(|j| (0..3).map(|i| axes[i][j] * q[i]).sum::<f64>() + pl.translation[j] as f64 + 0.5);
+        let q = [0, 1, 2].map(|i| mid[i] - (s[i] / 2) as f64);
+        let centre = [0, 1, 2].map(|j| (0..3).map(|i| axes[i][j] * q[i]).sum::<f64>() + pl.translation[j] as f64);
         // About 90 points across on screen.
         let c = lens.project(centre)?;
         let one = lens.project([0, 1, 2].map(|j| centre[j] + lens.cam.right[j]))?;
