@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.2
+
+Clouds with TR-Shadow on, fitted to MagicaVoxel renders of cloud_mandelbulb.vox with TR-Shadow
+off, on, and with MIS-Scatter added.
+
+- Clouds and scattering glass with TR-Shadow on match MagicaVoxel: without MIS-Scatter only the
+  first scattering is lit by the sun in full (they were too bright and too blue). Switching
+  MIS-Scatter on makes a cloud brighter and bluer, as it does in MagicaVoxel.
+- Those renders are about twice as fast.
+- Fixed solid blocks in thin clouds, and missing refraction in glass, on voxels at the outer edge
+  of the scene's bounding box. A cloud or glass resting on the ground no longer leaks light
+  under it.
+
 ## 0.13.1
 
 Subsurface and the rest of the atmosphere fitted to MagicaVoxel. Across the 52 references the
