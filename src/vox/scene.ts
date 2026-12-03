@@ -100,8 +100,8 @@ export function placeModels(file: VoxFile, time = 0): PlacedModel[] {
 
 /**
  * Bake placed models into one dense grid.
- * A voxel v of a model lands at R * (v - floor(size / 2)) + T  (MagicaVoxel's pivot rule).
- * TODO(match): confirm the off-by-one for rotated even-sized models against MagicaVoxel renders.
+ * A voxel v of a model lands at floor(R * (v + 0.5 - floor(size / 2)) + T): MagicaVoxel rotates
+ * the voxel cube about the pivot, not its low corner (see transformVoxel).
  */
 export function buildVoxelGrid(file: VoxFile, time = 0): VoxelGrid {
   const placed = placeModels(file, time);
@@ -138,10 +138,21 @@ export interface GridBox {
   max: [number, number, number];
 }
 
+/**
+ * The cell shift a rotation causes: MagicaVoxel rotates each voxel as a unit cube about the pivot,
+ * so a world axis the rotation flips (its matrix row is negative) takes the cube's far corner
+ * as its low corner: one cell less. That is floor(R * 0.5) per axis: 0 or -1.
+ */
+export function rotationCellShift(r: Rot3): [number, number, number] {
+  return [r[0] + r[1] + r[2] < 0 ? -1 : 0, r[3] + r[4] + r[5] < 0 ? -1 : 0, r[6] + r[7] + r[8] < 0 ? -1 : 0];
+}
+
+/** Model voxel -> world cell: floor(R * (v + 0.5 - floor(size / 2)) + T), verified against MagicaVoxel renders. */
 export function transformVoxel(file: VoxFile, p: PlacedModel, x: number, y: number, z: number): [number, number, number] {
   const s = file.models[p.modelId].size;
   const w = applyRot(p.rotation, [x - Math.floor(s[0] / 2), y - Math.floor(s[1] / 2), z - Math.floor(s[2] / 2)]);
-  return [w[0] + p.translation[0], w[1] + p.translation[1], w[2] + p.translation[2]];
+  const c = rotationCellShift(p.rotation);
+  return [w[0] + p.translation[0] + c[0], w[1] + p.translation[1] + c[1], w[2] + p.translation[2] + c[2]];
 }
 
 /** World-space inclusive bounds of a placed model. */
@@ -263,7 +274,8 @@ export class SceneBaker {
 /** World voxel -> the model's own voxel coordinates (inverse of transformVoxel). */
 export function worldToModel(file: VoxFile, p: PlacedModel, w: [number, number, number]): [number, number, number] {
   const s = file.models[p.modelId].size, r = p.rotation;
-  const d = [w[0] - p.translation[0], w[1] - p.translation[1], w[2] - p.translation[2]];
+  const c = rotationCellShift(r);
+  const d = [w[0] - p.translation[0] - c[0], w[1] - p.translation[1] - c[1], w[2] - p.translation[2] - c[2]];
   // Rotations are orthogonal, so the inverse is the transpose.
   return [0, 1, 2].map((j) => r[j] * d[0] + r[3 + j] * d[1] + r[6 + j] * d[2] + Math.floor(s[j] / 2)) as [number, number, number];
 }
