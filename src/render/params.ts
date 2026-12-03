@@ -31,22 +31,36 @@ export const SUN_YAW_OFFSET = -90;
  */
 export const SUN_UNIFORM = Math.PI / UNIFORM_SKY;
 
-// MagicaVoxel's atmosphere, measured from its renders (sun at 60°, 25° and 6° behind the camera
-// and at 6° in front of it; see atmosphere() in pathtrace.wgsl.ts for the model). One set of
-// numbers reproduces the sky in all four to about 1 level in 255, and the sunlight and sky light
-// on the ground to under 1 level.
-/** Optical depth of the air straight up, per unit of Rayleigh density, for a colour of 1. */
-export const ATM_RAYLEIGH = 0.332;
-/** Optical depth of the haze straight up that scatters light, per unit of Mie density. */
-export const ATM_MIE = 0.0244;
+// MagicaVoxel's atmosphere, measured from its renders (see atmosphere() in pathtrace.wgsl.ts for the
+// model): sun at 60°, 25° and 6° behind the camera and at 6° in front of it (also at exposure
+// 0.25), the sky seen from below up to 58° elevation, and Rayleigh or Mie density 1 instead of
+// the default 0.4. One set of numbers reproduces the sky in all of them to about 1 level in 255
+// (3 at Rayleigh density 1), and the sunlight and sky light on the ground to 1-2 levels.
+//
+// The densities are not plain multipliers: going from 0.4 to 1 makes the air remove 10 times as
+// much blue (measured from the sunlight on the white slab), not 2.5 times, and the haze 6 times.
+// Powers 2.5 and 2 fit both the sunlight and the whole sky at both densities; they are only
+// pinned at 0.4 and 1.
+/** Optical depth of the air straight up at Rayleigh density 1, for a colour of 1. */
+export const ATM_RAYLEIGH = 1.303;
+/** The air's optical depth grows with the Rayleigh density to this power. */
+export const ATM_RAYLEIGH_POWER = 2.5;
+/** Optical depth of the haze straight up that scatters light, at Mie density 1. */
+export const ATM_MIE = 0.0616;
+/** The haze's optical depth grows with the Mie density to this power. */
+export const ATM_MIE_POWER = 2;
 /** The haze removes this many times the light it scatters. */
-export const ATM_MIE_EXTINCTION = 1.54;
+export const ATM_MIE_EXTINCTION = 1.76;
 /** Air mass is 1 / (sin(elevation) + this): a flat layer, about 1160 at the horizon. */
 export const ATM_HORIZON = 0.00086;
 /** The sun's irradiance above the air per unit of sun intensity, with the atmosphere sky. */
-export const ATM_SUN = 7.79;
+export const ATM_SUN = 7.85;
 /** Strength of the sun as the sky's scattering sees it, per unit of sun intensity. */
-export const ATM_SKY = 8.9;
+export const ATM_SKY = 9.05;
+
+/** Optical depth of the air straight up for a Rayleigh colour of 1, and of the haze that scatters. */
+export const rayleighDepth = (density: number) => ATM_RAYLEIGH * Math.pow(Math.max(0, density), ATM_RAYLEIGH_POWER);
+export const mieDepth = (density: number) => ATM_MIE * Math.pow(Math.max(0, density), ATM_MIE_POWER);
 
 const mul = (a: Vec3, b: Vec3): Vec3 => [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
 
@@ -54,7 +68,7 @@ const mul = (a: Vec3, b: Vec3): Vec3 => [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
 export function atmosphereDepth(s: Settings): Vec3 {
   const ray = s.vec('atm.rayleighColor'), mie = s.vec('atm.mieColor');
   const rd = s.num('atm.rayleighDensity'), md = s.num('atm.mieDensity');
-  return [0, 1, 2].map((i) => ray[i] * rd * ATM_RAYLEIGH + mie[i] * md * ATM_MIE * ATM_MIE_EXTINCTION) as Vec3;
+  return [0, 1, 2].map((i) => ray[i] * rayleighDepth(rd) + mie[i] * mieDepth(md) * ATM_MIE_EXTINCTION) as Vec3;
 }
 
 /**
@@ -67,6 +81,8 @@ export function sunStrength(s: Settings): Vec3 {
   if (mode === 'uniform') return [SUN_UNIFORM, SUN_UNIFORM, SUN_UNIFORM];
   // TODO(match): the sun under an HDR sky has no reference yet; left as it was.
   if (mode !== 'atmosphere') return [Math.PI, Math.PI, Math.PI];
+  // Below the horizon MagicaVoxel has no sun at all (its render is black, sky included).
+  if (s.num('sun.pitch') < 0) return [0, 0, 0];
   const air = 1 / (Math.max(0, Math.sin(rad(s.num('sun.pitch')))) + ATM_HORIZON);
   return atmosphereDepth(s).map((t) => ATM_SUN * Math.exp(-t * air)) as Vec3;
 }
@@ -114,11 +130,11 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
       skyMode: s.str('sky.mode') as SkyMode,
       skyColor: scale(s.vec('sky.color'), s.num('sky.intensity') * UNIFORM_SKY),
       // The atmosphere is lit by the sun alone: the sun as the sky sees it (not dimmed by the air;
-      // a black sky when the sun is off).
-      atmosphereSun: scale(s.vec('sun.color'), s.bool('sun.enabled') ? s.num('sun.intensity') * s.num('atm.intensity') * ATM_SKY : 0),
-      rayleigh: scale(s.vec('atm.rayleighColor'), s.num('atm.rayleighDensity') * ATM_RAYLEIGH),
+      // a black sky when the sun is off or below the horizon).
+      atmosphereSun: scale(s.vec('sun.color'), s.bool('sun.enabled') && s.num('sun.pitch') >= 0 ? s.num('sun.intensity') * s.num('atm.intensity') * ATM_SKY : 0),
+      rayleigh: scale(s.vec('atm.rayleighColor'), rayleighDepth(s.num('atm.rayleighDensity'))),
       mieColor: s.vec('atm.mieColor'),
-      mieDensity: s.num('atm.mieDensity') * ATM_MIE,
+      mieDensity: mieDepth(s.num('atm.mieDensity')),
       mieG: s.num('atm.mieG'),
       mieExtinction: ATM_MIE_EXTINCTION,
       hdrIntensity: s.num('hdr.intensity'),
