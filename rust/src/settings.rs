@@ -53,7 +53,9 @@ pub struct Lighting {
     pub mie_color: Vec3,
     pub mie_density: f64,
     pub mie_g: f64,
-    pub atmosphere_intensity: f64,
+    pub mie_extinction: f64,
+    /// The sun as the atmosphere's scattering sees it (colour × intensity × sky gain).
+    pub atmosphere_sun: Vec3,
     pub hdr_intensity: f64,
     pub hdr_rotation: f64,
     pub background: Option<Vec3>,
@@ -154,16 +156,20 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             // Sun yaw is in MagicaVoxel units; its 0 is our -90° (src/render/params.ts SUN_YAW_OFFSET).
             sun_direction: orbit_direction(s.num("sun.yaw", 50.0) - 90.0, s.num("sun.pitch", 50.0)),
             sun_cos_radius: (rad(s.num("sun.size", 3.0).max(0.01)) / 2.0).cos(),
-            sun_color: mul(scale(s.vec("sun.color", [1.0; 3]), s.num("sun.intensity", 0.7) * std::f64::consts::PI), sun_through_air(s)),
+            sun_color: mul(scale(s.vec("sun.color", [1.0; 3]), s.num("sun.intensity", 0.7)), sun_strength(s)),
             sun_enabled: s.boolean("sun.enabled", true),
             sun_disk: s.boolean("sun.disk", false),
             sky_mode: sky,
-            sky_color: scale(s.vec("sky.color", [1.0; 3]), s.num("sky.intensity", 0.6)),
-            rayleigh: scale(s.vec("atm.rayleighColor", [0.24, 0.45, 1.0]), s.num("atm.rayleighDensity", 0.4)),
+            sky_color: scale(s.vec("sky.color", [1.0; 3]), s.num("sky.intensity", 0.6) * UNIFORM_SKY),
+            atmosphere_sun: scale(
+                s.vec("sun.color", [1.0; 3]),
+                if s.boolean("sun.enabled", true) { s.num("sun.intensity", 0.7) * s.num("atm.intensity", 1.0) * ATM_SKY } else { 0.0 },
+            ),
+            rayleigh: scale(s.vec("atm.rayleighColor", [0.176, 0.408, 1.0]), s.num("atm.rayleighDensity", 0.4) * ATM_RAYLEIGH),
             mie_color: s.vec("atm.mieColor", [1.0; 3]),
-            mie_density: s.num("atm.mieDensity", 0.4),
+            mie_density: s.num("atm.mieDensity", 0.4) * ATM_MIE,
             mie_g: s.num("atm.mieG", 0.85),
-            atmosphere_intensity: s.num("atm.intensity", 0.8),
+            mie_extinction: ATM_MIE_EXTINCTION,
             hdr_intensity: s.num("hdr.intensity", 1.0),
             hdr_rotation: rad(s.num("hdr.rotation", 0.0)),
             background: if bg == "color" { Some(s.vec("bg.color", [0.5; 3])) } else { None },
@@ -276,18 +282,32 @@ pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
     s.set("cam.orthoSize", serde_json::json!(glerp(n(a, "orthoSize"), n(b, "orthoSize"))));
 }
 
-/// With the atmosphere sky, a low sun shines through more air and turns warm (mirrors
-/// sunThroughAir in src/render/params.ts).
-fn sun_through_air(s: &Snapshot) -> Vec3 {
-    if s.string("sky.mode", "uniform") != "atmosphere" {
-        return [1.0; 3];
+// Mirrors src/render/params.ts (UNIFORM_SKY, SUN_UNIFORM and the ATM_* constants; see there).
+const UNIFORM_SKY: f64 = 0.6 / 0.756;
+const SUN_UNIFORM: f64 = std::f64::consts::PI / UNIFORM_SKY;
+const ATM_RAYLEIGH: f64 = 0.332;
+const ATM_MIE: f64 = 0.0244;
+const ATM_MIE_EXTINCTION: f64 = 1.54;
+const ATM_HORIZON: f64 = 0.00086;
+const ATM_SUN: f64 = 7.79;
+const ATM_SKY: f64 = 8.9;
+
+/// The sun's irradiance per unit of its colour × intensity (mirrors sunStrength in
+/// src/render/params.ts): through the atmosphere a low sun is dimmer and redder.
+fn sun_strength(s: &Snapshot) -> Vec3 {
+    let mode = s.string("sky.mode", "uniform");
+    if mode == "uniform" {
+        return [SUN_UNIFORM; 3];
     }
-    let el = s.num("sun.pitch", 50.0).max(0.5);
-    let air = 1.0 / (rad(el).sin() + 0.50572 * (el + 6.07995).powf(-1.6364));
-    let ray = s.vec("atm.rayleighColor", [0.24, 0.45, 1.0]);
+    if mode != "atmosphere" {
+        return [std::f64::consts::PI; 3];
+    }
+    let air = 1.0 / (rad(s.num("sun.pitch", 50.0)).sin().max(0.0) + ATM_HORIZON);
+    let ray = s.vec("atm.rayleighColor", [0.176, 0.408, 1.0]);
+    let mie = s.vec("atm.mieColor", [1.0; 3]);
     let rd = s.num("atm.rayleighDensity", 0.4);
     let md = s.num("atm.mieDensity", 0.4);
-    let f = |i: usize| (-(ray[i] * rd + md * 0.2) * air * 0.1 * 3.0).exp();
+    let f = |i: usize| ATM_SUN * (-(ray[i] * rd * ATM_RAYLEIGH + mie[i] * md * ATM_MIE * ATM_MIE_EXTINCTION) * air).exp();
     [f(0), f(1), f(2)]
 }
 
