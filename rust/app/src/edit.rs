@@ -496,11 +496,12 @@ fn ray_to_local(file: &VoxFile, p: &Placed, origin: [f64; 3], dir: [f64; 3]) -> 
     let s = file.models[p.model].size;
     let r = &p.rotation;
     let rt = |v: [f64; 3]| [0, 1, 2].map(|i| r[i] as f64 * v[0] + r[3 + i] as f64 * v[1] + r[6 + i] as f64 * v[2]);
-    // World point = R (q - 0.5 - s/2) + t + 0.5, so q = Rᵀ (p - t - 0.5) + s/2 + 0.5.
-    let d = [0, 1, 2].map(|i| origin[i] - p.translation[i] as f64 - 0.5);
+    // Cells rotate as cubes about the pivot (scene::transform_voxel): world point = R (q - floor(s/2)) + t,
+    // so q = Rᵀ (p - t) + floor(s/2).
+    let d = [0, 1, 2].map(|i| origin[i] - p.translation[i] as f64);
     let q = rt(d);
     (
-        [0, 1, 2].map(|i| q[i] + (s[i] / 2) as f64 + 0.5),
+        [0, 1, 2].map(|i| q[i] + (s[i] / 2) as f64),
         rt(dir),
     )
 }

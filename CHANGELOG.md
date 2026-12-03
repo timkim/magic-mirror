@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.13.4
+
+Rust now stands on its own: nothing in the native app, the renderer, the scoring or the day-to-day
+tools needs the TypeScript side. The web app still builds from the same shaders. No change to
+rendering (all 52 references score the same on both renderers).
+
+- Fixed: editing a rotated model in the native app picked the voxel one cell to the side (since
+  0.13.0); the rotate gizmo's centre had the same offset.
+- The WGSL shaders live in `rust/shaders/` as plain `.wgsl` files, the single copy for every
+  renderer; the Rust build no longer reads the TypeScript sources.
+- New: `prism inspect file.vox` (models, layers, materials, render settings, cameras, bounds) and
+  `prism scenes <dir>` (the test and calibration scenes, byte-identical to the TypeScript
+  generators' files).
+- `prism render`: `--dump-settings file.json`; `--set` checks names and value kinds (an unknown
+  setting is an error, in the Node renderer too); `cam.slot=N` and `cam.slot=auto` work; a file
+  with no stored camera is framed whole.
+- `tools/match-score.py` and `tools/media-probe.py` use the native renderer by default and build
+  it when needed. New `--check baseline.json` with `test-scenes/reference/baseline-scores.json`
+  fails when a scene gets worse.
+- Fixed: farm workers and `prism render --frames` update animated lights on every frame.
+- Tests: the Rust crates carry the checks the web app's test suite had, plus golden data for all
+  53 test scenes agreed with the TypeScript renderer, and a guard that the app's setting defaults
+  match the renderer's.
+
 ## 0.13.3
 
 - The native app's atmosphere defaults now match the renderer's fitted values: Brightness 1 (the
