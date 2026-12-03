@@ -167,7 +167,7 @@ Reference renders from MagicaVoxel 0.99.7 of the five test scenes (960 × 800, d
 
 1. Open a scene in MagicaVoxel and in Magic Mirror.
 2. Render it in MagicaVoxel at the same resolution and save the image.
-3. Compare the two images side by side (the in-app reference overlay was removed; it's in git history before this change if it's wanted back).
+3. Compare the two images side by side (the in-app reference overlay was removed; it's in git history before this change if it's wanted back). For the references in `test-scenes/reference/`, `npm run match` renders each one's scene with the camera and settings in its `.settings.json` and prints how far off it is (see `tools/match-score.py`; the last full run is in `test-scenes/reference/BASELINE.md`).
 4. Adjust the renderer until they match. Places that need checking are marked `TODO(match)` in the code:
    - camera yaw zero direction (`YAW_OFFSET`) and orthographic zoom
    - emission strength (`_emit`, `_flux`, `_ldr`)

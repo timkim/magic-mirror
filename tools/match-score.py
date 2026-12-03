@@ -1,65 +1,174 @@
 #!/usr/bin/env python3
 """Score Magic Prism against the MagicaVoxel reference renders.
 
-  npm run render -- test-scenes/01-diffuse.vox /tmp/x.png --samples 1   (builds .build/render.mjs)
-  python3 tools/match-score.py [--samples 256] [--out match-out] [--only glass,fog] [--no-denoise]
+  npm run match                       (builds .build/render.mjs, then scores at --scale 0.5, 64 samples)
+  npm run match -- --scale 1 --samples 256 --only glass,fog
+  python3 tools/match-score.py [--scale 0.5] [--samples 64] [--out match-out] [--only a,b]
+                               [--no-denoise] [--set key=value] [--json scores.json]
 
-For every test-scenes/reference/<name>.magicavoxel.png with a test-scenes/<name>.vox it renders
-the scene at the reference's size and prints the mean absolute difference in 8-bit levels
-(overall, and for the R, G, B means: positive = we are brighter). It also writes
-<out>/<name>.sheet.png: MagicaVoxel | Magic Prism | difference ×4. Lower is better; about 1.5 is
-the noise floor of two converged renders.
+Every test-scenes/reference/**/<name>.magicavoxel.png is a reference. Beside it,
+<name>.settings.json (optional) says how MagicaVoxel rendered it: a flat dict of render settings
+(the same keys as render-headless's --set: cam.yaw, cam.target, bloom.mix, ...; lists are vectors)
+plus two special keys:
+  "vox"   the scene, relative to the sidecar (default: <name>.vox beside the PNG, then
+          test-scenes/<name>.vox). A .vox saved by MagicaVoxel carries its camera, so
+          {"vox": "x.vox", "cam.slot": "0"} scores with the file's own camera, nothing fitted.
+  "_..."  keys starting with an underscore are notes and ignored.
+"cam.slot" is applied first, then the other settings, then any --set from the command line.
+
+The scene is rendered at the reference's size times --scale (the reference is shrunk to that
+size with an area filter) and compared in 8-bit levels:
+  diff    mean absolute difference, per pixel and channel (render noise counts in full)
+  blur    the same after blurring both images (sigma 2 px at scale 1), so grain and one-pixel
+          edge wobble don't dominate; this is the number to track when tuning the look
+  p99     the 99th percentile of the blurred difference: how bad the worst areas are
+  bias    mean of ours minus the reference for R, G, B (positive = we are brighter)
+It writes <out>/<name>.sheet.png (MagicaVoxel | Magic Prism | difference x4) and ends with a
+summary table. Lower is better. test-scenes/reference/BASELINE.md records the last full run.
 """
-import argparse, glob, json, os, subprocess, sys
-from PIL import Image, ImageChops
+import argparse, glob, json, os, subprocess, sys, time
+from PIL import Image
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REFS = os.path.join(ROOT, 'test-scenes', 'reference')
+SUFFIX = '.magicavoxel.png'
+BLUR_SIGMA = 2.0  # pixels at scale 1
+
+
+def blur(a, sigma):
+    """Separable Gaussian blur of an H x W x C float array (edges repeated)."""
+    r = max(1, int(round(sigma * 3)))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2).astype(np.float32)
+    k /= k.sum()
+    for axis in (0, 1):
+        pad = [(0, 0)] * a.ndim
+        pad[axis] = (r, r)
+        p = np.pad(a, pad, mode='edge')
+        n = a.shape[axis]
+        a = sum(k[i] * np.take(p, range(i, i + n), axis=axis) for i in range(2 * r + 1))
+    return a
+
+
+def setting_arg(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, (list, tuple)):
+        return ','.join(str(x) for x in v)
+    return str(v)
+
+
+def references(only):
+    out = []
+    for ref in sorted(glob.glob(os.path.join(REFS, '**', '*' + SUFFIX), recursive=True)):
+        name = os.path.relpath(ref, REFS)[:-len(SUFFIX)].replace(os.sep, '/')
+        if only and not any(o in name for o in only):
+            continue
+        base = ref[:-len(SUFFIX)]
+        side, sets = base + '.settings.json', {}
+        has_side = os.path.exists(side)
+        if has_side:
+            sets = json.load(open(side))
+        vox = sets.pop('vox', None)
+        sets = {k: v for k, v in sets.items() if not k.startswith('_')}
+        if vox:
+            cands = [os.path.normpath(os.path.join(os.path.dirname(side), vox))]
+        else:
+            cands = [base + '.vox', os.path.join(ROOT, 'test-scenes', os.path.basename(base) + '.vox')]
+        vox = next((c for c in cands if os.path.exists(c)), None)
+        out.append({'name': name, 'ref': ref, 'vox': vox, 'sets': sets, 'sidecar': has_side})
+    return out
+
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--samples', type=int, default=256)
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--samples', type=int, default=64)
+    ap.add_argument('--scale', type=float, default=0.5, help='render at this fraction of the reference size')
     ap.add_argument('--out', default='match-out')
-    ap.add_argument('--only', default='')
+    ap.add_argument('--only', default='', help='comma-separated substrings of reference names')
+    ap.add_argument('--no-denoise', action='store_true')
     ap.add_argument('--set', action='append', default=[], help='extra key=value for every render')
-    ap.add_argument('--json', default='')
+    ap.add_argument('--json', default='', help='also write the scores here')
     a = ap.parse_args()
-    out = os.path.join(ROOT, a.out) if not os.path.isabs(a.out) else a.out
+    render = os.path.join(ROOT, '.build', 'render.mjs')
+    if not os.path.exists(render):
+        sys.exit('.build/render.mjs is missing: use `npm run match`, or run `npm run render` once')
+    out = a.out if os.path.isabs(a.out) else os.path.join(ROOT, a.out)
     os.makedirs(out, exist_ok=True)
-    only = [s for s in a.only.split(',') if s]
-    rows = {}
-    for ref in sorted(glob.glob(os.path.join(ROOT, 'test-scenes/reference/*.magicavoxel.png'))):
-        name = os.path.basename(ref)[:-len('.magicavoxel.png')]
-        vox = os.path.join(ROOT, 'test-scenes', name + '.vox')
-        if not os.path.exists(vox) or (only and not any(o in name for o in only)):
+    sigma = max(0.5, BLUR_SIGMA * a.scale)
+    rows, t_all = {}, time.time()
+    for it in references([s for s in a.only.split(',') if s]):
+        name = it['name']
+        if not it['vox']:
+            print(f'{name}: no .vox found, skipped')
             continue
-        r = Image.open(ref).convert('RGB')
-        png = os.path.join(out, name + '.prism.png')
-        cmd = ['node', os.path.join(ROOT, '.build/render.mjs'), vox, png, '--samples', str(a.samples),
-               '--set', f'out.resolution={r.width}x{r.height}', '--set', 'out.previewScale=1']
+        r = Image.open(it['ref']).convert('RGB')
+        w, h = max(1, round(r.width * a.scale)), max(1, round(r.height * a.scale))
+        if (w, h) != r.size:
+            r = r.resize((w, h), Image.BOX)
+        png = os.path.join(out, name.replace('/', '-') + '.prism.png')
+        sets = dict(it['sets'])
+        cmd = ['node', render, it['vox'], png, '--samples', str(a.samples)]
+        if 'cam.slot' in sets:  # loading a slot overwrites the camera, so it goes first
+            cmd += ['--set', 'cam.slot=' + setting_arg(sets.pop('cam.slot'))]
+        for k, v in sets.items():
+            cmd += ['--set', f'{k}={setting_arg(v)}']
+        cmd += ['--set', f'out.resolution={w}x{h}', '--set', 'out.previewScale=1']
+        if a.no_denoise:
+            cmd += ['--set', 'dn.enabled=false']
         for s in a.set:
             cmd += ['--set', s]
+        t0 = time.time()
+        if os.path.exists(png):
+            os.remove(png)
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        secs = time.time() - t0
         if p.returncode != 0 or not os.path.exists(png):
             print(f'{name}: render failed\n{p.stderr[-400:]}')
             continue
+        if 'unknown setting' in p.stderr:
+            print(f'{name}: ' + ' / '.join(l for l in p.stderr.splitlines() if 'unknown setting' in l))
         m = Image.open(png).convert('RGB')
         if m.size != r.size:
             print(f'{name}: size {m.size} != reference {r.size}')
             continue
-        ra, ma = np.asarray(r, dtype=np.float32), np.asarray(m, dtype=np.float32)
-        d = ma - ra
-        mad = float(np.abs(d).mean())
-        bias = [round(float(d[..., c].mean()), 2) for c in range(3)]
-        rows[name] = {'mad': round(mad, 2), 'bias_rgb': bias}
-        print(f'{name:24s} diff {mad:6.2f}   bias R{bias[0]:+.1f} G{bias[1]:+.1f} B{bias[2]:+.1f}')
+        d = np.asarray(m, dtype=np.float32) - np.asarray(r, dtype=np.float32)
+        bd = np.abs(blur(d, sigma))
+        row = {
+            'diff': round(float(np.abs(d).mean()), 2),
+            'blur': round(float(bd.mean()), 2),
+            'p99': round(float(np.percentile(bd, 99)), 1),
+            'bias_rgb': [round(float(d[..., c].mean()), 2) for c in range(3)],
+            'size': [w, h], 'seconds': round(secs, 1), 'camera': 'sidecar' if it['sidecar'] else 'auto frame (no sidecar)',
+        }
+        rows[name] = row
+        b = row['bias_rgb']
+        print(f"{name:40s} diff {row['diff']:6.2f}  blur {row['blur']:6.2f}  p99 {row['p99']:5.1f}  "
+              f"bias R{b[0]:+.1f} G{b[1]:+.1f} B{b[2]:+.1f}  {secs:5.1f}s" + ('' if it['sidecar'] else '  (no sidecar: camera not matched)'), flush=True)
         diff = Image.fromarray(np.clip(np.abs(d) * 4, 0, 255).astype(np.uint8))
-        sheet = Image.new('RGB', (r.width * 3, r.height))
+        sheet = Image.new('RGB', (w * 3, h))
         for i, im in enumerate((r, m, diff)):
-            sheet.paste(im, (i * r.width, 0))
-        sheet.save(os.path.join(out, name + '.sheet.png'))
+            sheet.paste(im, (i * w, 0))
+        sheet.save(os.path.join(out, name.replace('/', '-') + '.sheet.png'))
+
+    total = time.time() - t_all
+    if rows:
+        print(f'\nMagic Prism vs MagicaVoxel: scale {a.scale:g}, {a.samples} samples, denoise {"off" if a.no_denoise else "on"}'
+              + (', ' + ' '.join(a.set) if a.set else '') + f' ({total:.0f}s)\n')
+        print('| scene | size | diff | blur | p99 | bias R | bias G | bias B | secs |')
+        print('|---|---|---:|---:|---:|---:|---:|---:|---:|')
+        for name, v in rows.items():
+            b = v['bias_rgb']
+            flag = '' if v['camera'] == 'sidecar' else ' (camera not matched)'
+            print(f"| {name}{flag} | {v['size'][0]}x{v['size'][1]} | {v['diff']:.2f} | {v['blur']:.2f} | {v['p99']:.1f} | "
+                  f"{b[0]:+.2f} | {b[1]:+.2f} | {b[2]:+.2f} | {v['seconds']:.0f} |")
+        n = len(rows)
+        mean = lambda k: sum(v[k] for v in rows.values()) / n
+        print(f"| **mean of {n}** | | {mean('diff'):.2f} | {mean('blur'):.2f} | {mean('p99'):.1f} | | | | {total:.0f} |")
     if a.json:
-        json.dump(rows, open(a.json, 'w'), indent=1)
+        json.dump({'scale': a.scale, 'samples': a.samples, 'denoise': not a.no_denoise, 'set': a.set, 'seconds': round(total, 1), 'scenes': rows},
+                  open(a.json, 'w'), indent=1)
+
 
 if __name__ == '__main__':
     main()
