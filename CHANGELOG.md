@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.3
+
+Clouds (_media scatter, MagicaVoxel's Cloud material) look much closer to MagicaVoxel.
+
+- No more dark blotches inside clouds. Every step into or out of a cloud (including each small
+  pocket inside it) used to count as a bounce, so rays through a lumpy cloud ran out of bounces
+  and came out dark. Those steps no longer count, and shadow rays can cross up to 40 of them.
+- A cloud resting on the ground no longer shows bright flat squares where it touches it: rays
+  inside a cloud or glass now stop at the ground instead of passing through to the sky.
+
 ## 0.11.2
 
 - Lights panel: an On switch for the selected light. With its On row keyed in the timeline,
