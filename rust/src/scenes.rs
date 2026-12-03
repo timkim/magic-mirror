@@ -339,6 +339,7 @@ fn media_scene(material: &[(&str, &str)], density_after: usize, colour: Rgb) -> 
         materials,
         render_objects: vec![sun(40, 150, 1, "255 255 255"), kv(&[("_type", "_uni"), ("_i", "0.7"), ("_k", "255 255 255")]), kv(&[("_type", "_env"), ("_mode", "0")])],
         cameras: vec![cam("0 4 14", -12, 0, 170)],
+        ..Default::default()
     }
 }
 
