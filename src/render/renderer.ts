@@ -118,11 +118,14 @@ export class Renderer {
   /** The bloom sum, ping-ponged; the last level always lands in bloomD. */
   private bloomC: GPUTexture | null = null;
   private bloomD: GPUTexture | null = null;
+  /** Where a level is blurred to when the level before it must be kept (see bloomSteps). */
+  private bloomE: GPUTexture | null = null;
   private traceGroup: GPUBindGroup | null = null;
   private presentGroup: GPUBindGroup | null = null;
   private bloomGroups: GPUBindGroup[] = [];
-  /** Per bloom level: blur across, blur down, add to the sum. */
-  private bloomLevels: [GPUBindGroup, GPUBindGroup, GPUBindGroup][] = [];
+  /** Per bloom level: blur across, blur down, add to the sum; then the same three leaving the
+   *  level's source as it was (for wide blurs, see bloomSteps). */
+  private bloomLevels: GPUBindGroup[][] = [];
   // Denoiser: first-hit guides, two ping-pong buffers, one uniform buffer per pass.
   private feat: GPUBuffer | null = null;
   private pingA: GPUBuffer | null = null;
@@ -353,12 +356,14 @@ export class Renderer {
     this.bloomB?.destroy();
     this.bloomC?.destroy();
     this.bloomD?.destroy();
+    this.bloomE?.destroy();
     const bw = Math.max(1, Math.ceil(width / 4)), bh = Math.max(1, Math.ceil(height / 4));
     const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
     this.bloomA = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
     this.bloomB = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
     this.bloomC = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
     this.bloomD = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
+    this.bloomE = this.device.createTexture({ size: [bw, bh], format: 'rgba16float', usage });
     this.rebind();
     this.reset();
   }
@@ -380,7 +385,7 @@ export class Renderer {
 
   private rebind() {
     if (!this.previewBuf) this.resizeModel(this.width || 1, this.height || 1);
-    if (!this.pool || !this.brickTex || !this.accum || !this.bloomA || !this.bloomB || !this.bloomC || !this.bloomD || !this.feat || !this.pingA || !this.pingB) return;
+    if (!this.pool || !this.brickTex || !this.accum || !this.bloomA || !this.bloomB || !this.bloomC || !this.bloomD || !this.bloomE || !this.feat || !this.pingA || !this.pingB) return;
     const d = this.device;
     this.traceGroup = d.createBindGroup({
       layout: this.tracePipeline.getBindGroupLayout(0),
@@ -475,7 +480,7 @@ export class Renderer {
         ],
       }),
     ];
-    const BA = this.bloomA, BB = this.bloomB, C = this.bloomC, D = this.bloomD;
+    const BA = this.bloomA, BB = this.bloomB, C = this.bloomC, D = this.bloomD, BE = this.bloomE;
     const blur = (i: number, dst: GPUTexture, src: GPUTexture) => d.createBindGroup({
       layout: this.bloomBlur.getBindGroupLayout(0),
       entries: [
@@ -489,15 +494,16 @@ export class Renderer {
       const u = 1 + 3 * k;
       // The sum ping-pongs so that the last level ends in D.
       const [dst, prev] = (BLOOM_LEVELS - 1 - k) % 2 === 0 ? [D, C] : [C, D];
-      this.bloomLevels.push([blur(u, BB, BA), blur(u + 1, BA, BB), d.createBindGroup({
+      const acc = (from: GPUTexture) => d.createBindGroup({
         layout: this.bloomAcc.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.bloomUniforms[u + 2] } },
           { binding: 2, resource: dst.createView() },
-          { binding: 3, resource: BA.createView() },
+          { binding: 3, resource: from.createView() },
           { binding: 4, resource: prev.createView() },
         ],
-      })]);
+      });
+      this.bloomLevels.push([blur(u, BB, BA), blur(u + 1, BA, BB), acc(BA), blur(u + 1, BE, BB), acc(BE)]);
     }
   }
 
@@ -590,8 +596,9 @@ export class Renderer {
       this.device.queue.writeBuffer(this.bloomUniforms[i], 0, buf);
     };
     write(0, 0, [0, 0]);
-    const weights = bloomWeights(post.bloomMix, post.bloomScale);
-    bloomSteps(post.bloomAspect, bh).forEach(([sx, sy], k) => {
+    const weights = bloomWeights(post.bloomScale);
+    const steps = bloomSteps(post.bloomAspect, bw, bh);
+    steps.forEach(([sx, sy], k) => {
       const [rx, stepX] = bloomStride(sx), [ry, stepY] = bloomStride(sy);
       write(1 + 3 * k, rx, [stepX, 0]);
       write(2 + 3 * k, ry, [0, stepY]);
@@ -603,7 +610,8 @@ export class Renderer {
     pass.setPipeline(this.bloomPrep);
     pass.setBindGroup(0, post.denoise > 0 ? this.bloomPrepDenoised! : this.bloomGroups[0]);
     pass.dispatchWorkgroups(...wg);
-    for (const [h, v, acc] of this.bloomLevels) {
+    this.bloomLevels.forEach((g, k) => {
+      const h = g[0], [v, acc] = steps[k][2] ? [g[3], g[4]] : [g[1], g[2]];
       pass.setPipeline(this.bloomBlur);
       pass.setBindGroup(0, h);
       pass.dispatchWorkgroups(...wg);
@@ -612,7 +620,7 @@ export class Renderer {
       pass.setPipeline(this.bloomAcc);
       pass.setBindGroup(0, acc);
       pass.dispatchWorkgroups(...wg);
-    }
+    });
     pass.end();
   }
 
@@ -699,40 +707,50 @@ export class Renderer {
   }
 }
 
-/** Bloom, fitted (in scene light) against MagicaVoxel's renders of lamp-test.vox at Mix 25-100,
- *  Size 1-100 and Aspect 0-100: nine levels whose blur doubles from a fixed size; the glow sits
- *  in the middle levels, which Size and Mix move outwards, plus a faint lift over the whole
- *  image (the last level). Mirrors renderer.rs. */
+/** Bloom, fitted in scene light against MagicaVoxel's renders of lamp-test.vox at Mix 25-100,
+ *  Size 1-100 and Aspect 0-100 (within about 9% of its glow everywhere it can be measured). The
+ *  glow is the light above the threshold spread by a fixed kernel: nine Gaussians whose sigma
+ *  doubles from 0.21% of the image height, in the amounts below. Mix scales the whole glow, Size
+ *  adds a tighter halo on top of the base one (it doesn't widen anything) and Aspect stretches
+ *  every blur across. Mirrors renderer.rs. */
 const BLOOM_LEVELS = 9;
+/** Sigma of the first level, as a fraction of the image height. */
+const BLOOM_SIGMA = 2 / 960;
+/** Share of the light above the threshold each level spreads at Mix 1: the base glow (about even
+ *  per octave, so it falls off as 1 / distance², with a tight core)... */
+const BLOOM_BASE = [0.042, 0.0261, 0.0064, 0.0102, 0.0089, 0.0098, 0.0095, 0.0099, 0.016];
+/** ...and what Size 100 (_scale 1) adds: a halo that halves per octave. */
+const BLOOM_HALO = [0, 0, 0.112, 0.0308, 0.021, 0.0113, 0.0044, 0.0039, 0.001];
+/** Aspect 100 makes every blur this many times wider than tall (Aspect 50: its square root). */
+const BLOOM_STRETCH = 16;
+/** Blur the image already has at level 0: the quarter-size average and the present pass's
+ *  bilinear filter (variance in quarter-res pixels). */
+const BLOOM_PRE_BLUR = 0.3;
 
 /** How much of each level the present pass adds, per unit of Mix (which it multiplies by). */
-function bloomWeights(mix: number, scale: number): number[] {
-  const m = Math.min(1, Math.max(0.01, mix));
-  const lm = Math.log2(m / 0.5), ls = Math.log10(Math.max(scale, 0.001) / 0.1);
-  const strength = Math.exp(1.552 + 0.473 * lm + 0.3 * ls);
-  const centre = 2.378 + 0.536 * ls + 0.608 * lm;
-  const lift = Math.exp(-4.215 + 0.511 * lm) / 0.536;
-  return Array.from({ length: BLOOM_LEVELS }, (_, k) => {
-    const w = k <= 6 ? 0.006 * strength * Math.exp(-((k - centre) ** 2) / (2 * 0.948 * 0.948)) : k === 8 ? lift : 0;
-    return w / m;
-  });
+function bloomWeights(scale: number): number[] {
+  const s = Math.min(1, Math.max(0, scale));
+  return BLOOM_BASE.map((w, k) => w + s * BLOOM_HALO[k]);
 }
 
-/** Per level, the extra Gaussian sigma (across, down; quarter-res pixels) taking the previous
- *  level to this one: sigmas double from 0.0031 × height. Aspect 0.5 is round; towards 1 the
- *  glow stretches across and flattens, towards 0 the same upright. */
-function bloomSteps(aspect: number, height: number): [number, number][] {
-  const base = Math.max(0.003127 * height, 0.5);
+/** Per level, the extra Gaussian sigma (across, down; quarter-res pixels) to blur its source by,
+ *  and whether that source is kept. A level is blurred from the one before it, until a blur gets
+ *  wide against the frame: light that has left the frame can't come back, so blurring a wide blur
+ *  again would lose far more at the edges than one blur of the full width does. From there on
+ *  every level is blurred straight from the last narrow one, which is kept.
+ *  Aspect 0.5 is round (MagicaVoxel's 0); towards 1 the glow stretches across (its 100), keeping
+ *  its height; towards 0 the same upright. */
+function bloomSteps(aspect: number, width: number, height: number): [number, number, boolean][] {
   const b = Math.min(1, Math.max(-1, 2 * aspect - 1));
-  const long = 1 / Math.max(1 - Math.abs(b), 0.02), short = 1 - Math.abs(b);
-  const [fx, fy] = b >= 0 ? [long, short] : [short, long];
-  // The last level (the lift over the whole image) is round whatever the aspect.
-  let px = 0, py = 0;
+  const [fx, fy] = b >= 0 ? [BLOOM_STRETCH ** b, 1] : [1, BLOOM_STRETCH ** -b];
+  let px = BLOOM_PRE_BLUR, py = BLOOM_PRE_BLUR; // variances of the source
+  let hold = false;
   return Array.from({ length: BLOOM_LEVELS }, (_, k) => {
-    const s = base * 2 ** k;
-    const [tx, ty] = k === BLOOM_LEVELS - 1 ? [Math.max(px, s), Math.max(py, s)] : [s * fx, s * fy];
-    const step: [number, number] = [Math.sqrt(Math.max(tx * tx - px * px, 0)), Math.sqrt(Math.max(ty * ty - py * py, 0))];
-    [px, py] = [tx, ty];
+    const s = BLOOM_SIGMA * height * 2 ** k;
+    const tx = Math.max((s * fx) ** 2, px), ty = Math.max((s * fy) ** 2, py);
+    hold ||= k > 0 && (Math.sqrt(tx) > width / 4 || Math.sqrt(ty) > height / 4);
+    const step: [number, number, boolean] = [Math.sqrt(tx - px), Math.sqrt(ty - py), hold];
+    if (!hold) [px, py] = [tx, ty];
     return step;
   });
 }

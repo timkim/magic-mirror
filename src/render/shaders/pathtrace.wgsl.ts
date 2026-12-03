@@ -715,6 +715,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var throughput = vec3f(1.0);
   var inside = 0u;          // id of the clear material or medium the ray is travelling through
   var cameraPath = true;    // still seeing directly through glass from the camera
+  var seen = vec3f(0.0);    // lamps and sky the camera sees directly (through glass too): never clamped
   var lastDiffusePdf = 0.0; // pdf of the last bounce if it was diffuse (for MIS), else 0
   let maxBounces = P.misc.z;
   // Bounces left by kind (MagicaVoxel's Bounce settings), and the energy limit on indirect light.
@@ -832,7 +833,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
         if (lastPhasePdf > 0.0 && flag(FLAG_MIS_SCATTER)) { sky += sunL * lastPhasePdf * lastPhasePdf / (lastPhasePdf * lastPhasePdf + sunPdf * sunPdf); }
       }
-      radiance += limitEnergy(throughput * sky, bounce, energy) + throughput * sunSeen;
+      if (cameraPath) { seen += throughput * sky; } else { radiance += limitEnergy(throughput * sky, bounce, energy); }
+      radiance += throughput * sunSeen;
       done = true;
       continue;
     }
@@ -915,7 +917,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       var e = lampRadiance(m);
       // MagicaVoxel's bloom works on what is shown, so these glow only as much as they show.
       if (cameraPath && m.c.w > 0.0) { e = mix(e, shownAs(m.color.rgb), clamp(m.c.w, 0.0, 1.0)); }
-      radiance += limitEnergy(throughput * e * w, bounce - 1u, energy);
+      if (cameraPath) { seen += throughput * e * w; } else { radiance += limitEnergy(throughput * e * w, bounce - 1u, energy); }
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
@@ -1031,8 +1033,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  // Clamp rare fireflies so progressive frames settle quickly.
-  radiance = min(radiance, vec3f(64.0));
+  // Clamp rare fireflies so progressive frames settle quickly. Lights the camera sees directly
+  // aren't fireflies: they keep their full strength and colour, which is what bloom spreads.
+  radiance = min(radiance, vec3f(64.0)) + seen;
   let first = P.dims.w == 0u;
   let prev = select(accum[pixel], vec4f(0.0), first);
   accum[pixel] = prev + vec4f(radiance, 1.0);
