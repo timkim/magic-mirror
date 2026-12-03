@@ -3,6 +3,10 @@
 
   python3 tools/media-probe.py [--only glass,cloud-absorb] [--samples 64] [--out match-out/probe]
                                [--set key=value] [--vox other.vox --ref name] [--no-render]
+                               [--renderer rust|node] [--no-build]
+
+Renders with the native renderer, rust/target/release/prism (built with cargo when missing or
+out of date); `--renderer node` uses the headless TypeScript one (.build/render.mjs) instead.
 
 For each scene it reports, for MagicaVoxel's reference and for Magic Prism, in linear light
 (the ACES curve and gamma undone), for each of the three cubes (d = 0.01, 0.05, 0.25):
@@ -17,12 +21,14 @@ Where the cubes, stripes and shadows are on screen comes from two extra Magic Pr
 the same file: one with the cubes emptied, one with them opaque magenta.
 """
 import argparse, glob, json, os, struct, subprocess, sys
+import renderers
 from PIL import Image
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MATCH = os.path.join(ROOT, 'test-scenes', 'reference', 'match')
 W, H = 270, 480
+RENDER = None  # the render command, set from --renderer in main()
 
 
 def linear(img):
@@ -81,7 +87,7 @@ def variant(src, dst, empty=False, material=None, colour=None, each=None):
 
 
 def render(vox, png, samples, sets, denoise=True):
-    cmd = ['node', os.path.join(ROOT, '.build', 'render.mjs'), vox, png, '--samples', str(samples), '--set', 'cam.slot=0']
+    cmd = RENDER + [vox, png, '--samples', str(samples), '--set', 'cam.slot=0']
     for s in sets:
         cmd += ['--set', s]
     cmd += ['--set', f'out.resolution={W}x{H}', '--set', 'out.previewScale=1']
@@ -219,7 +225,11 @@ def main():
     ap.add_argument('--no-render', action='store_true', help='reuse the Magic Prism images already in --out')
     ap.add_argument('--no-denoise', action='store_true')
     ap.add_argument('--json', default='')
+    ap.add_argument('--renderer', default='rust', choices=['rust', 'node'],
+                    help='rust (default): rust/target/release/prism; node: the headless TypeScript renderer (.build/render.mjs)')
+    ap.add_argument('--no-build', action='store_true', help="don't rebuild prism, use the binary that is there")
     a = ap.parse_args()
+    global RENDER
     out = a.out if os.path.isabs(a.out) else os.path.join(ROOT, a.out)
     os.makedirs(out, exist_ok=True)
     if a.make:
@@ -227,6 +237,8 @@ def main():
         mat, _, col = rest.rpartition(':') if rest.rstrip().endswith(tuple('0123456789')) and '}:' in rest else (rest, '', '')
         variant(os.path.join(MATCH, src + '.vox'), dst, material=json.loads(mat), colour=tuple(int(c) for c in col.split(',')) if col else None)
         return
+    if not a.no_render or a.vox or not os.path.exists(os.path.join(out, 'layout.npz')):
+        RENDER = renderers.command(a.renderer, build=not a.no_build)
     L = layout(out, a.samples)
     allres = {}
     if a.vox:

@@ -14,7 +14,7 @@
     "render": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/render-headless.ts --outfile=.build/render.mjs && node .build/render.mjs",
     "farm": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/coordinator.ts --outfile=.build/coordinator.mjs && node .build/coordinator.mjs",
     "worker": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/render-headless.ts --outfile=.build/render.mjs && esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/worker.ts --outfile=.build/worker.mjs && node .build/worker.mjs",
-    "match": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/render-headless.ts --outfile=.build/render.mjs && python3 tools/match-score.py",
+    "match": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/render-headless.ts --outfile=.build/render.mjs && python3 tools/match-score.py --renderer node",
     "inspect": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/inspect-vox.ts --outfile=.build/inspect.mjs && node .build/inspect.mjs"
   },
   "devDependencies": {
