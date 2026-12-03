@@ -4,10 +4,13 @@
 pub mod coordinator;
 pub mod farm;
 pub mod hdr;
+pub mod inspect;
 pub mod lights;
 pub mod materials;
 pub mod renderer;
 pub mod scene;
+pub mod scenes;
+pub mod setting_defs;
 pub mod settings;
 pub mod vox;
 pub mod vox_settings;
