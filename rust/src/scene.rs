@@ -446,17 +446,27 @@ pub fn placements(file: &VoxFile, time: i32) -> Vec<(Vec<i32>, Placed)> {
 /// A model-local voxel position from a world cell (the inverse of transform_voxel).
 pub fn to_local(file: &VoxFile, p: &Placed, w: [i32; 3]) -> [i32; 3] {
     let s = file.models[p.model].size;
-    let d = [w[0] - p.translation[0], w[1] - p.translation[1], w[2] - p.translation[2]];
+    let c = rotation_cell_shift(&p.rotation);
+    let d = [w[0] - p.translation[0] - c[0], w[1] - p.translation[1] - c[1], w[2] - p.translation[2] - c[2]];
     let r = &p.rotation;
     // Rotations are orthonormal, so the inverse is the transpose.
     let v = [0, 1, 2].map(|i| r[i] * d[0] + r[3 + i] * d[1] + r[6 + i] * d[2]);
     [v[0] + s[0] / 2, v[1] + s[1] / 2, v[2] + s[2] / 2]
 }
 
+/// The cell shift a rotation causes: MagicaVoxel rotates each voxel as a unit cube about the
+/// pivot, so a world axis the rotation flips (its matrix row is negative) takes the cube's far
+/// corner as its low corner: one cell less. That is floor(R * 0.5) per axis: 0 or -1.
+pub fn rotation_cell_shift(r: &Rot3) -> [i32; 3] {
+    [0, 1, 2].map(|i| if r[i * 3] + r[i * 3 + 1] + r[i * 3 + 2] < 0 { -1 } else { 0 })
+}
+
+/// Model voxel -> world cell: floor(R * (v + 0.5 - size / 2) + T), as MagicaVoxel places it.
 pub fn transform_voxel(file: &VoxFile, p: &Placed, x: i32, y: i32, z: i32) -> [i32; 3] {
     let s = file.models[p.model].size;
     let w = apply(&p.rotation, [x - s[0] / 2, y - s[1] / 2, z - s[2] / 2]);
-    [w[0] + p.translation[0], w[1] + p.translation[1], w[2] + p.translation[2]]
+    let c = rotation_cell_shift(&p.rotation);
+    [w[0] + p.translation[0] + c[0], w[1] + p.translation[1] + c[1], w[2] + p.translation[2] + c[2]]
 }
 
 pub fn bounds(file: &VoxFile, p: &Placed) -> ([i32; 3], [i32; 3]) {
@@ -524,8 +534,9 @@ pub fn animation_bounds(file: &VoxFile) -> Option<([i32; 3], [i32; 3])> {
             Node::Shape { models, .. } => models.iter().fold(None, |acc, &(m, _)| {
                 let Some(model) = file.models.get(m as usize).filter(|_| m >= 0) else { return acc };
                 let s = model.size;
-                // transform_voxel puts voxel v at R(v - s/2) + t.
-                join(acc, Some(([0, 1, 2].map(|i| -(s[i] / 2)), [0, 1, 2].map(|i| s[i] - 1 - s[i] / 2))))
+                // transform_voxel turns the cube of voxel v about the pivot s/2: track the box by
+                // its corners (upper bound exclusive), which rotate exactly.
+                join(acc, Some(([0, 1, 2].map(|i| -(s[i] / 2)), [0, 1, 2].map(|i| s[i] - s[i] / 2))))
             }),
         };
         memo.insert(id, b);
@@ -534,7 +545,8 @@ pub fn animation_bounds(file: &VoxFile) -> Option<([i32; 3], [i32; 3])> {
     if file.nodes.is_empty() {
         return file.models.iter().fold(None, |acc, m| join(acc, Some(([0, 1, 2].map(|i| -(m.size[i] / 2)), [0, 1, 2].map(|i| m.size[i] - 1 - m.size[i] / 2)))));
     }
-    sub(file, 0, 0, &mut HashMap::new())
+    // Corner boxes back to inclusive cells.
+    sub(file, 0, 0, &mut HashMap::new()).map(|(lo, hi)| (lo, hi.map(|v| v - 1)))
 }
 
 /// One grid for the whole animation; moving between frames only rewrites what moved.
