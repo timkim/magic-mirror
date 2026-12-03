@@ -113,7 +113,7 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
 fn inspect_cmd(args: &[String]) -> Result<(), String> {
     let [path] = args else { return Err("usage: prism inspect <scene.vox>".into()) };
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    print!("{}", magic_prism::inspect::report(&bytes).map_err(|e| format!("{path}: {e}"))?);
+    print!("{}", magic_prism::inspect::with_file(path, &magic_prism::inspect::report(&bytes).map_err(|e| format!("{path}: {e}"))?));
     Ok(())
 }
 

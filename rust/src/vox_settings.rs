@@ -72,14 +72,13 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
         out.insert("sky.mode".into(), json!(m));
     }
     if let Some(atm) = file.render_object("_atm") {
-        num(&mut out, "atm.rayleighDensity", atm.get("_ray_d"), &id);
-        num(&mut out, "atm.mieDensity", atm.get("_mie_d"), &id);
-        num(&mut out, "atm.mieG", atm.get("_mie_g"), &id);
-        if let Some(c) = colour(atm.get("_ray_k")) {
-            out.insert("atm.rayleighColor".into(), c);
+        for (setting, key) in ATM_NUMS {
+            num(&mut out, setting, atm.get(key), &id);
         }
-        if let Some(c) = colour(atm.get("_mie_k")) {
-            out.insert("atm.mieColor".into(), c);
+        for (setting, key) in ATM_COLOURS {
+            if let Some(c) = colour(atm.get(key)) {
+                out.insert(setting.into(), c);
+            }
         }
     }
     if let Some(ibl) = file.render_object("_ibl") {
@@ -143,6 +142,91 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
         out.insert("anim.end".into(), json!(d.get("_end").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0)));
     }
     out
+}
+
+/// The atmosphere settings as `_atm` holds them: (setting, `_atm` key), numbers then colours.
+/// `_o3_d` and `_o3_k` (ozone) are in the file too; the renderer doesn't model ozone, so they are
+/// neither read nor written, only kept.
+const ATM_NUMS: [(&str, &str); 3] = [("atm.rayleighDensity", "_ray_d"), ("atm.mieDensity", "_mie_d"), ("atm.mieG", "_mie_g")];
+const ATM_COLOURS: [(&str, &str); 2] = [("atm.rayleighColor", "_ray_k"), ("atm.mieColor", "_mie_k")];
+
+/// The atmosphere settings as numbers, in the order of ATM_NUMS then ATM_COLOURS (the fallbacks
+/// are the renderer's own, see settings.rs).
+fn atm_values(s: &crate::settings::Snapshot) -> ([f64; 3], [[f64; 3]; 2]) {
+    ([s.num("atm.rayleighDensity", 0.4), s.num("atm.mieDensity", 0.4), s.num("atm.mieG", 0.85)], [s.vec("atm.rayleighColor", [0.176, 0.408, 1.0]), s.vec("atm.mieColor", [1.0; 3])])
+}
+
+/// The `_atm` keys whose stored value isn't what the settings say, with the text to store.
+/// A key the file lacks (or can't be read) counts as holding the default, and colours within
+/// half a step of 255 count as equal, so a scene that was only opened never differs.
+fn atm_edits(file: &VoxFile, s: &crate::settings::Snapshot) -> Vec<(&'static str, String)> {
+    let stored = settings_from_vox_atm(file);
+    let (nums_now, colours_now) = atm_values(s);
+    let (nums_then, colours_then) = atm_values(&stored);
+    let mut out = vec![];
+    for (i, (_, key)) in ATM_NUMS.iter().enumerate() {
+        if (nums_now[i] - nums_then[i]).abs() > 5e-5 {
+            out.push((*key, format!("{}", (nums_now[i] * 1e4).round() / 1e4)));
+        }
+    }
+    for (i, (_, key)) in ATM_COLOURS.iter().enumerate() {
+        if (0..3).any(|c| (colours_now[i][c] - colours_then[i][c]).abs() > 0.51 / 255.0) {
+            let mut b = colours_now[i].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as i64);
+            // "0 0 1" would read back as 0-1 values (full blue): the darkest colours are black.
+            if b.iter().all(|&v| v <= 1) {
+                b = [0; 3];
+            }
+            out.push((*key, format!("{} {} {}", b[0], b[1], b[2])));
+        }
+    }
+    out
+}
+
+/// Just the atmosphere part of `settings_from_vox`.
+fn settings_from_vox_atm(file: &VoxFile) -> crate::settings::Snapshot {
+    let mut s = crate::settings::Snapshot(Default::default());
+    if let Some(atm) = file.render_object("_atm") {
+        for (setting, key) in ATM_NUMS {
+            if let Some(&v) = nums(atm.get(key)).first() {
+                s.set(setting, json!(v));
+            }
+        }
+        for (setting, key) in ATM_COLOURS {
+            if let Some(c) = colour(atm.get(key)) {
+                s.set(setting, c);
+            }
+        }
+    }
+    s
+}
+
+/// The atmosphere settings (Rayleigh, Haze, Glow size and the two colours) differ from what the
+/// file's `_atm` holds, so a save would write them.
+pub fn atm_differs(file: &VoxFile, s: &crate::settings::Snapshot) -> bool {
+    !atm_edits(file, s).is_empty()
+}
+
+/// Put changed atmosphere settings into the file's `_atm` render settings (made if the file has
+/// none), leaving its other keys, such as ozone (`_o3_d`, `_o3_k`), as they are. True if the
+/// file changed, so its rOBJ chunks need writing.
+pub fn atm_to_vox(file: &mut VoxFile, s: &crate::settings::Snapshot) -> bool {
+    let edits = atm_edits(file, s);
+    if edits.is_empty() {
+        return false;
+    }
+    let at = match file.render_objects.iter().position(|d| d.get("_type").is_some_and(|t| t == "_atm")) {
+        Some(i) => i,
+        None => {
+            let mut d = Dict::new();
+            d.insert("_type".into(), "_atm".into());
+            file.render_objects.push(d);
+            file.render_objects.len() - 1
+        }
+    };
+    for (key, value) in edits {
+        file.render_objects[at].insert(key.into(), value);
+    }
+    true
 }
 
 /// The rOBJ entry holding Magic Mirror's camera keyframes (src/anim/camera.ts).
@@ -262,6 +346,107 @@ mod tests {
         assert_eq!(slots[0].1["_frustum"], "60.6");
         assert!(super::stored(&slots[0].1));
         assert!(!super::stored(&slots[1].1));
+    }
+
+    fn atm_file(pairs: &[(&str, &str)]) -> (Vec<u8>, crate::vox::VoxFile) {
+        use crate::vox_write::{write_new, NewObject, NewScene};
+        let kv = |p: &[(&str, &str)]| p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let mut render_objects = vec![kv(&[("_type", "_env"), ("_mode", "1")])];
+        if !pairs.is_empty() {
+            render_objects.push(kv(pairs));
+        }
+        let bytes = write_new(&NewScene { objects: vec![NewObject { name: "a".into(), size: [1, 1, 1], voxels: vec![[0, 0, 0, 1]], translation: None, rotation: None }], render_objects, ..Default::default() });
+        let file = crate::vox::parse(&bytes).unwrap();
+        (bytes, file)
+    }
+
+    /// What the app renders with after opening: every default, then the file's values.
+    fn opened(file: &crate::vox::VoxFile) -> crate::settings::Snapshot {
+        let mut s = crate::settings::Snapshot(Default::default());
+        for d in crate::setting_defs::DEFS {
+            s.set(d.key, d.default_value());
+        }
+        for (k, v) in super::settings_from_vox(file) {
+            s.set(&k, v);
+        }
+        s
+    }
+
+    const ATM: [(&str, &str); 8] = [("_type", "_atm"), ("_ray_d", "0.3"), ("_ray_k", "45 104 255"), ("_mie_d", "0.55"), ("_mie_k", "255 200 150"), ("_mie_g", "0.7"), ("_o3_d", "0.25"), ("_o3_k", "105 255 110")];
+
+    /// Every `_atm` key the renderer models is read; Mie colour among them.
+    #[test]
+    fn atmosphere_is_read() {
+        let (_, file) = atm_file(&ATM);
+        let s = opened(&file);
+        assert_eq!((s.num("atm.rayleighDensity", 0.0), s.num("atm.mieDensity", 0.0), s.num("atm.mieG", 0.0)), (0.3, 0.55, 0.7));
+        let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(close(s.vec("atm.mieColor", [0.0; 3]), [1.0, 200.0 / 255.0, 150.0 / 255.0]));
+        assert!(close(s.vec("atm.rayleighColor", [0.0; 3]), [45.0 / 255.0, 104.0 / 255.0, 1.0]));
+        // Without the key, Mie colour is the default white.
+        let (_, plain) = atm_file(&[("_type", "_atm"), ("_mie_d", "0.2")]);
+        assert_eq!(opened(&plain).vec("atm.mieColor", [0.0; 3]), [1.0; 3]);
+    }
+
+    /// A scene that was only opened saves byte for byte, with or without `_atm` (the default
+    /// Rayleigh colour 0.176, 0.408, 1 is "45 104 255" to within rounding).
+    #[test]
+    fn untouched_atmosphere_is_not_rewritten() {
+        for pairs in [&ATM[..], &[], &[("_type", "_atm"), ("_ray_k", "45 104 255")], &[("_type", "_atm"), ("_mie_k", "oops")]] {
+            let (bytes, mut file) = atm_file(pairs);
+            let s = opened(&file);
+            assert!(!super::atm_differs(&file, &s), "{pairs:?}");
+            assert!(!super::atm_to_vox(&mut file, &s), "{pairs:?}");
+            assert!(crate::vox_write::save(&bytes, &file, &Default::default()) == bytes, "{pairs:?}");
+        }
+        // Nor does a file whose settings are the schema's own defaults.
+        let (_, file) = atm_file(&[]);
+        let mut s = opened(&file);
+        s.set("atm.rayleighColor", serde_json::json!([0.176, 0.408, 1.0]));
+        assert!(!super::atm_differs(&file, &s));
+    }
+
+    /// A changed Mie colour is written to `_mie_k` and read back the same; the keys that didn't
+    /// change keep their text, and ozone (not modelled) is kept as it was.
+    #[test]
+    fn mie_colour_round_trips_and_ozone_is_kept() {
+        let (bytes, mut file) = atm_file(&ATM);
+        let mut s = opened(&file);
+        s.set("atm.mieColor", serde_json::json!([1.0, 0.5, 0.2]));
+        s.set("atm.mieG", serde_json::json!(0.91));
+        assert!(super::atm_differs(&file, &s));
+        assert!(super::atm_to_vox(&mut file, &s));
+        let saved = crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() });
+        let again = crate::vox::parse(&saved).unwrap();
+        let atm = again.render_object("_atm").unwrap();
+        let expect = [("_ray_d", "0.3"), ("_ray_k", "45 104 255"), ("_mie_d", "0.55"), ("_mie_k", "255 128 51"), ("_mie_g", "0.91"), ("_o3_d", "0.25"), ("_o3_k", "105 255 110")];
+        assert_eq!(atm.len(), expect.len() + 1);
+        for (k, v) in expect {
+            assert_eq!(atm[k], v, "{k}");
+        }
+        assert_eq!(again.render_objects.len(), 2);
+        let back = opened(&again);
+        let (want, got) = ([1.0, 0.5, 0.2], back.vec("atm.mieColor", [0.0; 3]));
+        assert!((0..3).all(|i| (want[i] - got[i]).abs() <= 0.5 / 255.0), "{got:?}");
+        assert_eq!(back.num("atm.mieG", 0.0), 0.91);
+        // Saved and reopened, nothing is left to write.
+        assert!(!super::atm_differs(&again, &back) && !super::atm_differs(&again, &s));
+    }
+
+    /// A file with no `_atm` gets one holding just what was changed; a nearly black colour
+    /// isn't written as "0 0 1", which would read back as full blue.
+    #[test]
+    fn atmosphere_is_added_when_the_file_has_none() {
+        let (bytes, mut file) = atm_file(&[]);
+        let mut s = opened(&file);
+        s.set("atm.mieColor", serde_json::json!([0.0, 0.0, 0.004]));
+        s.set("atm.mieDensity", serde_json::json!(1.25));
+        assert!(super::atm_to_vox(&mut file, &s));
+        let again = crate::vox::parse(&crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() })).unwrap();
+        let atm = again.render_object("_atm").unwrap();
+        assert_eq!((atm["_mie_k"].as_str(), atm["_mie_d"].as_str(), atm.len()), ("0 0 0", "1.25", 3));
+        assert_eq!(opened(&again).vec("atm.mieColor", [9.0; 3]), [0.0; 3]);
+        assert_eq!(again.render_object("_env").unwrap()["_mode"], "1");
     }
 
     /// A perspective slot's _frustum is tan(fov / 2), as MagicaVoxel writes it, and roll is

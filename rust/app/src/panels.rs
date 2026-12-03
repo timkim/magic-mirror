@@ -813,6 +813,7 @@ impl MirrorApp {
             let mut c = Changed::default();
             section(ui, "Camera", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::CAMERA));
             self.apply(c);
+            section(ui, "Scene info", false, |ui| self.scene_info_panel(ui));
         });
     }
 
