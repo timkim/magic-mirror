@@ -191,6 +191,8 @@ pub struct MirrorApp {
     pub untitled: bool,
     /// What's remembered between runs (prefs.rs).
     pub prefs: crate::prefs::Store,
+    /// Where the primary button last went down (view.rs `press_in`): where a click is.
+    pub press_at: Option<egui::Pos2>,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -289,6 +291,7 @@ impl MirrorApp {
             sel_ui: Default::default(),
             untitled: false,
             prefs: crate::prefs::Store::at(PathBuf::new(), Default::default()),
+            press_at: None,
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply(render);

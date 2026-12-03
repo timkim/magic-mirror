@@ -68,6 +68,64 @@ pub fn button_rows(ui: &mut egui::Ui, items: Vec<Btn>) -> Option<usize> {
     clicked
 }
 
+/// Gap between the buttons of a `button_row`, and the padding inside each.
+const ROW_GAP: f32 = 3.0;
+const ROW_PAD: f32 = 1.0;
+
+/// For `n` buttons side by side in `available` points: each one's width and its icon's size.
+/// The icon is made smaller when the column is narrow, so the row never needs a second line.
+pub fn row_fit(available: f32, n: usize) -> (f32, f32) {
+    let n = n.max(1) as f32;
+    let w = ((available - (n - 1.0) * ROW_GAP) / n).floor().max(14.0);
+    let icon = (w - 2.0 * ROW_PAD - 2.0).clamp(11.0, 16.0);
+    (w, icon)
+}
+
+/// Buttons that belong together as one choice, all on one row however narrow the column is
+/// (the Region tool's four kinds). Returns the index of the one clicked.
+pub fn button_row(ui: &mut egui::Ui, items: Vec<Btn>) -> Option<usize> {
+    let (w, icon_size) = row_fit(ui.available_width(), items.len());
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ROW_GAP;
+        ui.spacing_mut().button_padding.x = ROW_PAD;
+        for (i, b) in items.iter().enumerate() {
+            let icon = !b.label.is_ascii();
+            let text = RichText::new(&b.label).size(if icon { icon_size } else { 12.5 }).color(if b.on { theme::WELL } else { theme::INK });
+            let mut button = egui::Button::new(text).min_size(egui::vec2(w, 28.0));
+            if b.on {
+                button = button.fill(theme::LIVE);
+            }
+            if ui.add_enabled(b.ok, button).on_hover_text(&b.tip).clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    #[test]
+    fn four_buttons_fit_one_row_of_the_tool_column() {
+        // From narrower than the column ever is (about 90 points of content at its narrowest)
+        // to its widest.
+        for available in [70.0f32, 90.0, 124.0, 140.0, 300.0] {
+            let (w, icon) = row_fit(available, 4);
+            // The row is no wider than the column...
+            assert!(4.0 * w + 3.0 * ROW_GAP <= available, "{available}: {w}");
+            // ...and no button has to grow past its share to hold its icon.
+            assert!(icon + 2.0 * ROW_PAD <= w, "{available}: icon {icon} in {w}");
+            assert!((11.0..=16.0).contains(&icon));
+        }
+        // Full-size icons once there is room, as in the other rows.
+        assert_eq!(row_fit(140.0, 4).1, 16.0);
+        assert!(row_fit(90.0, 4).1 >= 14.0);
+    }
+}
+
 /// The brush size, fitted to the narrow tool column.
 fn size_slider(ui: &mut egui::Ui, size: &mut i32) {
     ui.spacing_mut().slider_width = (ui.available_width() - 52.0).max(40.0);
@@ -775,7 +833,8 @@ impl MirrorApp {
                 ui.label(theme::dim("Region"));
                 use crate::edit::RegionKind;
                 let colour = o.region == RegionKind::Colour;
-                match button_rows(
+                // Four kinds, one choice: on one row.
+                match button_row(
                     ui,
                     vec![
                         btn(icons::PALETTE, "Same palette colour: every voxel of that colour").on(colour && o.same_colour),
@@ -1168,7 +1227,7 @@ impl MirrorApp {
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::SELECTION).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Frame the selection (F)").clicked() {
                 self.frame_selected();
             }
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Reset the camera (5): yaw, pitch, roll and target back to 0; distance and lens stay").clicked() {
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Reset the camera (5): the view a newly opened scene gets, the whole scene from the front left (yaw -135, pitch 30, no roll); the lens stays").clicked() {
                 self.reset_camera();
             }
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::CUBE_FOCUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Align the view to the nearest face (6): straight on from the side, or from above or below").clicked() {
@@ -1482,12 +1541,12 @@ pub fn light_glyph(k: magic_prism::lights::Kind) -> &'static str {
 impl MirrorApp {
     /// Yaw, pitch, roll and the target back to 0 (distance, field of view and zoom stay).
     pub fn reset_camera(&mut self) {
-        for k in ["cam.yaw", "cam.pitch", "cam.roll"] {
-            self.settings.set(k, json!(0.0));
-        }
-        self.settings.set("cam.target", json!([0.0, 0.0, 0.0]));
+        // Back to the view a newly opened scene gets (camera.rs `reset`), the whole scene in it.
+        let Some((lo, hi)) = self.scene_box() else { return };
+        crate::camera::reset(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64));
+        self.slot = None;
         self.changed();
-        self.say("Camera reset: yaw, pitch, roll and target 0");
+        self.say("Camera reset: the whole scene from the front left (yaw -135, pitch 30)");
     }
 
     /// Hand the lights to the renderer (it starts over only if they changed).
