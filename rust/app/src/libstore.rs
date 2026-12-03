@@ -385,9 +385,24 @@ pub fn remove_asset(dir: &Path, id: &str) -> Result<(), String> {
         if !index["assets"].as_array().unwrap().iter().any(|a| a["file"] == gone["file"]) {
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(path.with_extension("ppm"));
+            remove_empty_folders(dir, &path);
         }
     }
     Ok(())
+}
+
+/// After the file at `path` has gone from the library folder `dir`: remove the folder it was in
+/// when nothing is left in it (a category whose last asset was removed), and that folder's
+/// parents likewise. Never the library folder itself, and never a folder that still holds
+/// anything (`remove_dir` refuses those).
+fn remove_empty_folders(dir: &Path, path: &Path) {
+    let mut folder = path.parent();
+    while let Some(d) = folder {
+        if d == dir || !d.starts_with(dir) || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        folder = d.parent();
+    }
 }
 
 // ---- The starter set ----
@@ -793,6 +808,46 @@ mod tests {
         assert_eq!(p.file, "rocks_stones/big_rock.vox");
         assert!(dir.join("rocks_stones/big_rock.ppm").is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing a category's last asset removes its folder too; a folder that still holds
+    /// something, and the library folder itself, always stay.
+    #[test]
+    fn removing_the_last_asset_of_a_category_removes_its_empty_folder() {
+        let (bytes, file) = garden();
+        let dir = tmp("empty-folder");
+        let c = Changes::default;
+        let rock = save_asset(&dir, &bytes, &file, c(), &[vec![6]], "Rock", "Rocks").unwrap();
+        let stone = save_asset(&dir, &bytes, &file, c(), &[vec![6]], "Stone", "Rocks").unwrap();
+        let cat = save_asset(&dir, &bytes, &file, c(), &[vec![6]], "Cat", "Animals").unwrap();
+        assert_eq!((rock.file.as_str(), stone.file.as_str(), cat.file.as_str()), ("rocks/rock.vox", "rocks/stone.vox", "animals/cat.vox"));
+        // Not the last one: the folder stays, with the other asset in it.
+        remove_asset(&dir, &rock.id).unwrap();
+        assert!(dir.join("rocks/stone.vox").is_file() && !dir.join("rocks/rock.vox").exists());
+        // The last one: the folder goes, the other category and the library stay.
+        remove_asset(&dir, &stone.id).unwrap();
+        assert!(!dir.join("rocks").exists());
+        assert!(dir.join("animals/cat.vox").is_file() && dir.join("index.json").is_file());
+        // A folder with anything else in it (the user's own file) is left alone.
+        std::fs::write(dir.join("animals/notes.txt"), "mine").unwrap();
+        remove_asset(&dir, &cat.id).unwrap();
+        assert!(!dir.join("animals/cat.vox").exists() && !dir.join("animals/cat.ppm").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("animals/notes.txt")).unwrap(), "mine");
+        // Folders inside folders go one by one, up to the library folder, which stays.
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/b/deep.vox"), b"x").unwrap();
+        std::fs::write(dir.join("index.json"), r#"{ "assets": [ { "id": "deep", "name": "Deep", "category": "A", "file": "a/b/deep.vox" } ] }"#).unwrap();
+        remove_asset(&dir, "deep").unwrap();
+        assert!(!dir.join("a").exists());
+        assert!(dir.is_dir() && dir.join("index.json").is_file());
+        // A flat library: removing its only asset never removes the library folder.
+        let flat = tmp("empty-flat");
+        std::fs::write(flat.join("one.vox"), b"x").unwrap();
+        std::fs::write(flat.join("index.json"), r#"{ "assets": [ { "id": "one", "name": "One", "file": "one.vox" } ] }"#).unwrap();
+        remove_asset(&flat, "one").unwrap();
+        assert!(flat.is_dir() && !flat.join("one.vox").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&flat);
     }
 
     #[test]
