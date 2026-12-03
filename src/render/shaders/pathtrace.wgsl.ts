@@ -949,7 +949,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Ground seen from the camera fades into the background with distance. At 1 this matches
     // MagicaVoxel (fitted: a fade of 1 - e^(-distance / 20000 voxels)); higher fades sooner.
-    if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0) {
+    // In fog the ground fades into the fog instead.
+    if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0 && P.fog.w <= 0.0) {
       // Blended rather than picked at random per sample, so the far ground isn't speckled.
       let fade = 1.0 - exp(-h.t * P.extra.y / 20000.0);
       radiance += throughput * backgroundRadiance(rd) * fade;
