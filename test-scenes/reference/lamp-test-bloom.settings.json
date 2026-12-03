@@ -1,0 +1,9 @@
+{
+  "_note": "lamp-test.vox with its stored camera (slot 0) and bloom Mix 50, Size 3, Aspect 0, Threshold 1: this PNG shrunk to 540x960 is identical to bloom/lamp-test-mix50-size3-asp0.",
+  "vox": "../lamp-test.vox",
+  "cam.slot": "0",
+  "bloom.mix": 0.5,
+  "bloom.scale": 0.03,
+  "bloom.aspect": 0.5,
+  "bloom.threshold": 1
+}
