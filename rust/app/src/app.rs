@@ -181,6 +181,8 @@ pub struct MirrorApp {
     pub sel_shown: Option<(u64, Option<i32>, i32)>,
     title: String,
     confirm_close: bool,
+    /// What the Scene info section last gathered about the open file.
+    pub info: crate::scene_info::InfoCache,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -268,6 +270,7 @@ impl MirrorApp {
             sel_shown: None,
             title: String::new(),
             confirm_close: false,
+            info: Default::default(),
         };
         if let Some(p) = path {
             app.open(PathBuf::from(p));
@@ -282,7 +285,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || self.scene.as_ref().is_some_and(|s| vox_settings::atm_differs(&s.baker.file, &self.settings))
     }
 
     /// Ask what to do with unsaved edits. False = cancel.
@@ -428,10 +431,12 @@ impl MirrorApp {
             let file = &mut self.scene.as_mut().unwrap().baker.file;
             vox_settings::keys_to_vox(file, &keys, end);
         }
+        // Atmosphere settings that differ from the file's (Haze, Mie colour...) go into its _atm.
+        let atm = vox_settings::atm_to_vox(&mut self.scene.as_mut().unwrap().baker.file, &self.settings);
         let scene = self.scene.as_ref().unwrap();
         let mut changes = Changes {
             materials: self.materials_dirty,
-            render_objects: self.keys_dirty,
+            render_objects: self.keys_dirty || atm,
             models: self.editor.changed_models.clone(),
             palette: self.palette_dirty,
             cameras: self.cameras_dirty,

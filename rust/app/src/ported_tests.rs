@@ -605,12 +605,10 @@ fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 
 /// Settings the renderer crate reads that the app's schema has no field for, so the renderer's
 /// fallback is what the app renders with. Add a key here only after checking that is intended.
-const RENDERER_ONLY: [&str; 3] = [
+const RENDERER_ONLY: [&str; 2] = [
     // The lights live in their own panel and the scene's sidecar, not in a schema field.
     "lights",
     "lights.on",
-    // The web app had a Mie colour setting; the native app has no control for it (white).
-    "atm.mieColor",
 ];
 
 /// The app writes every schema default into the settings it renders and sends to the farm with,
