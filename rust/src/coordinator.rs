@@ -585,4 +585,75 @@ mod tests {
         assert_eq!(safe_name("claude metro fall.vox"), "claude_metro_fall");
         assert_eq!(safe_name("???"), "_");
     }
+
+    // The four cases of test/farm.test.ts (the TypeScript FarmQueue), on this queue.
+
+    /// A job still uploading its scene has frames but hands none out until it is active.
+    #[test]
+    fn only_hands_out_frames_once_a_job_has_started() {
+        let mut q = Queue::new(1000);
+        let id = job(&mut q, 0, 3, 0);
+        q.job(&id).unwrap().status = "uploading";
+        assert!(q.next_work("a", "pc-a", 1).is_none());
+        // Asking still registers the worker, with nothing to do.
+        assert_eq!(q.workers.len(), 1);
+        assert_eq!((q.workers[0].name.as_str(), q.workers[0].current.is_none()), ("pc-a", true));
+        q.job(&id).unwrap().status = "active";
+        let w = q.next_work("a", "pc-a", 2).unwrap();
+        assert_eq!((w.frame, w.samples, w.job.as_str()), (0, 8, id.as_str()));
+    }
+
+    #[test]
+    fn spreads_frames_across_workers_and_finishes_the_job() {
+        let mut q = Queue::new(1000);
+        let id = job(&mut q, 0, 3, 0);
+        let got: Vec<i32> = ["a", "b", "a", "b"].iter().map(|w| q.next_work(w, w, 10).unwrap().frame).collect();
+        assert_eq!(got, [0, 1, 2, 3]);
+        assert!(q.next_work("c", "c", 11).is_none());
+        assert!(!q.complete(&id, 0, "a", 20));
+        assert!(!q.complete(&id, 1, "b", 20));
+        assert!(!q.complete(&id, 2, "a", 20));
+        assert!(q.complete(&id, 3, "b", 20));
+        assert_eq!(q.jobs[0].status, "done");
+        assert_eq!(q.jobs[0].finished, Some(20));
+        let st = q.status(20);
+        let a = st["workers"].as_array().unwrap().iter().find(|w| w["id"] == "a").unwrap();
+        assert_eq!(a["framesDone"], 2);
+        assert_eq!(a["online"], true);
+        assert_eq!((&st["jobs"][0]["done"], &st["jobs"][0]["total"], &st["jobs"][0]["avgFrameMs"]), (&json!(4), &json!(4), &json!(10)));
+        // A frame reported twice doesn't finish the job again.
+        assert!(!q.complete(&id, 3, "b", 30));
+    }
+
+    #[test]
+    fn reassigns_a_frame_whose_lease_expired_and_requeues_failures() {
+        let mut q = Queue::new(1000);
+        let id = job(&mut q, 0, 1, 0);
+        assert_eq!(q.next_work("a", "a", 0).unwrap().frame, 0);
+        assert_eq!(q.next_work("b", "b", 0).unwrap().frame, 1);
+        assert!(q.next_work("c", "c", 500).is_none());
+        assert_eq!(q.next_work("c", "c", 1500).unwrap().frame, 0); // a went quiet
+        q.fail(&id, 1, "b");
+        assert_eq!(q.next_work("d", "d", 1600).unwrap().frame, 1);
+        // A failure reported by a worker that no longer holds the frame changes nothing.
+        q.fail(&id, 1, "b");
+        assert!(matches!(q.jobs[0].frames[&1], FrameState::Leased { ref worker, .. } if worker == "d"));
+        // A late result from the original worker still counts.
+        assert!(!q.complete(&id, 0, "a", 1700));
+        assert!(q.complete(&id, 1, "d", 1700));
+        assert_eq!(q.jobs[0].status, "done");
+    }
+
+    #[test]
+    fn serves_the_oldest_job_first_and_skips_cancelled_ones() {
+        let mut q = Queue::new(1000);
+        let j1 = job(&mut q, 0, 0, 0);
+        let j2 = job(&mut q, 0, 0, 1);
+        assert_eq!(q.next_work("a", "a", 2).unwrap().job, j1);
+        q.job(&j2).unwrap().status = "cancelled";
+        assert!(q.next_work("b", "b", 3).is_none());
+        // Finishing the last frame of a cancelled job doesn't mark it done.
+        assert!(!q.complete(&j2, 0, "b", 4));
+        assert_eq!(q.job(&j2).unwrap().status, "cancelled");
+    }
 }
