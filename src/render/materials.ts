@@ -29,7 +29,8 @@ export function buildMaterialTable(palette: Uint8Array, materials: Map<number, V
     out[o + 3] = palette[i * 4 + 3] / 255;
     const type = TYPES[m?._type ?? '_diffuse'] ?? 0;
     out[o + 4] = type;
-    out[o + 5] = num(m, '_rough', 0.1);
+    // MagicaVoxel leaves _rough out of the file when it is 0 (as it does _g): missing means smooth.
+    out[o + 5] = num(m, '_rough', 0);
     // Older files store metalness in _weight; newer ones use _metal.
     out[o + 6] = type === 1 ? num(m, '_metal', num(m, '_weight', 1)) : num(m, '_metal', 0);
     out[o + 7] = type === 3 ? num(m, '_emit', num(m, '_weight', 1)) : 0;
@@ -40,7 +41,7 @@ export function buildMaterialTable(palette: Uint8Array, materials: Map<number, V
     // How see-through the surface is: glass defaults to clear, blend to opaque.
     // Media (_media/_cloud) are entered every time; blend uses its _trans.
     out[o + 11] = type === 2 ? num(m, '_trans', num(m, '_alpha', 1)) : type === 5 ? 1 : type === 4 ? num(m, '_trans', num(m, '_alpha', 0)) : 0;
-    out[o + 12] = num(m, '_d', 0); // density: absorption in glass, scattering in media
+    out[o + 12] = num(m, '_d', 0); // density of the medium inside (see the scales in pathtrace.wgsl.ts)
     // What fills the voxel (mirrors rust/src/materials.rs media_kind): 0 absorb, 1 scatter,
     // 2 emissive, 3 subsurface; glass, blend and cloud only. Absorb is the default for all three:
     // MagicaVoxel leaves _media_type out of the file for it (a Cloud saved as Absorb has none).
