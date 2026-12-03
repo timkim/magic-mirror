@@ -8,7 +8,7 @@
 
 import { get, writable } from 'svelte/store';
 import { IDENTITY_ROT } from '../vox/parser';
-import { placementBounds, worldToModel, type PlacedModel } from '../vox/scene';
+import { placementBounds, transformVoxel, worldToModel, type PlacedModel } from '../vox/scene';
 import type { GroupNode, Rot3, SceneNode, TransformFrame, TransformNode, VoxDict, VoxFile, VoxModel } from '../vox/types';
 import { Clipboard, type Clip } from './clipboard';
 import * as B from './brush';
@@ -712,9 +712,7 @@ export class VoxelEditor {
   }
 
   private toWorld(p: PlacedModel, l: V3): V3 {
-    const s = this.host.file!.models[p.modelId].size, r = p.rotation;
-    const d = [l[0] - Math.floor(s[0] / 2), l[1] - Math.floor(s[1] / 2), l[2] - Math.floor(s[2] / 2)];
-    return [0, 1, 2].map((i) => r[i * 3] * d[0] + r[i * 3 + 1] * d[1] + r[i * 3 + 2] * d[2] + p.translation[i]) as V3;
+    return transformVoxel(this.host.file!, p, l[0], l[1], l[2]);
   }
 
   // ---- Brushes (model edit) ---------------------------------------------------------------
