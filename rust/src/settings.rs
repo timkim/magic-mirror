@@ -176,8 +176,8 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             ground: if s.boolean("ground.enabled", true) { Some(s.vec("ground.color", [0.078; 3])) } else { None },
             horizon_fade: s.num("ground.horizon", 1.0),
             fog_color: s.vec("fog.color", [1.0; 3]),
-            // 0.005: src/render/params.ts FOG_SCALE.
-            fog_density: s.num("fog.density", 0.0) * 0.005,
+            // 0.001: src/render/params.ts FOG_SCALE.
+            fog_density: s.num("fog.density", 0.0) * 0.001,
             fog_g: s.num("fog.g", 0.0),
             ground_height,
             display: { let p = post(s); (p.exposure, p.tonemap) },
