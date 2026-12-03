@@ -95,7 +95,8 @@ export function settingsFromVox(file: VoxFile): Record<string, SettingValue> {
   }
   const film = renderObject(file, '_film');
   if (film) {
-    // TODO(match): _expo looks like a linear multiplier (1 = neutral); stored here as EV.
+    // _expo is a linear multiplier before the tone curve (1 = neutral; confirmed by the
+    // sky-front-expo025 reference); stored here as EV.
     setNum('post.exposure', film._expo, (v) => (v > 0 ? Math.log2(v) : 0));
     setNum('post.vignette', film._vig);
     setNum('post.gamma', film._gam);
@@ -136,7 +137,7 @@ export function storedCameraSlots(file: VoxFile): number[] {
   return file.cameras.filter((c) => Number(c.attrs._radius) > 0).map((c) => c.id).sort((a, b) => a - b);
 }
 
-/** Offset between MagicaVoxel's stored yaw and our orbit yaw. TODO(match): calibrate with a reference. */
+/** Offset between MagicaVoxel's stored yaw and our orbit yaw (confirmed by the cam-yaw and cam-orth references). */
 export const YAW_OFFSET = -90;
 const wrap = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
 
@@ -149,7 +150,7 @@ export function cameraFromSlot(file: VoxFile, id: number): Record<string, Settin
   const ang = nums(cam.attrs._angle);
   if (focus.length === 3) out['cam.target'] = [focus[0], focus[1], focus[2]];
   // Stored pitch is negative when looking down; ours is positive when the camera is above.
-  // Stored yaw is the panel yaw negated (verified). TODO(match): yaw zero direction.
+  // Stored yaw is the panel yaw negated (verified).
   if (ang.length >= 2) {
     out['cam.pitch'] = Math.max(-89, Math.min(89, -ang[0]));
     out['cam.yaw'] = wrap(ang[1] + YAW_OFFSET);
@@ -159,7 +160,7 @@ export function cameraFromSlot(file: VoxFile, id: number): Record<string, Settin
   const mode = cam.attrs._mode;
   if (mode === 'orth' || mode === 'iso') {
     out['cam.projection'] = 'orth';
-    // Panel zoom = 2 × _frustum; treated as the visible height. TODO(match): verify.
+    // Panel zoom = 2 × _frustum, the visible height in voxels (confirmed by the cam-orth reference).
     const fr = nums(cam.attrs._frustum);
     if (fr.length) out['cam.orthoSize'] = fr[0] * 2;
     out['cam.distance'] = 2000;
