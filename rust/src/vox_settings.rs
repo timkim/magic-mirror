@@ -239,13 +239,12 @@ const fn slot(setting: &'static str, kind: &'static str, key: &'static str, code
 /// keys. Not here, on purpose: the camera (`cam.*` apart from aperture and focus; it is saved by
 /// storing a camera slot or as camera keys), lights (the sidecar file), the output size, preview
 /// and sample counts, playback and Denoise on/off (the app's own, kept from scene to scene), and
-/// MIS-Reflect, MIS-Scatter and TR-Shadow (app preferences; MagicaVoxel doesn't save its sampling
-/// switches in the file either).
+/// the seven sampling settings that are app preferences: the bounce counts and energy
+/// (`rt.diffuse`, `rt.specular`, `rt.scatter`, `rt.energy`) and MIS-Reflect, MIS-Scatter and
+/// TR-Shadow. The app shows the user's own values for those whatever the file says, so they
+/// never make a scene unsaved and a file's `_bounce` is never rewritten: it stays as
+/// MagicaVoxel (or a new scene's defaults) left it.
 static SLOTS: &[Slot] = &[
-    slot("rt.diffuse", "_bounce", "_diffuse", Codec::Num(1.0)),
-    slot("rt.specular", "_bounce", "_specular", Codec::Num(1.0)),
-    slot("rt.scatter", "_bounce", "_scatter", Codec::Num(1.0)),
-    slot("rt.energy", "_bounce", "_energy", Codec::Num(1.0)),
     slot("sky.mode", "_env", "_mode", Codec::Sky),
     slot("sun.intensity", "_inf", "_i", Codec::Num(1.0)),
     slot("sun.color", "_inf", "_k", Codec::Light),
@@ -825,6 +824,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The bounce counts, energy and the MIS and TR-Shadow switches are app preferences: the
+    /// app shows the user's values over the file's, so they are never a change to save and the
+    /// file's `_bounce` stays as it is.
+    #[test]
+    fn sampling_preferences_are_not_saved() {
+        let (_, bytes) = references().remove(0);
+        let mut file = crate::vox::parse(&bytes).unwrap();
+        let mut s = opened(&file);
+        let before = super::settings_fingerprint(&s);
+        for (k, v) in [("rt.diffuse", 10.0), ("rt.specular", 10.0), ("rt.scatter", 10.0), ("rt.energy", 7.0)] {
+            s.set(k, serde_json::json!(v));
+        }
+        for k in ["rt.misReflect", "rt.misScatter", "rt.trShadow"] {
+            s.set(k, serde_json::json!(true));
+        }
+        assert_eq!(super::settings_fingerprint(&s), before);
+        assert!(!super::settings_differ(&file, &s) && !super::settings_to_vox(&mut file, &s));
+        // Saved for another reason (fog), `_bounce` is still MagicaVoxel's bytes.
+        s.set("fog.density", serde_json::json!(0.2));
+        assert!(super::settings_to_vox(&mut file, &s));
+        let saved = crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() });
+        let again = crate::vox::parse(&saved).unwrap();
+        let bounce = again.render_object("_bounce").unwrap();
+        assert_eq!((bounce["_diffuse"].as_str(), bounce["_specular"].as_str(), bounce["_scatter"].as_str(), bounce["_energy"].as_str()), ("2", "5", "5", "3"));
+        let differing: Vec<String> = chunks(&saved, &again).iter().zip(chunks(&bytes, &file)).filter(|(a, b)| a.1 != b.1).map(|(a, _)| kind(a.1)).collect();
+        assert_eq!(differing, vec!["_fog_uni"]);
+        assert!(super::SLOTS.iter().all(|s| s.kind != "_bounce" && !["rt.misReflect", "rt.misScatter", "rt.trShadow"].contains(&s.setting)));
     }
 
     /// The observed bug: a scene saved with the Atmosphere sky reopened as Uniform.
