@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -388,6 +388,8 @@ pub struct Assistant {
     has_undo: bool,
     /// "Undo this reply" was clicked.
     undo_request: Option<u64>,
+    /// Replies parsed for display (markdown.rs).
+    md: crate::markdown::Cache,
 }
 
 fn rpc(msg: &Value, calls: &Sender<ToolCall>, ctx: &egui::Context, panel: bool) -> Option<Value> {
@@ -469,8 +471,9 @@ fn from_panel(query: &str, header: bool) -> bool {
 }
 
 /// Start Claude Code; on Windows npm installs it as claude.cmd, which Command finds by name.
+/// Without a console window of its own (Windows).
 fn spawn(claude: &str, args: &[String]) -> std::io::Result<Child> {
-    let go = |cmd: &str| Command::new(cmd).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let go = |cmd: &str| magic_prism::coordinator::quiet_command(cmd).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     match go(claude) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && cfg!(windows) && !claude.ends_with(".cmd") => go(&format!("{claude}.cmd")),
         r => r,
@@ -490,7 +493,7 @@ impl Assistant {
                 break;
             }
         }
-        let mut a = Assistant { port, calls: rx, claude: "claude".into(), version: Default::default(), chat: Chat::default(), input: String::new(), session: None, run: None, files: None, shot: None, shots: Kept::new(SHOTS), reply: None, replies: 0, ended: None, marks: Default::default(), has_undo: false, undo_request: None };
+        let mut a = Assistant { port, calls: rx, claude: "claude".into(), version: Default::default(), chat: Chat::default(), input: String::new(), session: None, run: None, files: None, shot: None, shots: Kept::new(SHOTS), reply: None, replies: 0, ended: None, marks: Default::default(), has_undo: false, undo_request: None, md: Default::default() };
         a.probe();
         a
     }
@@ -715,17 +718,8 @@ impl Assistant {
                         });
                     }
                     Msg::Claude(t) => {
-                        // Code blocks (```) in monospace; everything selectable.
-                        for (k, part) in t.split("```").enumerate() {
-                            if k % 2 == 1 {
-                                let code = part.split_once('\n').map(|(first, rest)| if first.trim().chars().all(|c| c.is_alphanumeric()) { rest } else { part }).unwrap_or(part);
-                                egui::Frame::new().fill(theme::WELL).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-                                    ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace()).selectable(true));
-                                });
-                            } else if !part.trim().is_empty() {
-                                ui.add(egui::Label::new(part.trim()).selectable(true));
-                            }
-                        }
+                        // Markdown as formatted text (markdown.rs); Copy gives the reply as written.
+                        crate::markdown::show(ui, &self.md.blocks(t));
                         if ui.small_button(format!("{} Copy", crate::icons::COPY)).on_hover_text("Copy this reply").clicked() {
                             ui.ctx().copy_text(t.clone());
                         }
@@ -980,6 +974,44 @@ mod tests {
         assert!(long.ends_with('…'));
         assert_eq!(label("render_preview"), "Rendered a preview");
         assert_eq!(label("some_new_tool"), "some new tool");
+    }
+
+    /// Copy chat gives replies as Claude wrote them, Markdown marks and all.
+    #[test]
+    fn copy_chat_keeps_the_markdown_as_written() {
+        let reply = "**Where it is:** on the roof\n\n- `add_model` first\n- [docs](https://example.com)";
+        let chat = Chat { messages: vec![Msg::User("where?".into()), Msg::Claude(reply.into())], ..Default::default() };
+        assert_eq!(chat.text(), format!("You: where?\n\nClaude: {reply}"));
+        // What is shown has no marks.
+        let blocks = crate::markdown::parse(reply);
+        assert_eq!(blocks.len(), 3);
+        assert!(!format!("{blocks:?}").contains("**"));
+    }
+
+    /// Every program the app starts goes through `quiet_command` (no console window on
+    /// Windows): nothing in the app or the renderer crate builds a `Command` of its own.
+    #[test]
+    fn every_child_process_is_started_without_a_window() {
+        let needle = concat!("Command::", "new(");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs = vec![root.join("src"), root.join("../src")];
+        let (mut files, mut found) = (0, vec![]);
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    files += 1;
+                    let n = std::fs::read_to_string(&p).unwrap().matches(needle).count();
+                    if n > 0 {
+                        found.push((p.file_name().unwrap().to_string_lossy().to_string(), n));
+                    }
+                }
+            }
+        }
+        assert!(files > 30);
+        assert_eq!(found, [("coordinator.rs".to_string(), 1)], "start programs with magic_prism::coordinator::quiet_command");
     }
 
     /// Every tool the app offers has a label of its own (not just its name with spaces).
