@@ -34,8 +34,11 @@ export function buildMaterialTable(palette: Uint8Array, materials: Map<number, V
     // Older files store metalness in _weight; newer ones use _metal.
     out[o + 6] = type === 1 ? num(m, '_metal', num(m, '_weight', 1)) : num(m, '_metal', 0);
     out[o + 7] = type === 3 ? num(m, '_emit', num(m, '_weight', 1)) : 0;
-    // _ri is the real refractive index; _ior stores it minus one.
-    out[o + 8] = num(m, '_ri', num(m, '_ior', 0.3) + 1);
+    // _ri is the real refractive index; _ior stores it minus one. MagicaVoxel leaves both out of
+    // the file at index 1 (as it does _rough at 0): a material it saved (it has _trans) without
+    // them bends and reflects nothing. Other files without them get the default 1.3.
+    const noIndex = m !== undefined && (m._trans !== undefined || m._alpha !== undefined) ? 0 : 0.3;
+    out[o + 8] = num(m, '_ri', num(m, '_ior', noIndex) + 1);
     out[o + 9] = num(m, '_flux', 0);
     out[o + 10] = num(m, '_sp', num(m, '_spec', 0.5));
     // How see-through the surface is: glass defaults to clear, blend to opaque.

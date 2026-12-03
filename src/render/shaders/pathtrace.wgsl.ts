@@ -82,8 +82,13 @@ const EPS = 1e-3;
 const ABSORB_SCALE = 1.0;
 // Scatter: collisions per voxel of travel, per unit of _d.
 const SCATTER_SCALE = 1.0;
-// Subsurface is far denser: a block looks solid even at _d 0.01.
-const SSS_SCALE = 40.0;
+// Subsurface: the block's faces are a matt skin that light also passes through (see sssSkin);
+// inside is a scattering medium of this many collisions per voxel, per unit of _d.
+const SSS_SCALE = 1.0;
+// Of the light that meets the skin, the share sent back on the same side and the share sent on
+// through it (both spread evenly like a matt surface, both tinted by the colour).
+const SSS_REFLECT = 0.3;
+const SSS_TRANSMIT = 0.7;
 // Emissive: light given off per voxel of travel, per unit of _d (x the colour).
 const MEDIA_EMIT_SCALE = 0.8;
 
@@ -265,6 +270,8 @@ fn mediaGlow(m: Material) -> vec3f {
   return m.color.rgb * m.c.x * MEDIA_EMIT_SCALE;
 }
 // Collisions per voxel of travel in a scattering medium.
+// A subsurface block (Cloud with the SSS medium): its faces are a skin, not an open boundary.
+fn isSss(m: Material) -> bool { return mediaKind(m) == 3u && m.b.w > 0.0; }
 fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-5) * select(SCATTER_SCALE, SSS_SCALE, mediaKind(m) == 3u); }
 
 // Light lost per voxel along a shadow ray inside a material (absorption or scattering out).
@@ -311,21 +318,30 @@ fn fresnel(cosi: f32, eta: f32) -> f32 {
   return f0 + (1.0 - f0) * pow(1.0 - clamp(cosi, 0.0, 1.0), 5.0);
 }
 
+// A rough glass face: the ray meets a facet tilted off the face at random, more with roughness,
+// and reflects or refracts there. So the view through blurs with (index - 1) x roughness and
+// reflections blur about twice as much as that, as on real frosted glass. The spread is fitted to
+// MagicaVoxel's renders at _rough 0.1, 0.3 and 0.6 (glass-rough) and Blend at 0.2 (blend-trans).
+const GLASS_ROUGH = 0.3;
+fn roughNormal(rd: vec3f, nf: vec3f, rough: f32) -> vec3f {
+  if (rough <= 0.0) { return nf; }
+  let mn = normalize(nf + randomUnit() * (GLASS_ROUGH * rough));
+  return select(nf, mn, dot(rd, mn) < -1e-3);
+}
 // Reflect or refract at an interface. nf faces the incoming ray; eta = n_from / n_to.
 // Returns the new direction in xyz and w = 1 when it went through.
 fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
-  let cosi = -dot(rd, nf);
-  let refr = refract(rd, nf, eta);
+  let mn = roughNormal(rd, nf, rough);
+  let cosi = -dot(rd, mn);
+  let refr = refract(rd, mn, eta);
   let tir = dot(refr, refr) < 1e-8;
   if (tir || rand() < fresnel(cosi, eta)) {
-    var d = reflect(rd, nf);
-    let g = normalize(d + randomUnit() * rough * rough);
-    if (dot(g, nf) > 0.0) { d = g; }
+    var d = reflect(rd, mn);
+    if (dot(d, nf) <= 0.0) { d = reflect(rd, nf); }
     return vec4f(d, 0.0);
   }
   var d = normalize(refr);
-  let g = normalize(d + randomUnit() * rough * rough);
-  if (dot(g, nf) < 0.0) { d = g; }
+  if (dot(d, nf) >= 0.0) { d = normalize(refract(rd, nf, eta) - nf * 1e-6); }
   return vec4f(d, 1.0);
 }
 
@@ -334,15 +350,14 @@ fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
 struct BothWays { refl: vec3f, refr: vec3f, f: f32 };
 fn dielectricBoth(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> BothWays {
   var out: BothWays;
-  let cosi = -dot(rd, nf);
-  let refr = refract(rd, nf, eta);
+  let mn = roughNormal(rd, nf, rough);
+  let cosi = -dot(rd, mn);
+  let refr = refract(rd, mn, eta);
   out.f = select(fresnel(cosi, eta), 1.0, dot(refr, refr) < 1e-8);
-  out.refl = reflect(rd, nf);
-  let g = normalize(out.refl + randomUnit() * rough * rough);
-  if (dot(g, nf) > 0.0) { out.refl = g; }
+  out.refl = reflect(rd, mn);
+  if (dot(out.refl, nf) <= 0.0) { out.refl = reflect(rd, nf); }
   out.refr = normalize(refr + nf * 1e-12);
-  let g2 = normalize(out.refr + randomUnit() * rough * rough);
-  if (dot(g2, nf) < 0.0) { out.refr = g2; }
+  if (dot(out.refr, nf) >= 0.0) { out.refr = normalize(refract(rd, nf, eta) - nf * 1e-6); }
   return out;
 }
 
@@ -933,7 +948,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let hp = ro + rd * h.t;
 
     // Leaving a cloud: no surface, just carry on.
-    if (inside != 0u && h.id == 0u && isCloud(mats[inside])) {
+    // (A subsurface block has a skin instead: below.)
+    // Blend from inside: only its see-through share is skin or lets the ray out; the rest of the
+    // face is the back of its opaque share (matt, below).
+    let blendWall = inside != 0u && h.id == 0u && mats[inside].a.x == 4.0 && rand() >= mats[inside].b.w;
+    let sssOut = inside != 0u && h.id == 0u && isSss(mats[inside]) && !blendWall;
+    if (inside != 0u && h.id == 0u && isCloud(mats[inside]) && !sssOut && !blendWall) {
       inside = 0u;
       ro = hp - h.n * EPS;
       bounce--;
@@ -943,7 +963,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Leaving a clear material into air.
-    if (inside != 0u && h.id == 0u) {
+    if (inside != 0u && h.id == 0u && !sssOut && !blendWall) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
       let m = mats[inside];
@@ -968,12 +988,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (h.id == GROUND_ID) {
       m.color = vec4f(P.ground.rgb, 1.0); m.a = vec4f(0.0, 1.0, 0.0, 0.0); m.b = vec4f(1.5, 0.0, 0.0, 0.0); m.c = vec4f(0.0);
     } else {
-      m = mats[h.id];
+      m = mats[select(h.id, inside, sssOut || blendWall)];
     }
+    // Blend (and Glass): _trans is the share of the face that is skin; the rest is its ordinary surface.
+    let sssFace = h.id != GROUND_ID && h.id != inside && h.id != 0u && isSss(m);
+    let sssIn = sssFace && rand() < m.b.w;
 
     // Entering a cloud: no surface, the ray continues inside (and may scatter, glow or be
     // absorbed). Glass and blend have a surface even with a medium inside (below).
-    if (h.id != GROUND_ID && h.id != inside && isCloud(m) && isClear(m) && rand() < m.b.w) {
+    if (h.id != GROUND_ID && h.id != inside && isCloud(m) && isClear(m) && !sssFace && !sssOut && !blendWall && rand() < m.b.w) {
       inside = h.id;
       ro = hp - h.n * EPS;
       bounce--;
@@ -983,7 +1006,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Entering a clear material (glass, or the see-through part of a blend).
-    if (h.id != GROUND_ID && h.id != inside && isClear(m) && rand() < m.b.w) {
+    if (h.id != GROUND_ID && h.id != inside && isClear(m) && !sssFace && !sssOut && !blendWall && rand() < m.b.w) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
       if (cameraPath && !splitDone && inside == 0u) {
@@ -1004,8 +1027,16 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       continue;
     }
 
-    let albedo = m.color.rgb;
+    var albedo = m.color.rgb;
     let mtype = m.a.x;
+    // The skin of a subsurface block, met from outside or from inside: a matt surface that sends
+    // part of the light on through to the other side (sn: the side the path leaves on).
+    var sn = h.n;
+    let skin = sssIn || sssOut;
+    if (skin) {
+      albedo *= SSS_REFLECT + SSS_TRANSMIT;
+      if (rand() * (SSS_REFLECT + SSS_TRANSMIT) < SSS_TRANSMIT) { sn = -h.n; inside = select(h.id, 0u, sssOut); }
+    }
     if (!fSet) { fSet = true; fAlbedo = albedo; fNormal = h.n; fDepth = distance(hp, P.camPos.xyz); }
     if (mtype == 3.0 && m.a.w > 0.0) {
       // Strength fitted against MagicaVoxel renders (the light emitters cast on nearby surfaces).
@@ -1029,7 +1060,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     cameraPath = false;
     lastPhasePdf = 0.0;
     lastReflect = false;
-    var p = hp + h.n * EPS;
+    var p = hp + sn * EPS;
     // Pixelated: light each voxel face once, at its centre (on the ground, per ground cell).
     if (flag(FLAG_PIXELATED)) {
       if (h.id == GROUND_ID) { p = vec3f(floor(hp.xy) + 0.5, hp.z) + h.n * EPS; }
@@ -1037,11 +1068,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         let cell = floor(hp - P.gridOrigin.xyz - h.n * 0.5);
         p = P.gridOrigin.xyz + cell + vec3f(0.5) + h.n * (0.5 + EPS);
       }
+      if (sn.x != h.n.x || sn.y != h.n.y || sn.z != h.n.z) { p -= h.n * (2.0 * EPS); }
     }
 
     // Blend materials have a glossy coat whose strength follows Fresnel and _sp.
-    let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0);
-    let isMetal = (mtype == 1.0 || mtype == 4.0) && rand() < m.a.z;
+    let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0 && !skin && !blendWall);
+    let isMetal = (mtype == 1.0 || mtype == 4.0) && !skin && !blendWall && rand() < m.a.z;
     if (isMetal || rand() < coat) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
@@ -1077,7 +1109,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       // In fog the sun doesn't reach surfaces (see fogTransmittance); its place is taken by the
       // fog's glow, which is brightest around the sun.
       let useGlow = P.sunColor.w > 0.5 && fogLeft && scatLeft > 0u && inside == 0u;
-      let useSun = (P.sunColor.w > 0.5 && P.fog.w <= 0.0) || useGlow;
+      // (A path out of diffuse bounces ends at a subsurface skin without picking up the sun.)
+      let useSun = ((P.sunColor.w > 0.5 && P.fog.w <= 0.0) || useGlow) && !(done && skin);
       let useEnv = envSampling();
       let useLamps = lampCount() > 0u && inside == 0u;
       let useLights = lightCount() > 0u && inside == 0u;
@@ -1094,15 +1127,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       glowChance = select(0.0, 1.0 / weight, useGlow && !done);
       if (pickLight) {
         let ls = sampleLight(p);
-        let ndl = dot(h.n, ls.dir);
+        let ndl = dot(sn, ls.dir);
         if (ndl > 0.0 && max(ls.value.r, max(ls.value.g, ls.value.b)) > 0.0) {
           neeValue = throughput * albedo * (1.0 / PI) * ls.value * ndl * weight;
           neeOrigin = p; neeDir = ls.dir; neeInside = inside; neePending = true;
           neeLamp = true; neeMax = select(ls.dist - 2.0 * EPS, BIG, ls.dist >= BIG);
         }
       } else if (pickLamp) {
-        let ls = sampleLamp(p, h.n);
-        let ndl = dot(h.n, ls.dir);
+        let ls = sampleLamp(p, sn);
+        let ndl = dot(sn, ls.dir);
         if (ls.pdf > 0.0 && ndl > 0.0) {
           let bsdfPdf = ndl / PI;
           // The last bounce has no bounce ray to share the job with.
@@ -1117,7 +1150,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         // weighed against the bounce ray finding the same glow (which also covers the fog in
         // front of whatever blocks l). The energy limit applies as it does to the bounce ray's.
         let l = sampleHG(P.sunDir.xyz, P.extra.w);
-        let ndl = dot(h.n, l);
+        let ndl = dot(sn, l);
         if (ndl > 0.0) {
           let ph = phaseHG(dot(l, P.sunDir.xyz), P.extra.w);
           let gp = ph / weight;
@@ -1129,14 +1162,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
       } else if (pickSun) {
         let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
-        let ndl = dot(h.n, l);
+        let ndl = dot(sn, l);
         if (ndl > 0.0) {
           neeValue = throughput * albedo * (1.0 / PI) * P.sunColor.rgb * ndl * weight;
           neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
         }
       } else if (useEnv && pick == nSun) {
         let s = sampleEnv();
-        let ndl = dot(h.n, s.xyz);
+        let ndl = dot(sn, s.xyz);
         if (ndl > 0.0 && s.w > 0.0) {
           let bsdfPdf = ndl / PI;
           let mis = s.w * s.w / (s.w * s.w + bsdfPdf * bsdfPdf);
@@ -1145,10 +1178,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
       throughput *= albedo;
-      ro = p; rd = cosineHemisphere(h.n);
+      ro = p; rd = cosineHemisphere(sn);
       diffuseOrigin = p;
-      diffuseNormal = h.n;
-      lastDiffusePdf = max(dot(rd, h.n), 0.0) / PI;
+      diffuseNormal = sn;
+      lastDiffusePdf = max(dot(rd, sn), 0.0) / PI;
     }
 
     if (bounce >= 4u) {
