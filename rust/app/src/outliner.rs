@@ -55,6 +55,8 @@ pub enum Action {
     Enter(Vec<i32>),
     /// A command from the item's right-click menu (the item is selected first).
     Command(Vec<i32>, Command),
+    /// The row's eye was clicked: hide the object, or show it again.
+    ToggleHidden(Vec<i32>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,6 +87,20 @@ pub fn show(ui: &mut egui::Ui, items: &[Item], selected: &[i32], path: &mut Vec<
             *out = Some(Action::Enter(path.clone()));
         } else if response.clicked() {
             *out = Some(Action::Select(path.clone()));
+        }
+        // The eye, at the row's right edge: always there on a hidden row (so hidden things can be
+        // found and shown again), and under the pointer on the others. Rows it isn't on cost
+        // nothing extra.
+        let right = ui.max_rect().right();
+        let eye = egui::Rect::from_min_max(egui::pos2(right - 28.0, response.rect.top()), egui::pos2(right - 6.0, response.rect.bottom()));
+        let row = egui::Rect::from_min_max(response.rect.left_top(), eye.max);
+        if ui.is_rect_visible(eye) && (it.hidden || ui.rect_contains_pointer(row)) {
+            let r = ui.interact(eye, ui.make_persistent_id(("outline-eye", it.id)), egui::Sense::click()).on_hover_text(if it.hidden { "Hidden: click to show" } else { "Click to hide" });
+            let colour = if r.hovered() { theme::INK } else { theme::DIM };
+            ui.painter().text(eye.center(), egui::Align2::CENTER_CENTER, if it.hidden { crate::icons::EYE_SLASH } else { crate::icons::EYE }, egui::FontId::proportional(14.0), colour);
+            if r.clicked() {
+                *out = Some(Action::ToggleHidden(path.clone()));
+            }
         }
         response.context_menu(|ui| {
             for (c, label, key) in [(Command::Cut, "Cut", "Ctrl+X"), (Command::Copy, "Copy", "Ctrl+C"), (Command::Paste, "Paste", "Ctrl+V"), (Command::Duplicate, "Duplicate", "Ctrl+D"), (Command::Delete, "Delete", "Del")] {
