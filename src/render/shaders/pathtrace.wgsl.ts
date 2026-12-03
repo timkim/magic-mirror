@@ -296,23 +296,20 @@ fn sampleHG(dir: vec3f, g: f32) -> vec3f {
   return normalize(basis(dir) * vec3f(sinT * cos(phi), sinT * sin(phi), cosT));
 }
 
-// Fog fills the scene's box (a little wider than the voxels, down to the ground).
-fn fogInterval(ro: vec3f, rd: vec3f) -> vec2f {
-  let pad = vec3f(vec2f(P.dims.xy) * 0.25, 0.0);
-  let lo = vec3f(P.gridOrigin.xy, min(P.gridOrigin.w, P.gridOrigin.z)) - pad;
-  let hi = P.gridOrigin.xyz + vec3f(P.dims.xyz) + pad + vec3f(0.0, 0.0, f32(P.dims.z) * 0.25);
-  let inv = safeInv(rd);
-  let ta = (lo - ro) * inv; let tb = (hi - ro) * inv;
-  let t0 = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), max(min(ta.z, tb.z), 0.0));
-  let t1 = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
-  return vec2f(t0, t1);
-}
+// Fog, as MagicaVoxel renders it (fitted on its fog-d005 / fog-d030 references):
+// - It is uniform and has no end: extinction per voxel is 0.001 x its density (P.fog.w), and
+//   the far ground fades into it as 1 - e^(-extinction x distance).
+// - A ray scatters in it once. Where it does, the sun arrives at full strength (the fog casts
+//   no shadow on its own glow), so an open view shows sun x phase(angle to the sun) whatever the
+//   density. After that the ray flies on through clear air to whatever it meets.
+// - Nothing else gets the sun straight: its light can't cross endless fog, so surfaces are lit
+//   by the glow alone (soft shadows away from the sun) and sun shadows vanish.
+// Set while the shadow ray of the fog's own glow is traced.
+var<private> fogGlowRay: bool;
 
 fn fogTransmittance(ro: vec3f, rd: vec3f, tMax: f32) -> f32 {
-  if (P.fog.w <= 0.0) { return 1.0; }
-  let iv = fogInterval(ro, rd);
-  let len = max(0.0, min(iv.y, tMax) - iv.x);
-  return exp(-P.fog.w * len);
+  if (P.fog.w <= 0.0 || fogGlowRay) { return 1.0; }
+  return exp(-P.fog.w * max(tMax, 0.0));
 }
 
 fn fresnel(cosi: f32, eta: f32) -> f32 {
@@ -763,6 +760,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var throughput = vec3f(1.0);
   var inside = 0u;          // id of the clear material or medium the ray is travelling through
   var cameraPath = true;    // still seeing directly through glass from the camera
+  var seen = vec3f(0.0);    // lamps and sky the camera sees directly (through glass too): never clamped
   var lastDiffusePdf = 0.0; // pdf of the last bounce if it was diffuse (for MIS), else 0
   let maxBounces = P.misc.z;
   // Bounces left by kind (MagicaVoxel's Bounce settings), and the energy limit on indirect light.
@@ -785,6 +783,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var neeInside = 0u;
   var neeDirect = false;    // the sun in a reflection: direct light, so not energy-limited
   var neeLamp = false;      // light from a lamp voxel (blocked by any voxel)
+  var neeFogGlow = false;   // the sun reaching a point in the fog (the fog doesn't dim it)
+  var fogLeft = P.fog.w > 0.0; // the path hasn't scattered in the fog yet
+  var segment: Hit;         // the ray being followed, kept while its fog glow is looked up
+  var segmentKept = false;
+  var glowChance = 0.0;     // chance the last diffuse bounce aimed at the fog's glow itself (0 = it didn't)
   var neeMax = BIG;         // how far the shadow ray goes
   var diffuseOrigin = vec3f(BIG); // where the last diffuse bounce left from (lamp MIS)
   var diffuseNormal = vec3f(0.0, 0.0, 1.0);
@@ -813,7 +816,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   loop {
     if (neePending) {
       // Lamps always cast shadows (Shadow only switches off the sun's).
+      fogGlowRay = neeFogGlow;
       let vis = select(vec3f(1.0), shadowTransmittance(neeOrigin, neeDir, neeInside, neeMax, neeLamp), flag(FLAG_SHADOW) || neeLamp);
+      fogGlowRay = false;
+      neeFogGlow = false;
       radiance += select(limitEnergy(neeValue * vis, bounce, energy), neeValue * vis, neeDirect);
       neePending = false;
       neeDirect = false;
@@ -832,10 +838,37 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       cameraPath = false;
       lastDiffusePdf = 0.0; lastPhasePdf = 0.0; lastReflect = false; lampChance = 0.0;
       fSet = true;
+      fogLeft = P.fog.w > 0.0; glowChance = 0.0; segmentKept = false;
     }
-    bounce++;
-
-    let h = traceScene(ro, rd, inside);
+    var h: Hit;
+    if (segmentKept) {
+      h = segment;
+      segmentKept = false;
+    } else {
+      bounce++;
+      h = traceScene(ro, rd, inside);
+      // The fog's glow along this ray, up to what the ray meets: the sun's light scattered
+      // towards us at a point picked by how likely the ray is to scatter there. Every ray
+      // gets it (rather than only the few that happen to scatter), which keeps the haze smooth.
+      if (fogLeft && inside == 0u && scatLeft > 0u && P.sunColor.w > 0.5) {
+        let reach = 1.0 - exp(-P.fog.w * select(BIG, h.t, h.hit));
+        let ts = -log(max(1.0 - rand() * reach, 1e-7)) / P.fog.w;
+        let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
+        let ph = phaseHG(dot(rd, l), P.extra.w);
+        // A bounce ray into open fog was also aimed at the glow from its surface: weigh the two.
+        var w = 1.0;
+        if (!h.hit && glowChance > 0.0 && lastDiffusePdf > 0.0) {
+          let gp = glowChance * ph;
+          w = lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + gp * gp);
+        }
+        neeValue = throughput * P.fog.rgb * P.sunColor.rgb * ph * reach * w;
+        neeOrigin = ro + rd * ts; neeDir = l; neeInside = 0u; neePending = true; neeFogGlow = true;
+        neeLamp = false; neeDirect = false; neeMax = BIG;
+        segment = h;
+        segmentKept = true;
+        continue;
+      }
+    }
     if (inside != 0u) {
       // An emissive medium glows along the way (up to where the ray next meets something).
       let glow = mediaGlow(mats[inside]);
@@ -851,21 +884,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       let m = mats[inside];
       let tf = -log(max(1.0 - rand(), 1e-7)) / mediumSigma(m);
       if (tf < h.t) { scatterT = tf; scatterColor = m.color.rgb; scatterG = m.c.z; }
-    } else if (inside == 0u && P.fog.w > 0.0) {
-      let iv = fogInterval(ro, rd);
-      let tEnd = min(iv.y, select(BIG, h.t, h.hit));
-      if (iv.x < tEnd) {
-        let tf = iv.x - log(max(1.0 - rand(), 1e-7)) / P.fog.w;
-        if (tf < tEnd) { scatterT = tf; scatterColor = P.fog.rgb; scatterG = P.extra.w; }
-      }
+    } else if (inside == 0u && fogLeft) {
+      let tf = -log(max(1.0 - rand(), 1e-7)) / P.fog.w;
+      if (tf < select(BIG, h.t, h.hit)) { scatterT = tf; scatterColor = P.fog.rgb; scatterG = P.extra.w; }
     }
     if (scatterT < BIG) {
       let p = ro + rd * scatterT;
-      if (!fSet) { fSet = true; fDepth = distance(p, P.camPos.xyz); }
+      // Fog in front of open sky is as far away as the sky, for the denoiser.
+      let inFog = inside == 0u;
+      if (!fSet) { fSet = true; fDepth = select(distance(p, P.camPos.xyz), 1e4, inFog && !h.hit); }
       if (scatLeft == 0u || bounce > maxBounces) { done = true; continue; }
       scatLeft--;
       throughput *= scatterColor;
-      if (P.sunColor.w > 0.5) {
+      // The fog's glow was already taken along the whole ray (above); from here on the air is clear.
+      if (inFog) { fogLeft = false; }
+      if (P.sunColor.w > 0.5 && !inFog) {
         let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
         let ph = phaseHG(dot(rd, l), scatterG);
         // With MIS-Scatter the sun is also found by the scattered ray; weigh the two.
@@ -876,7 +909,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       let prevDir = rd;
       ro = p;
       rd = sampleHG(rd, scatterG);
-      lastPhasePdf = phaseHG(dot(prevDir, rd), scatterG);
+      lastPhasePdf = select(phaseHG(dot(prevDir, rd), scatterG), 0.0, inFog);
       lastReflect = false;
       cameraPath = false;
       lastDiffusePdf = 0.0;
@@ -902,7 +935,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
         if (lastPhasePdf > 0.0 && flag(FLAG_MIS_SCATTER)) { sky += sunL * lastPhasePdf * lastPhasePdf / (lastPhasePdf * lastPhasePdf + sunPdf * sunPdf); }
       }
-      radiance += limitEnergy(throughput * sky, bounce, energy) + throughput * sunSeen;
+      if (cameraPath) { seen += throughput * sky; } else { radiance += limitEnergy(throughput * sky, bounce, energy); }
+      radiance += throughput * sunSeen;
       done = true;
       continue;
     }
@@ -933,7 +967,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Ground seen from the camera fades into the background with distance. At 1 this matches
     // MagicaVoxel (fitted: a fade of 1 - e^(-distance / 20000 voxels)); higher fades sooner.
-    if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0) {
+    // In fog the ground fades into the fog instead.
+    if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0 && P.fog.w <= 0.0) {
       // Blended rather than picked at random per sample, so the far ground isn't speckled.
       let fade = 1.0 - exp(-h.t * P.extra.y / 20000.0);
       radiance += throughput * backgroundRadiance(rd) * fade;
@@ -1010,7 +1045,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       var e = lampRadiance(m);
       // MagicaVoxel's bloom works on what is shown, so these glow only as much as they show.
       if (cameraPath && m.c.w > 0.0) { e = mix(e, shownAs(m.color.rgb), clamp(m.c.w, 0.0, 1.0)); }
-      radiance += limitEnergy(throughput * e * w, bounce - 1u, energy);
+      if (cameraPath) { seen += throughput * e * w; } else { radiance += limitEnergy(throughput * e * w, bounce - 1u, energy); }
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
@@ -1062,7 +1097,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         done = true;
       } else { diffLeft--; }
       // Direct light: the sun, the HDR sky, a lamp or a light, one picked at random.
-      let useSun = P.sunColor.w > 0.5 && !(done && skin);
+      // In fog the sun doesn't reach surfaces (see fogTransmittance); its place is taken by the
+      // fog's glow, which is brightest around the sun.
+      let useGlow = P.sunColor.w > 0.5 && fogLeft && scatLeft > 0u && inside == 0u;
+      // (A path out of diffuse bounces ends at a subsurface skin without picking up the sun.)
+      let useSun = ((P.sunColor.w > 0.5 && P.fog.w <= 0.0) || useGlow) && !(done && skin);
       let useEnv = envSampling();
       let useLamps = lampCount() > 0u && inside == 0u;
       let useLights = lightCount() > 0u && inside == 0u;
@@ -1076,6 +1115,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       let pickLamp = useLamps && pick == nSun + nEnv;
       let pickLight = useLights && pick == kinds - 1u;
       lampChance = select(0.0, 1.0 / weight, useLamps && !done);
+      glowChance = select(0.0, 1.0 / weight, useGlow && !done);
       if (pickLight) {
         let ls = sampleLight(p);
         let ndl = dot(sn, ls.dir);
@@ -1095,6 +1135,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
           neeValue = throughput * albedo * (1.0 / PI) * ls.radiance * ndl / lp * mis;
           neeOrigin = p; neeDir = ls.dir; neeInside = inside; neePending = true;
           neeLamp = true; neeMax = ls.dist - 2.0 * EPS;
+        }
+      } else if (pickSun && useGlow) {
+        // Open fog in direction l glows with sun x phase(l, sun): aim by that phase function,
+        // weighed against the bounce ray finding the same glow (which also covers the fog in
+        // front of whatever blocks l). The energy limit applies as it does to the bounce ray's.
+        let l = sampleHG(P.sunDir.xyz, P.extra.w);
+        let ndl = dot(sn, l);
+        if (ndl > 0.0) {
+          let ph = phaseHG(dot(l, P.sunDir.xyz), P.extra.w);
+          let gp = ph / weight;
+          let bsdfPdf = ndl / PI;
+          let mis = select(gp * gp / (gp * gp + bsdfPdf * bsdfPdf), 1.0, done);
+          let glow = limitEnergy(throughput * albedo * P.fog.rgb * P.sunColor.rgb * ph, bounce + 1u, energy);
+          neeValue = glow * (ndl / PI) / gp * mis;
+          neeOrigin = p; neeDir = l; neeInside = inside; neePending = true; neeDirect = true; neeFogGlow = true;
         }
       } else if (pickSun) {
         let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
@@ -1127,8 +1182,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  // Clamp rare fireflies so progressive frames settle quickly.
-  radiance = min(radiance, vec3f(64.0));
+  // Clamp rare fireflies so progressive frames settle quickly. Lights the camera sees directly
+  // aren't fireflies: they keep their full strength and colour, which is what bloom spreads.
+  radiance = min(radiance, vec3f(64.0)) + seen;
   let first = P.dims.w == 0u;
   let prev = select(accum[pixel], vec4f(0.0), first);
   accum[pixel] = prev + vec4f(radiance, 1.0);
