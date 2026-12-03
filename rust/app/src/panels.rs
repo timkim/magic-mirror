@@ -1,7 +1,7 @@
 //! The columns and bars around the viewport.
 
 use crate::app::{MirrorApp, View};
-use crate::edit::{self, Tool};
+use crate::edit::Tool;
 use crate::farm::JobScene;
 use crate::icons;
 use crate::outliner;
@@ -1088,60 +1088,14 @@ impl MirrorApp {
                 self.editor.enter(&s.baker, *path.last().unwrap());
                 self.frame_selected();
             }
+            outliner::Action::ToggleHidden(path) => self.toggle_hidden_node(*path.last().unwrap()),
         }
         self.model_dirty = true;
     }
 
     fn selection(&mut self, ui: &mut egui::Ui) {
-        let Some(s) = &self.scene else { return };
-        let node = self.editor.editing.as_ref().map(|e| e.node).or(self.editor.selected);
-        let Some(node) = node else {
-            ui.label(theme::dim("Nothing selected. Click something in the Model view."));
-            return;
-        };
-        let file = &s.baker.file;
-        egui::Grid::new("sel").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(theme::dim("Name"));
-            ui.label(edit::name_of(file, node));
-            ui.end_row();
-            ui.label(theme::dim("Kind"));
-            ui.label(if edit::is_group(file, node) { "Group" } else { "Model" });
-            ui.end_row();
-            if let Some((lo, hi)) = s.bounds.get(&node) {
-                ui.label(theme::dim("Size"));
-                ui.label(format!("{} × {} × {}", hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1));
-                ui.end_row();
-                ui.label(theme::dim("From"));
-                ui.label(format!("{}, {}, {}", lo[0], lo[1], lo[2]));
-                ui.end_row();
-            }
-            if let Some(e) = &self.editor.editing {
-                ui.label(theme::dim("Voxels"));
-                ui.label(format!("{}", file.models[e.model].voxels.len()));
-                ui.end_row();
-            }
-        });
-        // Resizing the model being edited.
-        if let Some(e) = &self.editor.editing {
-            let id = ui.make_persistent_id(("resize", e.model));
-            let mut size: [i32; 3] = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || e.size));
-            if ui.data(|d| d.get_temp::<usize>(id.with("m"))) != Some(e.model) {
-                size = e.size;
-                ui.data_mut(|d| d.insert_temp(id.with("m"), e.model));
-            }
-            let mut apply = false;
-            ui.horizontal(|ui| {
-                ui.label(theme::dim("Resize"));
-                for v in size.iter_mut() {
-                    ui.add(egui::DragValue::new(v).range(1..=256));
-                }
-                apply = ui.add_enabled(size != e.size, egui::Button::new("Apply")).on_hover_text("Change the model's size (up to 256). It grows or shrinks on the far side; voxels stay where they are.").clicked();
-            });
-            ui.data_mut(|d| d.insert_temp(id, size));
-            if apply {
-                self.resize_editing(size);
-            }
-        }
+        // The object's fields and the new-model size: selection.rs.
+        self.selection_panel(ui);
     }
 
     pub fn camera_rail(&mut self, ui: &mut egui::Ui) {
