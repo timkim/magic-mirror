@@ -15,7 +15,7 @@ struct Params {
   camUp: vec4f,       // w: 0 perspective, 1 orthographic
   sunDir: vec4f,      // direction towards the sun; w: cos(angular radius)
   sunColor: vec4f,    // rgb irradiance; w: 1 enabled
-  skyColor: vec4f,    // rgb radiance of the uniform sky
+  skyColor: vec4f,    // rgb radiance of the uniform sky; with the atmosphere, the sun as its scattering sees it
   bgColor: vec4f,     // rgb; w: 1 = camera rays that miss show this instead of the sky
   ground: vec4f,      // rgb albedo; w: 1 enabled
   gridOrigin: vec4f,  // world position of voxel (0,0,0); w: ground height (world z)
@@ -23,7 +23,7 @@ struct Params {
   misc: vec4u,        // x width, y height, z max bounces, w seed
   rayleigh: vec4f,    // atmosphere: rgb Rayleigh colour × density; w Mie density
   mie: vec4f,         // rgb Mie colour; w Mie anisotropy g
-  env: vec4f,         // x sky mode (0 uniform, 1 atmosphere, 2 HDR), y HDR intensity, z HDR rotation (rad), w atmosphere intensity
+  env: vec4f,         // x sky mode (0 uniform, 1 atmosphere, 2 HDR), y HDR intensity, z HDR rotation (rad), w atmosphere: haze extinction / scattering
   extra: vec4f,       // x scene radius, y horizon fade, z show sun disk, w fog anisotropy g
   envSample: vec4u,   // x,y size of the sky sampling table; z 1 = importance sampling on
   fog: vec4f,         // rgb fog colour (scattering albedo); w extinction per voxel (0 = off)
@@ -352,24 +352,35 @@ fn envLookup(rd: vec3f) -> vec3f {
   return c * P.env.y;
 }
 
-// Single-scattering sky: Rayleigh + Mie, thicker towards the horizon.
-// TODO(match): MagicaVoxel's _atm model is not public; this is tuned by eye.
+// MagicaVoxel's atmosphere, fitted to its renders (params.ts has the constants): sunlight scattered
+// once in a flat layer of air of even density. Looking through air mass mv with the sun behind air
+// mass ms, a point a fraction x of the way up receives the sun through (1 - x) ms and is seen
+// through x mv, which sums to
+//   sun × (βR·phaseR + βM·phaseM) × mv × (e^(-β·ms) - e^(-β·mv)) / (β·(mv - ms))
+// with β = βR + k·βM what the air removes. Air mass is 1 / (sin(elevation) + ATM_HORIZON). The
+// same β and air mass dim the sunlight itself (sunStrength in params.ts), so shadows are filled
+// by this sky and nothing else.
+const ATM_HORIZON = 0.00086;
+fn airMass(z: f32) -> f32 { return 1.0 / (max(z, 0.0) + ATM_HORIZON); }
+
 fn atmosphere(rd: vec3f) -> vec3f {
-  let up = max(rd.z, 0.0);
-  let depth = 1.0 / (up + 0.12);
+  let mv = airMass(rd.z);
+  let ms = airMass(P.sunDir.z);
   let mu = dot(rd, P.sunDir.xyz);
   let rayPhase = 0.0597 * (1.0 + mu * mu);
   let g = P.mie.w;
   let miePhase = 0.0796 * (1.0 - g * g) / pow(max(1e-4, 1.0 + g * g - 2.0 * g * mu), 1.5);
-  let betaR = P.rayleigh.rgb;
+  let betaR = P.rayleigh.rgb;                 // optical depth straight up
   let betaM = P.mie.rgb * P.rayleigh.w;
-  let beta = betaR + betaM;
-  let ext = exp(-beta * depth);
-  let scatter = (betaR * rayPhase + betaM * miePhase) / max(beta, vec3f(1e-4)) * (vec3f(1.0) - ext);
-  let sun = max(P.sunColor.rgb, vec3f(0.05));
+  let beta = betaR + betaM * P.env.w;         // env.w: the haze's extinction / scattering
+  // (e^(-β·ms) - e^(-β·mv)) / (β·(mv - ms)), written so neither a thin air nor mv = ms divides by 0.
+  let x = beta * abs(mv - ms);
+  let part = select((vec3f(1.0) - exp(-x)) / max(x, vec3f(1e-6)), vec3f(1.0) - 0.5 * x, x < vec3f(1e-3));
+  let scatter = (betaR * rayPhase + betaM * miePhase) * mv * exp(-beta * min(mv, ms)) * part;
   // Below the horizon, fade to a dimmer version of the horizon colour.
   let below = smoothstep(0.0, -0.3, rd.z);
-  return scatter * sun * 4.0 * P.env.w * mix(1.0, 0.35, below);
+  // skyColor holds the sun as the sky sees it in this mode (black sky when the sun is off).
+  return scatter * P.skyColor.rgb * mix(1.0, 0.35, below);
 }
 
 // ---------- sky importance sampling (HDR mode) ----------
@@ -441,8 +452,6 @@ fn backgroundRadiance(rd: vec3f) -> vec3f {
   // MagicaVoxel shows it at 0.6 × the colour (fitted against sparks_rocket_sparkles.vox).
   if (P.bgColor.w > 0.5) { return P.bgColor.rgb * select(1.0, 0.6, P.display.y > 0.5 && P.display.y < 1.5) / max(P.display.x, 1e-6); }
   var c = skyRadiance(rd);
-  // MagicaVoxel shows a uniform sky a little darker than the light it gives (fitted).
-  if (P.env.x < 0.5) { c *= 0.83; }
   if (P.extra.z > 0.5 && dot(rd, P.sunDir.xyz) > P.sunDir.w) {
     c += P.sunColor.rgb / max(2.0 * PI * (1.0 - P.sunDir.w), 1e-4) * 0.05;
   }
@@ -860,10 +869,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Ground seen from the camera fades into the background with distance. At 1 this matches
-    // MagicaVoxel (fitted: a fade of 1 - e^(-distance / 16000 voxels)); higher fades sooner.
+    // MagicaVoxel (fitted: a fade of 1 - e^(-distance / 20000 voxels)); higher fades sooner.
     if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0) {
       // Blended rather than picked at random per sample, so the far ground isn't speckled.
-      let fade = 1.0 - exp(-h.t * P.extra.y / 16000.0);
+      let fade = 1.0 - exp(-h.t * P.extra.y / 20000.0);
       radiance += throughput * backgroundRadiance(rd) * fade;
       throughput *= 1.0 - fade;
     }
