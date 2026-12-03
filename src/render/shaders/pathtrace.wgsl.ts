@@ -377,10 +377,11 @@ fn atmosphere(rd: vec3f) -> vec3f {
   let x = beta * abs(mv - ms);
   let part = select((vec3f(1.0) - exp(-x)) / max(x, vec3f(1e-6)), vec3f(1.0) - 0.5 * x, x < vec3f(1e-3));
   let scatter = (betaR * rayPhase + betaM * miePhase) * mv * exp(-beta * min(mv, ms)) * part;
-  // Below the horizon, fade to a dimmer version of the horizon colour.
-  let below = smoothstep(0.0, -0.3, rd.z);
+  // Below the horizon the horizon's colour darkens quickly (fitted to what MagicaVoxel fades the
+  // ground into with a low sun ahead).
+  let below = exp(7.0 * min(rd.z, 0.0));
   // skyColor holds the sun as the sky sees it in this mode (black sky when the sun is off).
-  return scatter * P.skyColor.rgb * mix(1.0, 0.35, below);
+  return scatter * P.skyColor.rgb * below;
 }
 
 // ---------- sky importance sampling (HDR mode) ----------
