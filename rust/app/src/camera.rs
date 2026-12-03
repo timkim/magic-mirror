@@ -94,9 +94,51 @@ pub fn frame_box(s: &mut Snapshot, lo: [f64; 3], hi: [f64; 3]) {
     s.set("cam.orthoSize", json!((radius * 2.3).max(8.0)));
 }
 
+/// The view a newly opened scene gets: from the front left and a little above (yaw -135,
+/// pitch 30, no roll), looking at the middle of the box, far enough back to fit it. The lens
+/// (projection, field of view, aperture) stays.
+pub fn reset(s: &mut Snapshot, lo: [f64; 3], hi: [f64; 3]) {
+    s.set("cam.yaw", json!(-135.0));
+    s.set("cam.pitch", json!(30.0));
+    s.set("cam.roll", json!(0.0));
+    frame_box(s, lo, hi);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_is_the_view_a_new_scene_opens_with() {
+        // A scene that has just been opened: the defaults, framed.
+        let (lo, hi) = ([-20.0, -8.0, 0.0], [19.0, 7.0, 39.0]);
+        let mut fresh = Snapshot(Default::default());
+        for (k, v) in [("cam.yaw", json!(-135.0)), ("cam.pitch", json!(30.0)), ("cam.roll", json!(0.0)), ("cam.fov", json!(45.0))] {
+            fresh.set(k, v);
+        }
+        frame_box(&mut fresh, lo, hi);
+        // The same scene after the view was turned, rolled, panned and zoomed.
+        let mut s = snap(72.0, -40.0, 15.0);
+        s.set("cam.fov", json!(45.0));
+        s.set("cam.target", json!([300.0, -4.0, 9.0]));
+        s.set("cam.distance", json!(7.0));
+        s.set("cam.orthoSize", json!(3.0));
+        reset(&mut s, lo, hi);
+        for k in ["cam.yaw", "cam.pitch", "cam.roll", "cam.target", "cam.distance", "cam.orthoSize"] {
+            assert_eq!(s.0.get(k), fresh.0.get(k), "{k}");
+        }
+        // The target is the middle of the scene, not the origin, and the scene fits.
+        assert_eq!(s.vec("cam.target", [9.0; 3]), [0.0, 0.0, 20.0]);
+        let radius = (40.0f64 * 40.0 + 16.0 * 16.0 + 40.0 * 40.0).sqrt() / 2.0;
+        assert!(s.num("cam.distance", 0.0) * (22.5f64).to_radians().tan() > radius);
+        // The lens is left alone.
+        let mut wide = snap(0.0, 0.0, 0.0);
+        wide.set("cam.fov", json!(90.0));
+        wide.set("cam.projection", json!("orth"));
+        reset(&mut wide, lo, hi);
+        assert_eq!((wide.num("cam.fov", 0.0), wide.string("cam.projection", "pers")), (90.0, "orth".to_string()));
+        assert!(wide.num("cam.distance", 0.0) < s.num("cam.distance", 0.0));
+    }
 
     fn snap(yaw: f64, pitch: f64, roll: f64) -> Snapshot {
         let mut s = Snapshot(Default::default());

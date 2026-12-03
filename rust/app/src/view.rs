@@ -152,6 +152,30 @@ fn plane_hit(o: [f64; 3], d: [f64; 3], z: f64) -> Option<[f64; 2]> {
     (t > 0.0).then(|| [o[0] + d[0] * t, o[1] + d[1] * t])
 }
 
+/// Where the primary button went down in this frame's events, if it did (the last time, if more
+/// than once). The press carries its own position, so this is right even when the pointer was
+/// never seen moving there first (a tablet, a touch, a click sent by another program) and when
+/// it has already moved on or gone by the time the frame is drawn.
+pub fn press_in(events: &[egui::Event]) -> Option<Pos2> {
+    events.iter().rev().find_map(|e| match e {
+        egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } => Some(*pos),
+        _ => None,
+    })
+}
+
+/// The remembered press after a frame's events: a new press replaces it, and it is forgotten
+/// once the button is up and its release has been seen (`held`: still down, or let go in this
+/// very frame, which is the frame the click is reported in).
+fn press_kept(before: Option<Pos2>, press: Option<Pos2>, held: bool) -> Option<Pos2> {
+    press.or(before.filter(|_| held))
+}
+
+/// Where a click on the view is: where the button went down (a click is a press let go without
+/// moving away), else wherever egui has the pointer.
+fn click_pos(click: bool, press_at: Option<Pos2>, hover: Option<Pos2>, interact: Option<Pos2>) -> Option<Pos2> {
+    press_at.filter(|_| click).or(hover).or(interact)
+}
+
 impl MirrorApp {
     /// Point egui at a renderer texture, re-registering it when it was recreated.
     fn show_texture(frame: &eframe::Frame, shown: &mut crate::app::Shown, view: Option<eframe::wgpu::TextureView>, size: (u32, u32), filter: eframe::wgpu::FilterMode) -> Option<egui::TextureId> {
@@ -171,6 +195,9 @@ impl MirrorApp {
     pub fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        // Remember where the button went down: that is where a click is (see `press_in`).
+        let (press, held) = ui.input(|i| (press_in(&i.events), i.pointer.primary_down() || i.pointer.primary_released()));
+        self.press_at = press_kept(self.press_at, press, held);
         self.over_view = response.hovered() || response.dragged();
         ui.painter().rect_filled(rect, 0.0, theme::WELL);
         let center_text = |ui: &egui::Ui, t: String| {
@@ -404,7 +431,8 @@ impl MirrorApp {
         }
         let Some((k, a0, start)) = self.ring_drag else {
             // A plain click on a ring shouldn't paint or select through it.
-            return response.clicked_by(PointerButton::Primary) && ui.input(|i| i.pointer.press_origin()).is_some_and(|p| Self::ring_near(&r, p).is_some());
+            // (egui has forgotten the press by the time it reports the click: `press_at`.)
+            return response.clicked_by(PointerButton::Primary) && self.press_at.is_some_and(|p| Self::ring_near(&r, p).is_some());
         };
         let pos = response.interact_pointer_pos();
         let mut angles = start;
@@ -515,7 +543,7 @@ impl MirrorApp {
             return self.cam_drag.is_some();
         }
         let Some(h) = self.cam_drag else {
-            return response.clicked_by(PointerButton::Primary) && ui.input(|i| i.pointer.press_origin()).is_some_and(|p| Self::cam_handle(&g, p).is_some());
+            return response.clicked_by(PointerButton::Primary) && self.press_at.is_some_and(|p| Self::cam_handle(&g, p).is_some());
         };
         if response.drag_stopped() {
             self.cam_drag = None;
@@ -595,7 +623,7 @@ impl MirrorApp {
         }
         if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) {
             // Where the button went down (a drag only starts once the pointer has moved a bit).
-            let Some(p) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()) else { return false };
+            let Some(p) = ui.input(|i| i.pointer.press_origin()).or(self.press_at).or(response.interact_pointer_pos()) else { return false };
             let hit = self.light_spots(lens).into_iter().filter(|(_, q)| q.distance(p) < 12.0).min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)));
             let Some((i, _)) = hit else {
                 // Clicking anything else lets go of the light.
@@ -704,7 +732,7 @@ impl MirrorApp {
         if !response.clicked_by(PointerButton::Primary) {
             return;
         }
-        let Some(p) = response.interact_pointer_pos().filter(|p| lens.rect.contains(*p)) else { return };
+        let Some(p) = click_pos(true, self.press_at, None, response.interact_pointer_pos()).filter(|p| lens.rect.contains(*p)) else { return };
         let Some(scene) = &self.scene else { return };
         let (o, d) = lens.ray(p);
         let g = &scene.baker.grid;
@@ -758,7 +786,9 @@ impl MirrorApp {
             }
         }
         let Some(scene) = &mut self.scene else { return };
-        let pointer = response.hover_pos().or(response.interact_pointer_pos());
+        // A click picks where the button went down, not where the pointer was last seen.
+        let clicked = response.clicked_by(PointerButton::Primary) || response.double_clicked();
+        let pointer = click_pos(clicked, self.press_at, response.hover_pos(), response.interact_pointer_pos());
         if let Some(e) = &self.editor.editing {
             // Double-click outside the model's box: back to the world (or the open group).
             if response.double_clicked_by(PointerButton::Primary) {
@@ -843,7 +873,7 @@ impl MirrorApp {
         // A click on a move arrow (without dragging it) does nothing, rather than select what's
         // behind the arrow.
         if response.clicked_by(PointerButton::Primary) {
-            if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+            if let Some(p) = self.press_at {
                 if arrows.iter().any(|a| a.near(p)) {
                     return;
                 }
@@ -1253,5 +1283,83 @@ fn draw_ruler(ui: &egui::Ui, image: Rect, out: (u32, u32), pointer: Option<Pos2>
         let r = Rect::from_min_size(image.min + egui::vec2(4.0, 4.0), g.size() + egui::vec2(8.0, 4.0));
         p.rect_filled(r, 3.0, theme::SLAB.gamma_multiply(0.9));
         p.galley(r.min + egui::vec2(4.0, 2.0), g, theme::INK);
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    fn button(x: f32, y: f32, button: PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: Pos2::new(x, y), button, pressed, modifiers: Default::default() }
+    }
+
+    #[test]
+    fn a_press_brings_its_own_position() {
+        // A click that arrives with no pointer movement before it, and the pointer gone after.
+        let events = [button(300.0, 200.0, PointerButton::Primary, true), button(300.0, 200.0, PointerButton::Primary, false), egui::Event::PointerGone];
+        assert_eq!(press_in(&events), Some(Pos2::new(300.0, 200.0)));
+        // Other buttons, releases and moves aren't presses.
+        assert_eq!(press_in(&[egui::Event::PointerMoved(Pos2::new(5.0, 5.0)), button(1.0, 2.0, PointerButton::Secondary, true), button(3.0, 4.0, PointerButton::Primary, false)]), None);
+        // Two presses in one (slow) frame: the last.
+        assert_eq!(press_in(&[button(1.0, 1.0, PointerButton::Primary, true), button(1.0, 1.0, PointerButton::Primary, false), button(9.0, 9.0, PointerButton::Primary, true)]), Some(Pos2::new(9.0, 9.0)));
+    }
+
+    #[test]
+    fn a_click_is_where_the_button_went_down() {
+        let (press, elsewhere) = (Pos2::new(300.0, 200.0), Pos2::new(10.0, 700.0));
+        // No hover at all (touch, tablet, a click sent by a program): still picked, at the press.
+        assert_eq!(click_pos(true, Some(press), None, None), Some(press));
+        // The pointer already somewhere else when the frame is drawn: the press, not there.
+        assert_eq!(click_pos(true, Some(press), Some(elsewhere), Some(elsewhere)), Some(press));
+        // Not a click (hovering, dragging): where the pointer is, as before.
+        assert_eq!(click_pos(false, Some(press), Some(elsewhere), None), Some(elsewhere));
+        assert_eq!(click_pos(false, Some(press), None, Some(elsewhere)), Some(elsewhere));
+        assert_eq!(click_pos(false, Some(press), None, None), None);
+    }
+
+    #[test]
+    fn the_press_is_remembered_until_its_click_has_been_seen() {
+        let p = Pos2::new(300.0, 200.0);
+        // Down in one frame, held, let go in a later one (the click's frame), then forgotten.
+        let mut at = press_kept(None, Some(p), true);
+        at = press_kept(at, None, true);
+        assert_eq!(at, Some(p));
+        at = press_kept(at, None, true);
+        assert_eq!(at, Some(p));
+        assert_eq!(press_kept(at, None, false), None);
+        // Down and up within one frame: there for that frame.
+        assert_eq!(press_kept(None, Some(p), true), Some(p));
+        // A new press replaces an old one.
+        assert_eq!(press_kept(Some(p), Some(Pos2::new(1.0, 1.0)), true), Some(Pos2::new(1.0, 1.0)));
+    }
+
+    /// The whole way through egui: one frame holding only a press and a release (no move before
+    /// them) is reported as a click on the view, with nothing to say where but the press.
+    #[test]
+    fn egui_reports_a_click_that_had_no_hover_first() {
+        let ctx = egui::Context::default();
+        let mut seen = None;
+        let frame = |events: Vec<egui::Event>, seen: &mut Option<(bool, Option<Pos2>)>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let press = ui.input(|i| press_in(&i.events));
+                let response = ui.allocate_rect(ui.available_rect_before_wrap(), Sense::click_and_drag());
+                if response.clicked_by(PointerButton::Primary) {
+                    *seen = Some((true, click_pos(true, press, response.hover_pos(), None)));
+                }
+            });
+            out.textures_delta.clear();
+        };
+        // A first frame so the view exists, with the pointer never seen.
+        frame(vec![], &mut seen);
+        frame(vec![button(300.0, 200.0, PointerButton::Primary, true), button(300.0, 200.0, PointerButton::Primary, false), egui::Event::PointerGone], &mut seen);
+        frame(vec![], &mut seen);
+        assert_eq!(seen, Some((true, Some(Pos2::new(300.0, 200.0)))));
+        // Down, up and already moved away within one frame (a slow frame, or a program doing the
+        // clicking): egui's own pointer position is the far corner by then; the press is not.
+        seen = None;
+        frame(vec![button(120.0, 80.0, PointerButton::Primary, true), button(120.0, 80.0, PointerButton::Primary, false), egui::Event::PointerMoved(Pos2::new(700.0, 500.0))], &mut seen);
+        assert_eq!(seen, Some((true, Some(Pos2::new(120.0, 80.0)))));
     }
 }
