@@ -13,8 +13,9 @@ const scale = (v: Vec3, k: number): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
 /** Direction from the target towards the camera (Z up). */
 /** Scale that makes exposure 0 match MagicaVoxel's (with ACES), fitted against its renders. */
 export const MV_EXPOSURE = 0.756;
-/** Extinction per voxel for each unit of MagicaVoxel's fog density (fitted). */
-export const FOG_SCALE = 0.005;
+/** Extinction per voxel for each unit of MagicaVoxel's fog density: measured from how the far
+ *  ground fades into the fog in its renders at densities 0.05 and 0.3 (0.00097 and 0.00100). */
+export const FOG_SCALE = 0.001;
 
 /** MagicaVoxel's sun yaw 0 points this many degrees from our +x (calibrated). */
 export const SUN_YAW_OFFSET = -90;
@@ -86,7 +87,6 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
       hdrIntensity: s.num('hdr.intensity'),
       hdrRotation: rad(s.num('hdr.rotation')),
       horizonFade: s.num('ground.horizon'),
-      // TODO(match): MagicaVoxel's fog density units.
       fogColor: s.vec('fog.color'),
       fogDensity: s.num('fog.density') * FOG_SCALE,
       fogG: s.num('fog.g'),
