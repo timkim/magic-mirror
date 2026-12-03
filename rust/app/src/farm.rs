@@ -92,6 +92,26 @@ impl Farm {
         }
     }
 
+    /// What's remembered between runs (prefs.rs): the coordinator's address, this PC's worker
+    /// name, and the port and output folder of the coordinator the app runs itself.
+    pub fn remembered(&self) -> (&str, &str, u16, &std::path::Path) {
+        (&self.url, &self.name, self.port, &self.out)
+    }
+
+    /// Put back what was remembered (an empty name or folder keeps the default).
+    pub fn restore(&mut self, url: &str, name: &str, port: u16, out: &std::path::Path) {
+        if !url.trim().is_empty() {
+            self.url = url.trim().to_string();
+        }
+        if !name.trim().is_empty() {
+            self.name = name.trim().to_string();
+        }
+        self.port = port;
+        if !out.as_os_str().is_empty() {
+            self.out = out.to_path_buf();
+        }
+    }
+
     fn base(&self) -> String {
         self.url.trim().trim_end_matches('/').to_string()
     }

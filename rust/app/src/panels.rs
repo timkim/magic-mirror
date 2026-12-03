@@ -92,12 +92,17 @@ impl MirrorApp {
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new("Magic Mirror").text_style(egui::TextStyle::Heading));
             ui.add_space(10.0);
+            if icon(ui, icons::FILE, "New scene: an empty scene with one model to build in (Ctrl+N)", false).clicked() {
+                self.new_scene();
+            }
             if icon(ui, icons::FOLDER_OPEN, "Open a .vox (Ctrl+O). You can also drop one on the window.", false).clicked() {
                 self.pick_file();
             }
+            self.recent_menu(ui);
             let has = self.scene.is_some();
             let over = self.scene.as_ref().map(|s| s.name.clone()).unwrap_or_default();
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::FLOPPY_DISK).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(format!("Save over {over} (Ctrl+S)")).clicked() {
+            let save_tip = if self.untitled { "Save this new scene as a file (Ctrl+S)".to_string() } else { format!("Save over {over} (Ctrl+S)") };
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::FLOPPY_DISK).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(save_tip).clicked() {
                 self.save(false);
             }
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::FILE_PLUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Save as a new file\u{2026} (Ctrl+Shift+S). Magic Mirror then works on the new file; the original is left as it was.").clicked() {
@@ -105,7 +110,7 @@ impl MirrorApp {
             }
             if let Some(s) = &self.scene {
                 let name = if self.unsaved() { format!("{} •", s.name) } else { s.name.clone() };
-                ui.label(theme::dim(name)).on_hover_text(s.path.display().to_string());
+                ui.label(theme::dim(name)).on_hover_text(if self.untitled { "A new scene, not saved yet".to_string() } else { s.path.display().to_string() });
             }
             ui.add_space(16.0);
             ui.selectable_value(&mut self.view, View::Model, "Model").on_hover_text("Look around, select and edit (1)");
@@ -131,6 +136,29 @@ impl MirrorApp {
                 }
             });
         });
+    }
+
+    /// The files opened or saved lately, as a small menu next to Open.
+    fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let mut pick = None;
+        ui.menu_button(RichText::new(icons::CLOCK_COUNTER_CLOCKWISE).size(16.0), |ui| {
+            ui.set_min_width(220.0);
+            let files = self.recent_files();
+            if files.is_empty() {
+                ui.label(theme::dim("No recent files yet"));
+            }
+            for (name, path) in files {
+                if ui.button(name).on_hover_text(&path).clicked() {
+                    pick = Some(path);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Recent files");
+        if let Some(p) = pick {
+            self.open_recent(&p);
+        }
     }
 
     pub fn timeline(&mut self, ui: &mut egui::Ui) {
