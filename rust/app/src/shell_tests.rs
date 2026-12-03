@@ -102,8 +102,9 @@ fn a_new_scene_grows_in_magicavoxels_node_order() {
 }
 
 /// The save the app makes for render settings (app.rs `save`): a new scene whose sky was
-/// switched to Atmosphere, with a lower sun and more bounces, opens again that way, and the file
+/// switched to Atmosphere, with a lower sun and some fog, opens again that way, and the file
 /// still has MagicaVoxel's whole set of chunks with only those three render settings rewritten.
+/// The bounce counts (an app preference) are not part of it.
 #[test]
 fn a_new_scene_keeps_its_render_settings() {
     use magic_prism::vox_settings::{settings_fingerprint, settings_from_vox, settings_to_vox};
@@ -123,15 +124,22 @@ fn a_new_scene_keeps_its_render_settings() {
     assert!(!settings_to_vox(&mut file, &s));
     s.set("sky.mode", serde_json::json!("atmosphere"));
     s.set("sun.pitch", serde_json::json!(20.0));
-    s.set("rt.diffuse", serde_json::json!(10.0));
+    s.set("fog.density", serde_json::json!(0.25));
     assert!(settings_fingerprint(&s) != opened);
+    let look = settings_fingerprint(&s);
+    s.set("rt.diffuse", serde_json::json!(10.0));
+    s.set("rt.trShadow", serde_json::json!(true));
+    assert_eq!(settings_fingerprint(&s), look);
     assert!(settings_to_vox(&mut file, &s));
     let saved = save(&bytes, &file, &Changes { render_objects: true, ..Default::default() });
     let again = vox::parse(&saved).unwrap();
     let back = open(&again);
-    assert_eq!((back.string("sky.mode", ""), back.num("sun.pitch", 0.0), back.num("sun.yaw", 0.0), back.num("rt.diffuse", 0.0)), ("atmosphere".into(), 20.0, 50.0, 10.0));
+    let value = |k: &str| back.0[k].clone();
+    assert_eq!((value("sky.mode"), value("sun.pitch"), value("sun.yaw"), value("fog.density")), (serde_json::json!("atmosphere"), serde_json::json!(20.0), serde_json::json!(50.0), serde_json::json!(0.25)));
+    // The file's bounces are still MagicaVoxel's defaults.
+    assert_eq!(again.render_object("_bounce").unwrap()["_diffuse"], "2");
     assert_eq!(settings_fingerprint(&back), settings_fingerprint(&s));
-    assert_eq!(saved.len(), bytes.len() + 1, "only \"_diffuse\" grew, by one digit");
+    assert_eq!(saved.len(), bytes.len() + 3, "only fog's \"_d\" grew, from 0 to 0.25");
     let differing = again.chunks.iter().zip(&file.chunks).filter(|(a, b)| saved[a.start..a.end] != bytes[b.start..b.end]).count();
     assert_eq!((again.chunks.len(), differing), (file.chunks.len(), 3));
     // The camera moving (orbiting, or camera keys playing) is not a render setting to save.
