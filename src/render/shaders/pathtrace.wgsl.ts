@@ -323,10 +323,9 @@ fn fresnel(cosi: f32, eta: f32) -> f32 {
 // reflections blur about twice as much as that, as on real frosted glass. The spread is fitted to
 // MagicaVoxel's renders at _rough 0.1, 0.3 and 0.6 (glass-rough) and Blend at 0.2 (blend-trans).
 const GLASS_ROUGH = 0.3;
-const GLASS_ROUGH_POW = 1.0;
 fn roughNormal(rd: vec3f, nf: vec3f, rough: f32) -> vec3f {
   if (rough <= 0.0) { return nf; }
-  let mn = normalize(nf + randomUnit() * (GLASS_ROUGH * pow(rough, GLASS_ROUGH_POW)));
+  let mn = normalize(nf + randomUnit() * (GLASS_ROUGH * rough));
   return select(nf, mn, dot(rd, mn) < -1e-3);
 }
 // Reflect or refract at an interface. nf faces the incoming ray; eta = n_from / n_to.
@@ -944,8 +943,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Leaving a cloud: no surface, just carry on.
     // (A subsurface block has a skin instead: below.)
-    let sssOut = inside != 0u && h.id == 0u && isSss(mats[inside]);
-    if (inside != 0u && h.id == 0u && isCloud(mats[inside]) && !sssOut) {
+    // Blend from inside: only its see-through share is skin or lets the ray out; the rest of the
+    // face is the back of its opaque share (matt, below).
+    let blendWall = inside != 0u && h.id == 0u && mats[inside].a.x == 4.0 && rand() >= mats[inside].b.w;
+    let sssOut = inside != 0u && h.id == 0u && isSss(mats[inside]) && !blendWall;
+    if (inside != 0u && h.id == 0u && isCloud(mats[inside]) && !sssOut && !blendWall) {
       inside = 0u;
       ro = hp - h.n * EPS;
       bounce--;
@@ -955,7 +957,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Leaving a clear material into air.
-    if (inside != 0u && h.id == 0u && !sssOut) {
+    if (inside != 0u && h.id == 0u && !sssOut && !blendWall) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
       let m = mats[inside];
@@ -979,7 +981,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (h.id == GROUND_ID) {
       m.color = vec4f(P.ground.rgb, 1.0); m.a = vec4f(0.0, 1.0, 0.0, 0.0); m.b = vec4f(1.5, 0.0, 0.0, 0.0); m.c = vec4f(0.0);
     } else {
-      m = mats[select(h.id, inside, sssOut)];
+      m = mats[select(h.id, inside, sssOut || blendWall)];
     }
     // Blend (and Glass): _trans is the share of the face that is skin; the rest is its ordinary surface.
     let sssFace = h.id != GROUND_ID && h.id != inside && h.id != 0u && isSss(m);
@@ -987,7 +989,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Entering a cloud: no surface, the ray continues inside (and may scatter, glow or be
     // absorbed). Glass and blend have a surface even with a medium inside (below).
-    if (h.id != GROUND_ID && h.id != inside && isCloud(m) && isClear(m) && !sssFace && !sssOut && rand() < m.b.w) {
+    if (h.id != GROUND_ID && h.id != inside && isCloud(m) && isClear(m) && !sssFace && !sssOut && !blendWall && rand() < m.b.w) {
       inside = h.id;
       ro = hp - h.n * EPS;
       bounce--;
@@ -997,7 +999,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Entering a clear material (glass, or the see-through part of a blend).
-    if (h.id != GROUND_ID && h.id != inside && isClear(m) && !sssFace && !sssOut && rand() < m.b.w) {
+    if (h.id != GROUND_ID && h.id != inside && isClear(m) && !sssFace && !sssOut && !blendWall && rand() < m.b.w) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
       if (cameraPath && !splitDone && inside == 0u) {
@@ -1063,8 +1065,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Blend materials have a glossy coat whose strength follows Fresnel and _sp.
-    let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0 && !skin);
-    let isMetal = (mtype == 1.0 || mtype == 4.0) && !skin && rand() < m.a.z;
+    let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0 && !skin && !blendWall);
+    let isMetal = (mtype == 1.0 || mtype == 4.0) && !skin && !blendWall && rand() < m.a.z;
     if (isMetal || rand() < coat) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;

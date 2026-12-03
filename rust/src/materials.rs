@@ -54,7 +54,10 @@ pub fn build_material_table(file: &VoxFile) -> Vec<f32> {
         out[o + 5] = num(m, "_rough", 0.0);
         out[o + 6] = if ty == 1 { num(m, "_metal", num(m, "_weight", 1.0)) } else { num(m, "_metal", 0.0) };
         out[o + 7] = if ty == 3 { num(m, "_emit", num(m, "_weight", 1.0)) } else { 0.0 };
-        out[o + 8] = num(m, "_ri", num(m, "_ior", 0.3) + 1.0);
+        // MagicaVoxel leaves _ior and _ri out of the file at index 1: a material it saved (it has
+        // _trans) without them bends and reflects nothing. Other files get the default 1.3.
+        let no_index = if m.map_or(false, |d| d.contains_key("_trans") || d.contains_key("_alpha")) { 0.0 } else { 0.3 };
+        out[o + 8] = num(m, "_ri", num(m, "_ior", no_index) + 1.0);
         out[o + 9] = num(m, "_flux", 0.0);
         out[o + 10] = num(m, "_sp", num(m, "_spec", 0.5));
         out[o + 11] = match ty {
