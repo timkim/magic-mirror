@@ -89,8 +89,13 @@ def main():
     ap.add_argument('--no-denoise', action='store_true')
     ap.add_argument('--set', action='append', default=[], help='extra key=value for every render')
     ap.add_argument('--json', default='', help='also write the scores here')
+    ap.add_argument('--renderer', default='node', choices=['node', 'rust'],
+                    help='node: the headless TypeScript renderer; rust: rust/target/release/prism (cargo build --release in rust/ first)')
     a = ap.parse_args()
     render = os.path.join(ROOT, '.build', 'render.mjs')
+    prism = os.path.join(ROOT, 'rust', 'target', 'release', 'prism')
+    if a.renderer == 'rust' and not os.path.exists(prism):
+        sys.exit('rust/target/release/prism is missing: run `cargo build --release` in rust/')
     if not os.path.exists(render):
         sys.exit('.build/render.mjs is missing: use `npm run match`, or run `npm run render` once')
     out = a.out if os.path.isabs(a.out) else os.path.join(ROOT, a.out)
@@ -108,7 +113,7 @@ def main():
             r = r.resize((w, h), Image.BOX)
         png = os.path.join(out, name.replace('/', '-') + '.prism.png')
         sets = dict(it['sets'])
-        cmd = ['node', render, it['vox'], png, '--samples', str(a.samples)]
+        cmd = ([prism, 'render'] if a.renderer == 'rust' else ['node', render]) + [it['vox'], png, '--samples', str(a.samples)]
         if 'cam.slot' in sets:  # loading a slot overwrites the camera, so it goes first
             cmd += ['--set', 'cam.slot=' + setting_arg(sets.pop('cam.slot'))]
         for k, v in sets.items():
