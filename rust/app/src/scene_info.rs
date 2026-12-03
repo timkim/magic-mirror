@@ -138,7 +138,7 @@ impl MirrorApp {
             open_hdr = ui.button("Open HDR…").clicked();
         }
         ui.add_space(4.0);
-        egui::CollapsingHeader::new("File render settings").id_salt("scene-info-render-settings").default_open(false).show(ui, |ui| {
+        crate::folds::show(ui, "File render settings", egui::CollapsingHeader::new("File render settings").id_salt("scene-info-render-settings"), false, |ui| {
             let text = if self.info.render_settings.is_empty() { "(none stored)" } else { self.info.render_settings.trim_end() };
             egui::ScrollArea::vertical().id_salt("scene-info-render-settings-text").max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
                 ui.add(read(RichText::new(text).monospace().size(11.0)));

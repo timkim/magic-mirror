@@ -75,7 +75,8 @@ fn size_slider(ui: &mut egui::Ui, size: &mut i32) {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, open: bool, body: impl FnOnce(&mut egui::Ui)) {
-    egui::CollapsingHeader::new(RichText::new(title).text_style(egui::TextStyle::Heading)).default_open(open).show(ui, body);
+    // Open as it was left last time (folds.rs), else as `open` says.
+    crate::folds::show(ui, title, egui::CollapsingHeader::new(RichText::new(title).text_style(egui::TextStyle::Heading)), open, body);
 }
 
 impl MirrorApp {

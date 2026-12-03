@@ -113,12 +113,15 @@ pub static GROUND: Group = Group {
     ],
 };
 
+// Bounces, MIS-Reflect, MIS-Scatter and TR-Shadow are the app's own preferences (prefs.rs
+// SAMPLING_*): these defaults are what a fresh install starts with, on purpose not the renderer
+// crate's fallbacks (2 / 5 / 5, switches off), and no file changes them.
 pub static BOUNCE: Group = Group {
     title: "Bounce",
     fields: &[
-        num("rt.diffuse", "Diffuse", || json!(2.0), 0.0, 16.0, 1.0, "Bounces off matte surfaces"),
-        num("rt.specular", "Specular", || json!(5.0), 0.0, 32.0, 1.0, "Reflections, and passes through glass"),
-        num("rt.scatter", "Scatter", || json!(5.0), 0.0, 32.0, 1.0, "Scattering in fog, clouds and media"),
+        num("rt.diffuse", "Diffuse", || json!(10.0), 0.0, 16.0, 1.0, "Bounces off matte surfaces"),
+        num("rt.specular", "Specular", || json!(10.0), 0.0, 32.0, 1.0, "Reflections, and passes through glass"),
+        num("rt.scatter", "Scatter", || json!(10.0), 0.0, 32.0, 1.0, "Scattering in fog, clouds and media"),
         num("rt.energy", "Energy", || json!(3.0), 0.0, 64.0, 0.5, "Cap on indirect light per sample (0 = none)"),
     ],
 };
@@ -126,9 +129,9 @@ pub static BOUNCE: Group = Group {
 pub static SAMPLE: Group = Group {
     title: "Sample",
     fields: &[
-        flag("rt.misReflect", "MIS-Reflect", || json!(false), "Less noise in sun highlights on rough metal and glossy coats"),
-        flag("rt.misScatter", "MIS-Scatter", || json!(false), "Fog and media also find the sun by scattering"),
-        flag("rt.trShadow", "TR-Shadow", || json!(false), "Sunlight passes through glass, tinted"),
+        flag("rt.misReflect", "MIS-Reflect", || json!(true), "Less noise in sun highlights on rough metal and glossy coats"),
+        flag("rt.misScatter", "MIS-Scatter", || json!(true), "Fog and media also find the sun by scattering"),
+        flag("rt.trShadow", "TR-Shadow", || json!(true), "Sunlight passes through glass, tinted"),
         flag("rt.stochastic", "Stochastic", || json!(true), "Random positions inside each pixel; off uses an even pattern"),
         flag("rt.shadow", "Shadow", || json!(true), "The sun casts shadows"),
         flag("rt.antiAliasing", "Anti-aliasing", || json!(true), "Smooth edges"),
