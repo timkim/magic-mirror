@@ -140,6 +140,23 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
     if let Some(d) = file.render_object(KEYS_ROBJ) {
         out.insert("cam.keys".into(), json!(d.get("_cam_keys").cloned().unwrap_or_else(|| "[]".into())));
         out.insert("anim.end".into(), json!(d.get("_end").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0)));
+        // And the render settings MagicaVoxel has no place for.
+        for slot in SLOTS.iter().filter(|s| s.kind == KEYS_ROBJ) {
+            let Some(text) = d.get(slot.key) else { continue };
+            match slot.codec {
+                Codec::Flag => {
+                    out.insert(slot.setting.into(), json!(text == "1"));
+                }
+                // Reinhard is ours alone: MagicaVoxel's `_aces` is off for it, and if
+                // MagicaVoxel has switched ACES back on since, that wins.
+                Codec::Is(what) => {
+                    if text == "1" && out.get(slot.setting).is_none_or(|v| v == "none") {
+                        out.insert(slot.setting.into(), json!(what));
+                    }
+                }
+                _ => num(&mut out, slot.setting, Some(text), &id),
+            }
+        }
     }
     out
 }
@@ -150,103 +167,275 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
 const ATM_NUMS: [(&str, &str); 3] = [("atm.rayleighDensity", "_ray_d"), ("atm.mieDensity", "_mie_d"), ("atm.mieG", "_mie_g")];
 const ATM_COLOURS: [(&str, &str); 2] = [("atm.rayleighColor", "_ray_k"), ("atm.mieColor", "_mie_k")];
 
-/// The atmosphere settings as numbers, in the order of ATM_NUMS then ATM_COLOURS (the fallbacks
-/// are the renderer's own, see settings.rs).
-fn atm_values(s: &crate::settings::Snapshot) -> ([f64; 3], [[f64; 3]; 2]) {
-    ([s.num("atm.rayleighDensity", 0.4), s.num("atm.mieDensity", 0.4), s.num("atm.mieG", 0.85)], [s.vec("atm.rayleighColor", [0.176, 0.408, 1.0]), s.vec("atm.mieColor", [1.0; 3])])
+/// The render settings MagicaVoxel 0.99.7 saves (rOBJ), in its order, each with its keys in its
+/// order and its default text. A new scene carries exactly these (`vox_write::empty_scene`), and
+/// a setting saved into a file that lacks its rOBJ gets the whole entry, since MagicaVoxel keeps
+/// the previously opened scene's value for anything a file leaves out.
+/// One value isn't MagicaVoxel's own: its default `_lens` `_aperture` is 0.25, which does nothing
+/// there while its depth of field switch is off (the switch isn't in the file) but would blur
+/// the picture here, so it is 0, as in the calibration scenes.
+pub const MAGICAVOXEL_ROBJ: &[(&str, &[(&str, &str)])] = &[
+    ("_bounce", &[("_diffuse", "2"), ("_specular", "5"), ("_scatter", "5"), ("_energy", "3")]),
+    ("_env", &[("_mode", "0")]),
+    ("_inf", &[("_i", "0.7"), ("_k", "255 255 255"), ("_angle", "50 50"), ("_area", "0.07"), ("_disk", "0")]),
+    ("_uni", &[("_i", "0.7"), ("_k", "255 255 255")]),
+    ("_ibl", &[("_path", "HDR_041_Path_Env.hdr"), ("_i", "1"), ("_angle", "0 0")]),
+    ("_atm", &[("_ray_d", "0.4"), ("_ray_k", "45 104 255"), ("_mie_d", "0.4"), ("_mie_k", "255 255 255"), ("_mie_g", "0.85"), ("_o3_d", "0"), ("_o3_k", "105 255 110")]),
+    ("_fog_uni", &[("_d", "0"), ("_k", "255 255 255"), ("_g", "0")]),
+    ("_lens", &[("_proj", "0"), ("_fov", "45"), ("_aperture", "0"), ("_blade_n", "0"), ("_blade_r", "0")]),
+    ("_film", &[("_expo", "1"), ("_vig", "0"), ("_aces", "1"), ("_gam", "2.2")]),
+    ("_bloom", &[("_mix", "0.5"), ("_scale", "0"), ("_aspect", "0"), ("_threshold", "1")]),
+    ("_ground", &[("_color", "80 80 80"), ("_hor", "0.1")]),
+    ("_bg", &[("_color", "0 0 0")]),
+    ("_edge", &[("_color", "0 0 0"), ("_width", "0.2")]),
+    ("_grid", &[("_color", "0 0 0"), ("_spacing", "1"), ("_width", "0.02"), ("_display", "0")]),
+    ("_setting", &[("_ground", "1"), ("_grid", "0"), ("_edge", "0"), ("_bg_c", "0"), ("_bg_a", "0"), ("_scale", "1 1 1"), ("_cell", "1")]),
+];
+
+/// The order MagicaVoxel writes the keys of one kind of rOBJ in (after `_type`), if it has one.
+pub fn robj_key_order(kind: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    MAGICAVOXEL_ROBJ.iter().find(|(t, _)| *t == kind).map(|(_, keys)| *keys)
 }
 
-/// The `_atm` keys whose stored value isn't what the settings say, with the text to store.
-/// A key the file lacks (or can't be read) counts as holding the default, and colours within
-/// half a step of 255 count as equal, so a scene that was only opened never differs.
-fn atm_edits(file: &VoxFile, s: &crate::settings::Snapshot) -> Vec<(&'static str, String)> {
-    let stored = settings_from_vox_atm(file);
-    let (nums_now, colours_now) = atm_values(s);
-    let (nums_then, colours_then) = atm_values(&stored);
-    let mut out = vec![];
-    for (i, (_, key)) in ATM_NUMS.iter().enumerate() {
-        if (nums_now[i] - nums_then[i]).abs() > 5e-5 {
-            out.push((*key, format!("{}", (nums_now[i] * 1e4).round() / 1e4)));
-        }
+/// How a setting's value becomes the text of an rOBJ key: each is the exact inverse of how
+/// `settings_from_vox` reads that key.
+#[derive(Clone, Copy)]
+enum Codec {
+    /// A number: the file holds the setting times this (sun size is `_area` × 30, so 1/30).
+    Num(f64),
+    /// One number of several in the text ("pitch yaw"): this position, the others kept.
+    Part(usize),
+    /// Exposure: the file holds the multiplier, the setting is in stops.
+    Expo,
+    /// Bloom stretch: the file's 0 (round) is our 0.5.
+    Aspect,
+    /// A colour as it is, "r g b" 0-255.
+    Colour,
+    /// A colour from MagicaVoxel's colour picker: sRGB in the file, linear light here.
+    Light,
+    /// A switch: "1" or "0".
+    Flag,
+    /// A choice: "1" when the setting is this text, otherwise "0".
+    Is(&'static str),
+    /// The sky: "0" uniform, "1" atmosphere, "2" HDR image.
+    Sky,
+}
+
+struct Slot {
+    setting: &'static str,
+    /// The rOBJ `_type` and the key in it.
+    kind: &'static str,
+    key: &'static str,
+    codec: Codec,
+}
+
+const fn slot(setting: &'static str, kind: &'static str, key: &'static str, codec: Codec) -> Slot {
+    Slot { setting, kind, key, codec }
+}
+
+/// Every render setting that is saved in the .vox, and where. The first block is MagicaVoxel's
+/// own rOBJ keys, which it reads back; the second is settings MagicaVoxel has no place for, kept
+/// in Magic Mirror's own rOBJ (`_magic_mirror`, which MagicaVoxel ignores) next to the camera
+/// keys. Not here, on purpose: the camera (`cam.*` apart from aperture and focus; it is saved by
+/// storing a camera slot or as camera keys), lights (the sidecar file), the output size, preview
+/// and sample counts, playback and Denoise on/off (the app's own, kept from scene to scene), and
+/// the seven sampling settings that are app preferences: the bounce counts and energy
+/// (`rt.diffuse`, `rt.specular`, `rt.scatter`, `rt.energy`) and MIS-Reflect, MIS-Scatter and
+/// TR-Shadow. The app shows the user's own values for those whatever the file says, so they
+/// never make a scene unsaved and a file's `_bounce` is never rewritten: it stays as
+/// MagicaVoxel (or a new scene's defaults) left it.
+static SLOTS: &[Slot] = &[
+    slot("sky.mode", "_env", "_mode", Codec::Sky),
+    slot("sun.intensity", "_inf", "_i", Codec::Num(1.0)),
+    slot("sun.color", "_inf", "_k", Codec::Light),
+    slot("sun.pitch", "_inf", "_angle", Codec::Part(0)),
+    slot("sun.yaw", "_inf", "_angle", Codec::Part(1)),
+    slot("sun.size", "_inf", "_area", Codec::Num(1.0 / 30.0)),
+    slot("sun.disk", "_inf", "_disk", Codec::Flag),
+    slot("sky.intensity", "_uni", "_i", Codec::Num(1.0)),
+    slot("sky.color", "_uni", "_k", Codec::Light),
+    slot("hdr.intensity", "_ibl", "_i", Codec::Num(1.0)),
+    slot("hdr.rotation", "_ibl", "_angle", Codec::Part(0)),
+    slot("atm.rayleighDensity", "_atm", "_ray_d", Codec::Num(1.0)),
+    slot("atm.rayleighColor", "_atm", "_ray_k", Codec::Colour),
+    slot("atm.mieDensity", "_atm", "_mie_d", Codec::Num(1.0)),
+    slot("atm.mieColor", "_atm", "_mie_k", Codec::Colour),
+    slot("atm.mieG", "_atm", "_mie_g", Codec::Num(1.0)),
+    slot("fog.density", "_fog_uni", "_d", Codec::Num(1.0)),
+    slot("fog.color", "_fog_uni", "_k", Codec::Light),
+    slot("fog.g", "_fog_uni", "_g", Codec::Num(1.0)),
+    slot("cam.aperture", "_lens", "_aperture", Codec::Num(1.0)),
+    slot("post.exposure", "_film", "_expo", Codec::Expo),
+    slot("post.vignette", "_film", "_vig", Codec::Num(1.0)),
+    slot("post.tonemap", "_film", "_aces", Codec::Is("aces")),
+    slot("post.gamma", "_film", "_gam", Codec::Num(1.0)),
+    slot("bloom.mix", "_bloom", "_mix", Codec::Num(1.0)),
+    slot("bloom.scale", "_bloom", "_scale", Codec::Num(1.0)),
+    slot("bloom.aspect", "_bloom", "_aspect", Codec::Aspect),
+    slot("bloom.threshold", "_bloom", "_threshold", Codec::Num(1.0)),
+    slot("ground.color", "_ground", "_color", Codec::Light),
+    slot("ground.horizon", "_ground", "_hor", Codec::Num(0.1)),
+    slot("bg.color", "_bg", "_color", Codec::Light),
+    slot("ground.enabled", "_setting", "_ground", Codec::Flag),
+    slot("bg.mode", "_setting", "_bg_c", Codec::Is("color")),
+    // Magic Mirror's own.
+    slot("sun.enabled", KEYS_ROBJ, "_sun_on", Codec::Flag),
+    slot("atm.intensity", KEYS_ROBJ, "_atm_i", Codec::Num(1.0)),
+    slot("cam.focus", KEYS_ROBJ, "_focus", Codec::Num(1.0)),
+    slot("post.tonemap", KEYS_ROBJ, "_reinhard", Codec::Is("reinhard")),
+    slot("dn.strength", KEYS_ROBJ, "_dn_strength", Codec::Num(1.0)),
+    slot("rt.stochastic", KEYS_ROBJ, "_stochastic", Codec::Flag),
+    slot("rt.shadow", KEYS_ROBJ, "_shadow", Codec::Flag),
+    slot("rt.antiAliasing", KEYS_ROBJ, "_aa", Codec::Flag),
+    slot("rt.pixelated", KEYS_ROBJ, "_pixelated", Codec::Flag),
+];
+
+/// A number the way MagicaVoxel writes one: up to six decimals, no trailing zeros.
+fn num_text(v: f64) -> String {
+    let r = (v * 1e6).round() / 1e6;
+    format!("{}", if r == 0.0 || !r.is_finite() { 0.0 } else { r })
+}
+
+/// A 0-1 colour as "r g b", 0-255.
+fn colour_text(c: [f64; 3]) -> String {
+    let mut b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as i64);
+    // "0 0 1" would read back as 0-1 values (full blue): the darkest colours are black.
+    if b.iter().all(|&v| v <= 1) {
+        b = [0; 3];
     }
-    for (i, (_, key)) in ATM_COLOURS.iter().enumerate() {
-        if (0..3).any(|c| (colours_now[i][c] - colours_then[i][c]).abs() > 0.51 / 255.0) {
-            let mut b = colours_now[i].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as i64);
-            // "0 0 1" would read back as 0-1 values (full blue): the darkest colours are black.
-            if b.iter().all(|&v| v <= 1) {
-                b = [0; 3];
-            }
-            out.push((*key, format!("{} {} {}", b[0], b[1], b[2])));
-        }
+    format!("{} {} {}", b[0], b[1], b[2])
+}
+
+/// The text of a slot's key (for `Part`, of its one number) for the settings `s`; a setting `s`
+/// lacks has its default.
+fn slot_text(slot: &Slot, s: &crate::settings::Snapshot) -> String {
+    let def = crate::setting_defs::def(slot.setting).map(|d| d.default_value()).unwrap_or(Value::Null);
+    let n = || s.num(slot.setting, def.as_f64().unwrap_or(0.0));
+    let c = || s.vec(slot.setting, [0, 1, 2].map(|i| def.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0)));
+    let text = || s.string(slot.setting, def.as_str().unwrap_or(""));
+    let flag = |on: bool| if on { "1".to_string() } else { "0".to_string() };
+    match slot.codec {
+        Codec::Num(k) => num_text(n() * k),
+        Codec::Part(_) => num_text(n()),
+        Codec::Expo => num_text(2f64.powf(n())),
+        Codec::Aspect => num_text((n() - 0.5) * 2.0),
+        Codec::Colour => colour_text(c()),
+        Codec::Light => colour_text(c().map(|v| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })),
+        Codec::Flag => flag(s.boolean(slot.setting, def.as_bool().unwrap_or(false))),
+        Codec::Is(what) => flag(text() == what),
+        Codec::Sky => match text().as_str() {
+            "uniform" => "0".into(),
+            "hdr" => "2".into(),
+            _ => "1".into(),
+        },
+    }
+}
+
+/// The settings that are saved in the .vox, as one text: when it changes, the scene has
+/// something to save. (Compared against the text taken when the scene was opened or saved,
+/// rather than against the file, so settings the app carries from scene to scene don't make a
+/// scene that was only opened look changed.)
+pub fn settings_fingerprint(s: &crate::settings::Snapshot) -> String {
+    let mut out = String::with_capacity(SLOTS.len() * 8);
+    for slot in SLOTS {
+        out.push_str(&slot_text(slot, s));
+        out.push('|');
     }
     out
 }
 
-/// Just the atmosphere part of `settings_from_vox`.
-fn settings_from_vox_atm(file: &VoxFile) -> crate::settings::Snapshot {
-    let mut s = crate::settings::Snapshot(Default::default());
-    if let Some(atm) = file.render_object("_atm") {
-        for (setting, key) in ATM_NUMS {
-            if let Some(&v) = nums(atm.get(key)).first() {
-                s.set(setting, json!(v));
+/// The slots whose text for `s` isn't the text for what the file holds. A key the file lacks (or
+/// that can't be read) counts as holding the default, and the comparison is of the text that
+/// would be written, so a scene that was only opened never differs and nothing in it is
+/// rewritten, whatever way its numbers were spelt.
+fn settings_edits(file: &VoxFile, s: &crate::settings::Snapshot) -> Vec<(&'static Slot, String)> {
+    let stored = crate::settings::Snapshot(settings_from_vox(file));
+    SLOTS.iter().filter_map(|slot| Some((slot, slot_text(slot, s))).filter(|(_, now)| *now != slot_text(slot, &stored))).collect()
+}
+
+/// The render settings differ from what the file holds, so a save would write them.
+pub fn settings_differ(file: &VoxFile, s: &crate::settings::Snapshot) -> bool {
+    !settings_edits(file, s).is_empty()
+}
+
+fn put(d: &mut Dict, slot: &Slot, text: String) {
+    match slot.codec {
+        Codec::Part(i) => {
+            let mut parts: Vec<String> = d.get(slot.key).map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default();
+            // "pitch yaw" needs both to be read back.
+            while parts.len() < (i + 1).max(2) {
+                parts.push("0".into());
             }
+            parts[i] = text;
+            d.insert(slot.key.into(), parts.join(" "));
         }
-        for (setting, key) in ATM_COLOURS {
-            if let Some(c) = colour(atm.get(key)) {
-                s.set(setting, c);
+        _ => {
+            d.insert(slot.key.into(), text);
+        }
+    }
+}
+
+/// Put changed render settings into the file's rOBJ dictionaries: only the keys whose values
+/// changed, leaving every other key (ozone, grid, edges, the HDR path...) and every other rOBJ as
+/// it is. An rOBJ the file lacks is made whole: MagicaVoxel's keys with its defaults, and the
+/// settings as they are now. True if the file changed, so its rOBJ chunks need writing
+/// (`vox_write::save` then rewrites just the ones that differ).
+pub fn settings_to_vox(file: &mut VoxFile, s: &crate::settings::Snapshot) -> bool {
+    let edits = settings_edits(file, s);
+    for (slot, text) in &edits {
+        let at = match file.render_objects.iter().position(|d| d.get("_type").is_some_and(|t| t == slot.kind)) {
+            Some(i) => i,
+            None => {
+                let mut d = Dict::new();
+                d.insert("_type".into(), slot.kind.into());
+                for (k, v) in robj_key_order(slot.kind).unwrap_or(&[]) {
+                    d.insert((*k).into(), (*v).into());
+                }
+                if slot.kind != KEYS_ROBJ {
+                    for other in SLOTS.iter().filter(|o| o.kind == slot.kind) {
+                        put(&mut d, other, slot_text(other, s));
+                    }
+                }
+                file.render_objects.push(d);
+                file.render_objects.len() - 1
             }
-        }
+        };
+        put(&mut file.render_objects[at], slot, text.clone());
     }
-    s
+    !edits.is_empty()
 }
 
-/// The atmosphere settings (Rayleigh, Haze, Glow size and the two colours) differ from what the
-/// file's `_atm` holds, so a save would write them.
-pub fn atm_differs(file: &VoxFile, s: &crate::settings::Snapshot) -> bool {
-    !atm_edits(file, s).is_empty()
-}
-
-/// Put changed atmosphere settings into the file's `_atm` render settings (made if the file has
-/// none), leaving its other keys, such as ozone (`_o3_d`, `_o3_k`), as they are. True if the
-/// file changed, so its rOBJ chunks need writing.
-pub fn atm_to_vox(file: &mut VoxFile, s: &crate::settings::Snapshot) -> bool {
-    let edits = atm_edits(file, s);
-    if edits.is_empty() {
-        return false;
-    }
-    let at = match file.render_objects.iter().position(|d| d.get("_type").is_some_and(|t| t == "_atm")) {
-        Some(i) => i,
-        None => {
-            let mut d = Dict::new();
-            d.insert("_type".into(), "_atm".into());
-            file.render_objects.push(d);
-            file.render_objects.len() - 1
-        }
-    };
-    for (key, value) in edits {
-        file.render_objects[at].insert(key.into(), value);
-    }
-    true
-}
-
-/// The rOBJ entry holding Magic Mirror's camera keyframes (src/anim/camera.ts).
+/// The rOBJ entry holding what MagicaVoxel has no place for: Magic Mirror's camera keyframes
+/// (src/anim/camera.ts), the timeline end and a few render settings (see SLOTS).
 pub const KEYS_ROBJ: &str = "_magic_mirror";
 
-/// Put camera keys and the timeline end into the file's render settings (removed when empty).
+/// Put camera keys and the timeline end into the file's render settings (taken out when there
+/// are none; the entry itself goes when nothing else is in it).
 pub fn keys_to_vox(file: &mut VoxFile, keys: &str, end: f64) {
-    file.render_objects.retain(|d| d.get("_type").map(|t| t != KEYS_ROBJ).unwrap_or(true));
+    let at = file.render_objects.iter().position(|d| d.get("_type").is_some_and(|t| t == KEYS_ROBJ));
     let empty = serde_json::from_str::<Vec<Value>>(keys).map(|k| k.is_empty()).unwrap_or(true);
     if empty && end <= 0.0 {
+        if let Some(i) = at {
+            let d = &mut file.render_objects[i];
+            d.remove("_cam_keys");
+            d.remove("_end");
+            if d.len() <= 1 {
+                file.render_objects.remove(i);
+            }
+        }
         return;
     }
-    let mut d = Dict::new();
-    d.insert("_type".into(), KEYS_ROBJ.into());
-    d.insert("_cam_keys".into(), keys.into());
-    d.insert("_end".into(), format!("{}", end.max(0.0) as i64));
-    file.render_objects.push(d);
+    let i = at.unwrap_or_else(|| {
+        let mut d = Dict::new();
+        d.insert("_type".into(), KEYS_ROBJ.into());
+        file.render_objects.push(d);
+        file.render_objects.len() - 1
+    });
+    file.render_objects[i].insert("_cam_keys".into(), keys.into());
+    file.render_objects[i].insert("_end".into(), format!("{}", end.max(0.0) as i64));
 }
 
-fn slot(file: &VoxFile, id: i32) -> Option<&Dict> {
+fn camera_slot(file: &VoxFile, id: i32) -> Option<&Dict> {
     file.cameras.iter().find(|c| c.0 == id).map(|c| &c.1)
 }
 
@@ -287,7 +476,7 @@ pub fn stored_camera_slots(file: &VoxFile) -> Vec<i32> {
 /// Camera settings from one of MagicaVoxel's ten camera slots (empty if it was never stored).
 pub fn camera_from_slot(file: &VoxFile, id: i32) -> Map<String, Value> {
     let mut out = Map::new();
-    let Some(cam) = slot(file, id).filter(|d| nums(d.get("_radius")).first().is_some_and(|&r| r > 0.0)) else { return out };
+    let Some(cam) = camera_slot(file, id).filter(|d| nums(d.get("_radius")).first().is_some_and(|&r| r > 0.0)) else { return out };
     let focus = nums(cam.get("_focus"));
     let ang = nums(cam.get("_angle"));
     if focus.len() == 3 {
@@ -395,15 +584,15 @@ mod tests {
         for pairs in [&ATM[..], &[], &[("_type", "_atm"), ("_ray_k", "45 104 255")], &[("_type", "_atm"), ("_mie_k", "oops")]] {
             let (bytes, mut file) = atm_file(pairs);
             let s = opened(&file);
-            assert!(!super::atm_differs(&file, &s), "{pairs:?}");
-            assert!(!super::atm_to_vox(&mut file, &s), "{pairs:?}");
+            assert!(!super::settings_differ(&file, &s), "{pairs:?}");
+            assert!(!super::settings_to_vox(&mut file, &s), "{pairs:?}");
             assert!(crate::vox_write::save(&bytes, &file, &Default::default()) == bytes, "{pairs:?}");
         }
         // Nor does a file whose settings are the schema's own defaults.
         let (_, file) = atm_file(&[]);
         let mut s = opened(&file);
         s.set("atm.rayleighColor", serde_json::json!([0.176, 0.408, 1.0]));
-        assert!(!super::atm_differs(&file, &s));
+        assert!(!super::settings_differ(&file, &s));
     }
 
     /// A changed Mie colour is written to `_mie_k` and read back the same; the keys that didn't
@@ -414,8 +603,8 @@ mod tests {
         let mut s = opened(&file);
         s.set("atm.mieColor", serde_json::json!([1.0, 0.5, 0.2]));
         s.set("atm.mieG", serde_json::json!(0.91));
-        assert!(super::atm_differs(&file, &s));
-        assert!(super::atm_to_vox(&mut file, &s));
+        assert!(super::settings_differ(&file, &s));
+        assert!(super::settings_to_vox(&mut file, &s));
         let saved = crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() });
         let again = crate::vox::parse(&saved).unwrap();
         let atm = again.render_object("_atm").unwrap();
@@ -430,10 +619,10 @@ mod tests {
         assert!((0..3).all(|i| (want[i] - got[i]).abs() <= 0.5 / 255.0), "{got:?}");
         assert_eq!(back.num("atm.mieG", 0.0), 0.91);
         // Saved and reopened, nothing is left to write.
-        assert!(!super::atm_differs(&again, &back) && !super::atm_differs(&again, &s));
+        assert!(!super::settings_differ(&again, &back) && !super::settings_differ(&again, &s));
     }
 
-    /// A file with no `_atm` gets one holding just what was changed; a nearly black colour
+    /// A file with no `_atm` gets a whole one, holding what was changed; a nearly black colour
     /// isn't written as "0 0 1", which would read back as full blue.
     #[test]
     fn atmosphere_is_added_when_the_file_has_none() {
@@ -441,12 +630,316 @@ mod tests {
         let mut s = opened(&file);
         s.set("atm.mieColor", serde_json::json!([0.0, 0.0, 0.004]));
         s.set("atm.mieDensity", serde_json::json!(1.25));
-        assert!(super::atm_to_vox(&mut file, &s));
+        assert!(super::settings_to_vox(&mut file, &s));
         let again = crate::vox::parse(&crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() })).unwrap();
         let atm = again.render_object("_atm").unwrap();
-        assert_eq!((atm["_mie_k"].as_str(), atm["_mie_d"].as_str(), atm.len()), ("0 0 0", "1.25", 3));
+        assert_eq!((atm["_mie_k"].as_str(), atm["_mie_d"].as_str()), ("0 0 0", "1.25"));
+        // The rest of it is MagicaVoxel's defaults (the Rayleigh colour the app shows is the same).
+        assert_eq!((atm["_ray_d"].as_str(), atm["_ray_k"].as_str(), atm["_mie_g"].as_str(), atm["_o3_d"].as_str(), atm["_o3_k"].as_str(), atm.len()), ("0.4", "45 104 255", "0.85", "0", "105 255 110", 8));
         assert_eq!(opened(&again).vec("atm.mieColor", [9.0; 3]), [0.0; 3]);
         assert_eq!(again.render_object("_env").unwrap()["_mode"], "1");
+    }
+
+    /// The scenes MagicaVoxel 0.99.7 saved (test-scenes/reference/match), as (name, bytes).
+    fn references() -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir("../test-scenes/reference/match")
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "vox"))
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+            .collect();
+        out.sort();
+        assert!(out.len() >= 30, "the reference scenes are missing");
+        out
+    }
+
+    /// Each chunk of a file, header included.
+    fn chunks<'a>(bytes: &'a [u8], file: &crate::vox::VoxFile) -> Vec<(&'a [u8], &'a [u8])> {
+        file.chunks.iter().map(|c| (&bytes[c.start..c.start + 4], &bytes[c.start..c.end])).collect()
+    }
+
+    /// The `_type` of an rOBJ chunk (header included).
+    fn kind(chunk: &[u8]) -> String {
+        let d = crate::vox::parse(&[b"VOX \xc8\0\0\0MAIN\0\0\0\0".as_slice(), &(chunk.len() as i32).to_le_bytes(), chunk].concat()).unwrap();
+        d.render_objects[0]["_type"].clone()
+    }
+
+    /// A value for a slot's setting other than `now`, that its control could give.
+    fn another(slot: &super::Slot, s: &crate::settings::Snapshot) -> serde_json::Value {
+        use super::Codec::*;
+        use serde_json::json;
+        match slot.codec {
+            Num(_) | Part(_) | Expo | Aspect => json!(((s.num(slot.setting, 0.0) * 0.5 + 0.11) * 1e4).round() / 1e4),
+            Colour | Light => {
+                let c = s.vec(slot.setting, [0.0; 3]);
+                json!([0.2 + c[0] * 0.5, 0.9 - c[1] * 0.5, 0.35])
+            }
+            Flag => json!(!s.boolean(slot.setting, false)),
+            Is(what) => json!(if s.string(slot.setting, "") == what { "none" } else { what }),
+            Sky => json!(match s.string(slot.setting, "").as_str() {
+                "uniform" => "atmosphere",
+                "atmosphere" => "hdr",
+                _ => "uniform",
+            }),
+        }
+    }
+
+    /// Two settings values are the same to within what the file's text can hold.
+    fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+        match (a.as_array(), b.as_array()) {
+            (Some(x), Some(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| (p.as_f64().unwrap() - q.as_f64().unwrap()).abs() < 0.012),
+            _ => match (a.as_f64(), b.as_f64()) {
+                // (Sun size is stored as a thirtieth, to six decimals.)
+                (Some(x), Some(y)) => (x - y).abs() < 5e-5,
+                _ => a == b,
+            },
+        }
+    }
+
+    /// The table is whole: every setting it names exists, no key is given two meanings, and
+    /// every MagicaVoxel key it writes is one MagicaVoxel has, in an rOBJ it has.
+    #[test]
+    fn slots_name_real_settings_and_magicavoxel_keys() {
+        for (i, slot) in super::SLOTS.iter().enumerate() {
+            assert!(crate::setting_defs::def(slot.setting).is_some(), "{}", slot.setting);
+            if slot.kind != super::KEYS_ROBJ {
+                let keys = super::robj_key_order(slot.kind).unwrap_or_else(|| panic!("{}", slot.kind));
+                assert!(keys.iter().any(|(k, _)| *k == slot.key), "{} {}", slot.kind, slot.key);
+            }
+            for other in &super::SLOTS[..i] {
+                let parts = matches!((slot.codec, other.codec), (super::Codec::Part(a), super::Codec::Part(b)) if a != b);
+                assert!(parts || (slot.kind, slot.key) != (other.kind, other.key), "{} {} twice", slot.kind, slot.key);
+            }
+        }
+    }
+
+    /// What MagicaVoxel wrote is what would be written: for every reference file and every key
+    /// the app saves, the text made from the value that was read is the file's own text. So is
+    /// the default text a new scene carries.
+    #[test]
+    fn written_text_is_magicavoxels_own() {
+        let mut files: Vec<(String, crate::vox::VoxFile)> = references().into_iter().map(|(n, b)| (n, crate::vox::parse(&b).unwrap())).collect();
+        files.push(("a new scene".into(), crate::vox::parse(&crate::vox_write::empty_scene()).unwrap()));
+        for (name, file) in &files {
+            let s = opened(file);
+            for slot in super::SLOTS.iter().filter(|s| s.kind != super::KEYS_ROBJ) {
+                let stored = &file.render_object(slot.kind).unwrap()[slot.key];
+                let stored = match slot.codec {
+                    super::Codec::Part(i) => stored.split_whitespace().nth(i).unwrap().to_string(),
+                    _ => stored.clone(),
+                };
+                assert_eq!(super::slot_text(slot, &s), stored, "{name} {} {}", slot.kind, slot.key);
+            }
+        }
+    }
+
+    /// The render settings a new scene carries are the ones MagicaVoxel saved, kind for kind and
+    /// key for key in its order, with its text; the values that differ are the ones those
+    /// scenes were made to test (sun, sky, fog), which a new scene has at MagicaVoxel's defaults.
+    #[test]
+    fn default_render_settings_are_the_donors() {
+        let set_per_scene = [("_env", "_mode"), ("_inf", "_i"), ("_inf", "_k"), ("_inf", "_angle"), ("_inf", "_area"), ("_uni", "_i"), ("_uni", "_k"), ("_atm", "_ray_d"), ("_atm", "_mie_d"), ("_fog_uni", "_d"), ("_fog_uni", "_g"), ("_film", "_expo")];
+        for (name, bytes) in references() {
+            let file = crate::vox::parse(&bytes).unwrap();
+            let stored: Vec<Vec<(String, String)>> = chunks(&bytes, &file).iter().filter(|c| c.0 == b"rOBJ").map(|c| crate::vox_write::stored_pairs(&c.1[12..]).unwrap()).collect();
+            assert_eq!(stored.len(), super::MAGICAVOXEL_ROBJ.len(), "{name}");
+            for (d, (kind, keys)) in stored.iter().zip(super::MAGICAVOXEL_ROBJ) {
+                assert_eq!(d[0], ("_type".to_string(), kind.to_string()), "{name}");
+                assert_eq!(d[1..].iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), keys.iter().map(|k| k.0).collect::<Vec<_>>(), "{name} {kind}");
+                for ((k, v), (_, default)) in d[1..].iter().zip(keys.iter()) {
+                    assert!(v == default || set_per_scene.contains(&(*kind, k.as_str())), "{name} {kind} {k}: {v} is not {default}");
+                }
+            }
+        }
+    }
+
+    /// A scene MagicaVoxel saved, opened and saved without a change, is the same file byte for
+    /// byte, even when the save is told the render settings changed.
+    #[test]
+    fn reference_scenes_save_untouched_byte_for_byte() {
+        for (name, bytes) in references() {
+            let mut file = crate::vox::parse(&bytes).unwrap();
+            let s = opened(&file);
+            assert!(!super::settings_differ(&file, &s), "{name}");
+            assert!(!super::settings_to_vox(&mut file, &s), "{name}");
+            assert!(crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() }) == bytes, "{name}");
+        }
+    }
+
+    /// One setting changed in a scene MagicaVoxel saved, then saved and opened again: the new
+    /// value is there, every other setting is as it was, and the only bytes of the file that
+    /// changed are that setting's rOBJ chunk (plus Magic Mirror's own, added for settings
+    /// MagicaVoxel has no place for). Every setting the app saves, in three of the scenes.
+    #[test]
+    fn each_setting_round_trips_through_a_reference_scene() {
+        let all = references();
+        for (name, bytes) in all.iter().filter(|(n, _)| ["sky-atm-sun25.vox", "fog-d030.vox", "sky-uni-blue-sun.vox"].contains(&n.as_str())) {
+            let original = crate::vox::parse(bytes).unwrap();
+            let before = opened(&original);
+            for slot in super::SLOTS {
+                let at = format!("{name} {}", slot.setting);
+                let mut file = original.clone();
+                let mut s = crate::settings::Snapshot(before.0.clone());
+                let value = another(slot, &before);
+                s.set(slot.setting, value.clone());
+                assert!(super::settings_differ(&file, &s), "{at}");
+                assert!(super::settings_fingerprint(&s) != super::settings_fingerprint(&before), "{at}");
+                assert!(super::settings_to_vox(&mut file, &s), "{at}");
+                let saved = crate::vox_write::save(bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() });
+                let again = crate::vox::parse(&saved).unwrap();
+                let after = opened(&again);
+                for d in crate::setting_defs::DEFS {
+                    let want = if d.key == slot.setting { &value } else { &before.0[d.key] };
+                    assert!(same(&after.0[d.key], want), "{at}: {} is {} not {}", d.key, after.0[d.key], want);
+                }
+                // Nothing is left to save, and saving again changes nothing.
+                assert!(!super::settings_differ(&again, &after) && !super::settings_differ(&again, &s), "{at}");
+                assert_eq!(super::settings_fingerprint(&after), super::settings_fingerprint(&s), "{at}");
+                assert!(crate::vox_write::save(&saved, &again, &crate::vox_write::Changes { render_objects: true, ..Default::default() }) == saved, "{at}");
+                // Chunk by chunk: only the rOBJ chunks this setting lives in differ.
+                let (old, new) = (chunks(bytes, &original), chunks(&saved, &again));
+                let touched: Vec<&str> = super::SLOTS.iter().filter(|o| o.setting == slot.setting).map(|o| o.kind).collect();
+                let mut changed = vec![];
+                // (Magic Mirror's own chunk is new, after MagicaVoxel's last rOBJ.)
+                let ours = |c: &(&[u8], &[u8])| c.0 == b"rOBJ" && kind(c.1) == super::KEYS_ROBJ;
+                if let Some(i) = new.iter().position(ours) {
+                    assert!(new[i - 1].0 == b"rOBJ" && new[i + 1].0 == b"rCAM", "{at}");
+                    changed.push(super::KEYS_ROBJ.to_string());
+                }
+                let theirs: Vec<_> = new.iter().filter(|c| !ours(c)).collect();
+                assert_eq!(theirs.len(), old.len(), "{at}");
+                for (o, n) in old.iter().zip(&theirs) {
+                    if o.1 != n.1 {
+                        assert!(o.0 == b"rOBJ" && n.0 == b"rOBJ" && kind(o.1) == kind(n.1), "{at}");
+                        changed.push(kind(n.1));
+                    }
+                }
+                assert!(!changed.is_empty() && changed.iter().all(|k| touched.contains(&k.as_str())), "{at}: {changed:?}");
+                // MagicaVoxel's chunks keep their place and their key order.
+                for (i, (kind, keys)) in super::MAGICAVOXEL_ROBJ.iter().enumerate() {
+                    let first = new.iter().position(|c| c.0 == b"rOBJ").unwrap();
+                    let pairs = crate::vox_write::stored_pairs(&new[first + i].1[12..]).unwrap();
+                    assert_eq!(pairs[0].1, *kind, "{at}");
+                    assert_eq!(pairs[1..].iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), keys.iter().map(|k| k.0).collect::<Vec<_>>(), "{at}");
+                }
+            }
+        }
+    }
+
+    /// The bounce counts, energy and the MIS and TR-Shadow switches are app preferences: the
+    /// app shows the user's values over the file's, so they are never a change to save and the
+    /// file's `_bounce` stays as it is.
+    #[test]
+    fn sampling_preferences_are_not_saved() {
+        let (_, bytes) = references().remove(0);
+        let mut file = crate::vox::parse(&bytes).unwrap();
+        let mut s = opened(&file);
+        let before = super::settings_fingerprint(&s);
+        for (k, v) in [("rt.diffuse", 10.0), ("rt.specular", 10.0), ("rt.scatter", 10.0), ("rt.energy", 7.0)] {
+            s.set(k, serde_json::json!(v));
+        }
+        for k in ["rt.misReflect", "rt.misScatter", "rt.trShadow"] {
+            s.set(k, serde_json::json!(true));
+        }
+        assert_eq!(super::settings_fingerprint(&s), before);
+        assert!(!super::settings_differ(&file, &s) && !super::settings_to_vox(&mut file, &s));
+        // Saved for another reason (fog), `_bounce` is still MagicaVoxel's bytes.
+        s.set("fog.density", serde_json::json!(0.2));
+        assert!(super::settings_to_vox(&mut file, &s));
+        let saved = crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() });
+        let again = crate::vox::parse(&saved).unwrap();
+        let bounce = again.render_object("_bounce").unwrap();
+        assert_eq!((bounce["_diffuse"].as_str(), bounce["_specular"].as_str(), bounce["_scatter"].as_str(), bounce["_energy"].as_str()), ("2", "5", "5", "3"));
+        let differing: Vec<String> = chunks(&saved, &again).iter().zip(chunks(&bytes, &file)).filter(|(a, b)| a.1 != b.1).map(|(a, _)| kind(a.1)).collect();
+        assert_eq!(differing, vec!["_fog_uni"]);
+        assert!(super::SLOTS.iter().all(|s| s.kind != "_bounce" && !["rt.misReflect", "rt.misScatter", "rt.trShadow"].contains(&s.setting)));
+    }
+
+    /// The observed bug: a scene saved with the Atmosphere sky reopened as Uniform.
+    #[test]
+    fn sky_type_is_saved() {
+        let (bytes, mut file) = atm_file(&[]);
+        file.render_objects[0].insert("_mode".into(), "0".into());
+        let bytes = crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() });
+        let mut file = crate::vox::parse(&bytes).unwrap();
+        let mut s = opened(&file);
+        assert_eq!(s.string("sky.mode", ""), "uniform");
+        for (mode, text) in [("atmosphere", "1"), ("hdr", "2"), ("uniform", "0")] {
+            s.set("sky.mode", serde_json::json!(mode));
+            assert!(super::settings_to_vox(&mut file, &s));
+            let again = crate::vox::parse(&crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() })).unwrap();
+            assert_eq!(again.render_object("_env").unwrap()["_mode"], text);
+            assert_eq!(opened(&again).string("sky.mode", ""), mode);
+        }
+    }
+
+    /// A file with none of MagicaVoxel's render settings (one the web app or `prism scenes`
+    /// wrote): a changed setting brings its whole rOBJ, MagicaVoxel's keys in its order, holding
+    /// the values on screen; the rOBJs nothing changed in are not made up.
+    #[test]
+    fn a_missing_render_setting_is_added_whole() {
+        let (bytes, mut file) = atm_file(&[]);
+        let mut s = opened(&file);
+        s.set("sun.pitch", serde_json::json!(12.5));
+        s.set("fog.density", serde_json::json!(0.02));
+        assert!(super::settings_to_vox(&mut file, &s));
+        let saved = crate::vox_write::save(&bytes, &file, &crate::vox_write::Changes { render_objects: true, ..Default::default() });
+        let again = crate::vox::parse(&saved).unwrap();
+        let stored: Vec<Vec<(String, String)>> = chunks(&saved, &again).iter().filter(|c| c.0 == b"rOBJ").map(|c| crate::vox_write::stored_pairs(&c.1[12..]).unwrap()).collect();
+        let text = |d: &Vec<(String, String)>| d.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
+        assert_eq!(stored.len(), 3);
+        assert_eq!(text(&stored[0]), "_type=_env _mode=1");
+        // The app's own defaults where the file said nothing: sun 0.7, yaw 50, size 3° (0.1).
+        assert_eq!(text(&stored[1]), "_type=_inf _i=0.7 _k=255 255 255 _angle=12.5 50 _area=0.1 _disk=0");
+        assert_eq!(text(&stored[2]), "_type=_fog_uni _d=0.02 _k=255 255 255 _g=0");
+        let back = opened(&again);
+        assert_eq!((back.num("sun.pitch", 0.0), back.num("sun.yaw", 0.0), back.num("fog.density", 0.0)), (12.5, 50.0, 0.02));
+        assert!(!super::settings_differ(&again, &back));
+    }
+
+    /// Settings MagicaVoxel has no place for go in Magic Mirror's own rOBJ, next to the camera
+    /// keys, and each survives the other being written or cleared.
+    #[test]
+    fn magic_mirrors_own_settings_share_the_camera_keys_entry() {
+        let (bytes, mut file) = atm_file(&[]);
+        let mut s = opened(&file);
+        s.set("sun.enabled", serde_json::json!(false));
+        s.set("post.tonemap", serde_json::json!("reinhard"));
+        s.set("rt.pixelated", serde_json::json!(true));
+        assert!(super::settings_to_vox(&mut file, &s));
+        super::keys_to_vox(&mut file, "[{\"frame\":0}]", 24.0);
+        let save = |file: &crate::vox::VoxFile| crate::vox::parse(&crate::vox_write::save(&bytes, file, &crate::vox_write::Changes { render_objects: true, ..Default::default() })).unwrap();
+        let again = save(&file);
+        let d = again.render_object(super::KEYS_ROBJ).unwrap();
+        assert_eq!((d["_sun_on"].as_str(), d["_reinhard"].as_str(), d["_pixelated"].as_str(), d["_end"].as_str(), d.len()), ("0", "1", "1", "24", 6));
+        // Reinhard is "ACES off" to MagicaVoxel.
+        assert_eq!(again.render_object("_film").unwrap()["_aces"], "0");
+        let back = opened(&again);
+        assert_eq!((back.boolean("sun.enabled", true), back.string("post.tonemap", ""), back.boolean("rt.pixelated", false), back.num("anim.end", 0.0)), (false, "reinhard".into(), true, 24.0));
+        assert!(!super::settings_differ(&again, &back));
+        // Clearing the camera keys keeps the settings; the entry goes only when it is empty.
+        super::keys_to_vox(&mut file, "[]", 0.0);
+        let d = save(&file);
+        let d = d.render_object(super::KEYS_ROBJ).unwrap();
+        assert!(d.len() == 4 && !d.contains_key("_cam_keys") && d["_sun_on"] == "0");
+        // MagicaVoxel switching ACES back on wins over a stale Reinhard.
+        let at = file.render_objects.iter().position(|d| d["_type"] == "_film").unwrap();
+        file.render_objects[at].insert("_aces".into(), "1".into());
+        assert_eq!(opened(&file).string("post.tonemap", ""), "aces");
+        file.render_objects[at].insert("_aces".into(), "0".into());
+        assert_eq!(opened(&file).string("post.tonemap", ""), "reinhard");
+    }
+
+    /// The numbers are written the way MagicaVoxel writes them.
+    #[test]
+    fn numbers_are_written_plainly() {
+        assert_eq!(super::num_text(0.30000000000000004), "0.3");
+        assert_eq!(super::num_text(3.0 / 30.0), "0.1");
+        assert_eq!(super::num_text(-0.0000001), "0");
+        assert_eq!(super::num_text(2.0), "2");
+        assert_eq!(super::num_text((22.5f64.to_radians()).tan()), "0.414214");
+        assert_eq!(super::colour_text([0.0, 0.0, 0.004]), "0 0 0");
+        assert_eq!(super::colour_text([1.0, 0.5, 0.2]), "255 128 51");
     }
 
     /// A perspective slot's _frustum is tan(fov / 2), as MagicaVoxel writes it, and roll is

@@ -25,8 +25,12 @@ fn a_new_scene_opens_with_its_model_ready_to_edit() {
     assert_eq!(crate::outliner::build(&baker.file).len(), 1);
     assert!(matches!(baker.file.nodes.get(&2), Some(Node::Transform { layer: 0, .. })));
     assert_eq!(magic_prism::scene::animation_length(&baker.file), 0);
-    // Nothing in it reads as render settings or a camera: the app's defaults apply.
-    assert!(magic_prism::vox_settings::settings_from_vox(&baker.file).is_empty());
+    // It has MagicaVoxel's render settings at their defaults and no stored camera or camera
+    // keys, so the app frames the model itself.
+    let from_file = magic_prism::vox_settings::settings_from_vox(&baker.file);
+    assert_eq!(from_file["sky.mode"], "uniform");
+    assert!(!from_file.contains_key("cam.target") && !from_file.contains_key("cam.keys"));
+    assert!(magic_prism::vox_settings::stored_camera_slots(&baker.file).is_empty());
     // It opens for editing like any model.
     let mut ed = Editor::new();
     ed.select_only(Some(2));
@@ -85,7 +89,9 @@ fn a_new_scene_grows_in_magicavoxels_node_order() {
     assert_eq!(node_ids(&saved), vec![0, 1, 2, 3, 4, 5]);
     let again = vox::parse(&saved).unwrap();
     assert_eq!(again.models.len(), 2);
-    assert_eq!(again.layers.len(), 2);
+    // (All 16 of MagicaVoxel's layers are in the file; adding one names the next free one.)
+    assert_eq!(again.layers.len(), 16);
+    assert_eq!(again.layers[1].1.get("_name").map(|s| s.as_str()), Some("Layer 1"));
     assert_eq!(objects::children_at(&again, &[]).len(), 2);
     // Each transform is followed by its own shape (depth-first).
     for t in [2, 4] {
@@ -93,4 +99,52 @@ fn a_new_scene_grows_in_magicavoxels_node_order() {
         assert!(matches!(again.nodes.get(&(t + 1)), Some(Node::Shape { .. })));
     }
     assert_eq!(SceneBaker::new(again, 0).unwrap().grid.voxel_count, 1);
+}
+
+/// The save the app makes for render settings (app.rs `save`): a new scene whose sky was
+/// switched to Atmosphere, with a lower sun and some fog, opens again that way, and the file
+/// still has MagicaVoxel's whole set of chunks with only those three render settings rewritten.
+/// The bounce counts (an app preference) are not part of it.
+#[test]
+fn a_new_scene_keeps_its_render_settings() {
+    use magic_prism::vox_settings::{settings_fingerprint, settings_from_vox, settings_to_vox};
+    let bytes = empty_scene();
+    let mut file = vox::parse(&bytes).unwrap();
+    // As finish_loading does: the schema's defaults, then the file's values.
+    let open = |file: &magic_prism::vox::VoxFile| {
+        let mut s = crate::schema::defaults();
+        for (k, v) in settings_from_vox(file) {
+            s.set(&k, v);
+        }
+        s
+    };
+    let mut s = open(&file);
+    let opened = settings_fingerprint(&s);
+    // Only opened: nothing to save, nothing written.
+    assert!(!settings_to_vox(&mut file, &s));
+    s.set("sky.mode", serde_json::json!("atmosphere"));
+    s.set("sun.pitch", serde_json::json!(20.0));
+    s.set("fog.density", serde_json::json!(0.25));
+    assert!(settings_fingerprint(&s) != opened);
+    let look = settings_fingerprint(&s);
+    s.set("rt.diffuse", serde_json::json!(10.0));
+    s.set("rt.trShadow", serde_json::json!(true));
+    assert_eq!(settings_fingerprint(&s), look);
+    assert!(settings_to_vox(&mut file, &s));
+    let saved = save(&bytes, &file, &Changes { render_objects: true, ..Default::default() });
+    let again = vox::parse(&saved).unwrap();
+    let back = open(&again);
+    let value = |k: &str| back.0[k].clone();
+    assert_eq!((value("sky.mode"), value("sun.pitch"), value("sun.yaw"), value("fog.density")), (serde_json::json!("atmosphere"), serde_json::json!(20.0), serde_json::json!(50.0), serde_json::json!(0.25)));
+    // The file's bounces are still MagicaVoxel's defaults.
+    assert_eq!(again.render_object("_bounce").unwrap()["_diffuse"], "2");
+    assert_eq!(settings_fingerprint(&back), settings_fingerprint(&s));
+    assert_eq!(saved.len(), bytes.len() + 3, "only fog's \"_d\" grew, from 0 to 0.25");
+    let differing = again.chunks.iter().zip(&file.chunks).filter(|(a, b)| saved[a.start..a.end] != bytes[b.start..b.end]).count();
+    assert_eq!((again.chunks.len(), differing), (file.chunks.len(), 3));
+    // The camera moving (orbiting, or camera keys playing) is not a render setting to save.
+    let mut moved = open(&again);
+    moved.set("cam.yaw", serde_json::json!(10.0));
+    moved.set("cam.fov", serde_json::json!(60.0));
+    assert_eq!(settings_fingerprint(&moved), settings_fingerprint(&back));
 }
