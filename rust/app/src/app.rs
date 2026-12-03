@@ -1343,9 +1343,10 @@ impl MirrorApp {
         if cmd && k(egui::Key::Y) {
             self.redo();
         }
-        // A selected light takes Delete, Ctrl+D / C / V, the arrow keys, F and Esc.
-        let light = self.light_sel.is_some() && self.editor.editing.is_none();
-        if light {
+        // A selected light takes Delete, Ctrl+D / C / V, the arrow keys, F and Esc, except over
+        // the timeline (where they work on the selected keys), and not while its layer is locked.
+        let light = self.light_sel.is_some() && self.editor.editing.is_none() && self.clip_area() != crate::clip::Area::Timeline;
+        if light && !self.lights_locked {
             self.light_keys(ctx, cmd, shift);
         }
         // Ctrl+D: duplicate in the world; while editing, select nothing (MagicaVoxel's deselect).

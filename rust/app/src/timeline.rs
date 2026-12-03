@@ -522,6 +522,7 @@ impl MirrorApp {
                     self.folded.right = false;
                     self.model_dirty = true;
                 }
+                Action::LightKey(..) if self.lights_locked => self.say("The Lights layer is locked: unlock it to key its lights"),
                 Action::LightKey(i, pi, add) => {
                     let prop = magic_prism::lights::PROPS[pi as usize].0;
                     let mut lights = magic_prism::lights::from_settings(&self.settings);

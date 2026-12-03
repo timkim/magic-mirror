@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.2
+
+- Lights panel: an On switch for the selected light. With its On row keyed in the timeline,
+  changing it keys it at this frame.
+- A locked Lights layer can't be changed: the panel's add, delete and property controls are
+  greyed out, + / − and the property key buttons don't key it, and its keyboard shortcuts are off.
+- Cut, copy, paste and Delete over the timeline work on the selected keys even while a light
+  is selected (they used to copy or paste the whole light, making a new one).
+
 ## 0.11.1
 
 - Lock layers: a lock on each layer row in the timeline (and on the Lights row). A locked layer's
