@@ -558,12 +558,16 @@ impl MirrorApp {
         if self.editor.editing.is_some() || !magic_prism::lights::layer_on(&self.settings) {
             return vec![];
         }
-        magic_prism::lights::from_settings(&self.settings).iter().enumerate().filter_map(|(i, l)| lens.project(l.at(self.time as f64).position).map(|p| (i, p))).collect()
+        magic_prism::lights::from_settings(&self.settings).iter().enumerate().filter(|(_, l)| l.visible).filter_map(|(i, l)| lens.project(l.at(self.time as f64).position).map(|p| (i, p))).collect()
     }
 
     /// Model view: click a light's marker to select it, drag it to move the light across the view
     /// (it keeps its distance from the camera). True when the pointer was busy with a light.
     fn light_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) -> bool {
+        // A locked Lights layer: the markers can't be clicked or dragged.
+        if self.lights_locked {
+            return false;
+        }
         if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) {
             // Where the button went down (a drag only starts once the pointer has moved a bit).
             let Some(p) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()) else { return false };
@@ -663,6 +667,7 @@ impl MirrorApp {
                 }
             }
             let fill = if l.on { colour } else { Color32::from_gray(70) };
+            let fill = if self.lights_locked { fill.gamma_multiply(0.5) } else { fill };
             painter.circle(at, 9.0, Color32::from_black_alpha(170), Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { theme::LIVE } else { fill }));
             painter.text(at, egui::Align2::CENTER_CENTER, crate::panels::light_glyph(l.kind), egui::FontId::proportional(11.0), fill);
         }
@@ -1129,7 +1134,7 @@ impl MirrorApp {
         let file = &scene.baker.file;
         crate::objects::children_at(file, &self.editor.focus)
             .into_iter()
-            .filter(|n| !crate::objects::is_hidden(file, *n))
+            .filter(|n| !crate::objects::is_hidden(file, *n) && !self.editor.locked(file, *n))
             .filter(|n| {
                 scene.bounds.get(n).is_some_and(|(lo, hi)| {
                     let c = [0, 1, 2].map(|i| (lo[i] as f64 + hi[i] as f64 + 1.0) / 2.0);

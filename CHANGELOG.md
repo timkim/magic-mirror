@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.1
+
+- Lock layers: a lock on each layer row in the timeline (and on the Lights row). A locked layer's
+  objects still show and render, but clicks in the view go through them, a rectangle or Ctrl+A
+  skips them, and their timeline rows can't select them. Locking lets go of any of its objects
+  that were selected. A locked Lights layer's markers can't be clicked or dragged. Locks are
+  saved in the sidecar file (MagicaVoxel has no layer lock).
+- The Lights row is always in the timeline, even before the first light.
+- A light's eye (timeline and Lights panel) is now its visibility, separate from its On value:
+  a hidden light lights nothing; switching it on and off over time is the On row's keys.
+- Clicking a light's property row selects just that row (it highlighted every row of the light),
+  and pasting a property key onto a selected property row puts it there.
+
 ## 0.11.0
 
 Lights in the timeline.

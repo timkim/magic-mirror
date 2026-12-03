@@ -403,6 +403,8 @@ pub struct Editor {
     /// undo step for the whole drag).
     turn_live: Option<(Snapshot, Model)>,
     lights_pushed: Option<std::time::Instant>,
+    /// Layers locked in the timeline: their objects can't be picked in the view.
+    pub locked_layers: HashSet<i32>,
     /// An undo or redo changed a model in place (a turn, a resize): the scene needs rebuilding.
     pub model_replaced: bool,
     /// The selection as last recorded for undo, and the undo/redo depths then (see
@@ -548,6 +550,7 @@ impl Editor {
             turn_live: None,
             lights_pushed: None,
             model_replaced: false,
+            locked_layers: HashSet::new(),
             sel_base: SelectionState::default(),
             sel_depths: (0, 0),
         }
@@ -566,28 +569,50 @@ impl Editor {
         !self.redo.is_empty()
     }
 
-    /// The node a click lands on at the current level, from a world ray.
+    /// Whether `node` (at the current level) is on a locked layer: its outermost object's layer.
+    pub fn locked(&self, file: &VoxFile, node: i32) -> bool {
+        let top = self.focus.first().copied().unwrap_or(node);
+        matches!(file.nodes.get(&top), Some(Node::Transform { layer, .. }) if self.locked_layers.contains(layer))
+    }
+
+    /// The node a click lands on at the current level, from a world ray. Objects on locked
+    /// layers are clicked through.
     pub fn pick_object(&self, baker: &SceneBaker, origin: [f64; 3], dir: [f64; 3]) -> Option<i32> {
         let g = &baker.grid;
         let lo = g.origin;
         let hi = [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1);
-        let (cell, _) = march(origin, dir, lo, hi, |c| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize) != 0)?;
         let file = &baker.file;
-        for (path, p) in placements(file, baker.time) {
-            let (a, b) = bounds(file, &p);
-            if (0..3).any(|i| cell[i] < a[i] || cell[i] > b[i]) {
-                continue;
+        let places = placements(file, baker.time);
+        let owner = |cell: [i32; 3]| -> Option<Vec<i32>> {
+            for (path, p) in &places {
+                let (a, b) = bounds(file, p);
+                if (0..3).any(|i| cell[i] < a[i] || cell[i] > b[i]) {
+                    continue;
+                }
+                let l = to_local(file, p, cell);
+                if file.models[p.model].voxels.iter().any(|v| [v[0] as i32, v[1] as i32, v[2] as i32] == l) {
+                    return Some(path.clone());
+                }
             }
-            let l = to_local(file, &p, cell);
-            if !file.models[p.model].voxels.iter().any(|v| [v[0] as i32, v[1] as i32, v[2] as i32] == l) {
-                continue;
+            None
+        };
+        let layer_locked = |path: &[i32]| matches!(path.first().and_then(|t| file.nodes.get(t)), Some(Node::Transform { layer, .. }) if self.locked_layers.contains(layer));
+        let mut found = None;
+        march(origin, dir, lo, hi, |c| {
+            if g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize) == 0 {
+                return false;
             }
-            // Inside the opened groups, pick the next level down.
-            if path.len() > self.focus.len() && path[..self.focus.len()] == self.focus[..] {
-                return Some(path[self.focus.len()]);
+            match owner(c) {
+                Some(path) if !layer_locked(&path) => {
+                    found = Some(path);
+                    true
+                }
+                _ => false,
             }
-        }
-        None
+        })?;
+        let path = found?;
+        // Inside the opened groups, pick the next level down.
+        (path.len() > self.focus.len() && path[..self.focus.len()] == self.focus[..]).then(|| path[self.focus.len()])
     }
 
     /// Go into a node: open a group, or start editing a model's voxels.

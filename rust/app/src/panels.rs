@@ -1622,8 +1622,8 @@ impl MirrorApp {
         let mut remove = None;
         for (i, l) in lights.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                if icon(ui, if l.on { icons::EYE } else { icons::EYE_SLASH }, "Show or hide this light", l.on).clicked() {
-                    l.on = !l.on;
+                if icon(ui, if l.visible { icons::EYE } else { icons::EYE_SLASH }, "Show or hide this light (a hidden light lights nothing; switching it on and off over time is its On row in the timeline)", l.visible).clicked() {
+                    l.visible = !l.visible;
                     changed = true;
                 }
                 let sel = self.light_sel == Some(i);

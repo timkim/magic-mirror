@@ -87,11 +87,13 @@ pub struct State {
     pub camera_follow: bool,
     /// The model being edited last frame (its Voxels row is scrolled into view when it starts).
     last_editing: Option<i32>,
+    /// The light row last clicked (the light itself or one of its properties).
+    pub light_row: Option<RowKey>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, rename: None, camera_follow: true, last_editing: None }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, rename: None, camera_follow: true, last_editing: None, light_row: None }
     }
 }
 
@@ -189,6 +191,8 @@ struct Row {
     summary: Vec<i32>,
     can_open: bool,
     hidden: Option<bool>,
+    /// Layers (and the Lights layer): locked or not.
+    locked: Option<bool>,
 }
 
 impl MirrorApp {
@@ -204,27 +208,26 @@ impl MirrorApp {
         let c = &st.cache;
         let mut rows = vec![];
         let cam: Vec<i32> = self.camera_keys().iter().filter_map(|k| k["frame"].as_f64()).map(|f| f as i32).collect();
-        rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None });
+        rows.push(Row { key: RowKey::Camera, depth: 0, name: "Camera".into(), keys: cam, summary: vec![], can_open: false, hidden: None, locked: None });
         let Some(s) = &self.scene else { return rows };
         // The Lights layer: a row per light, and when a light is open, a row per property.
         let lights = magic_prism::lights::from_settings(&self.settings);
-        if !lights.is_empty() {
+        {
             let mut all: Vec<i32> = lights.iter().flat_map(|l| l.key_frames()).collect();
             all.sort_unstable();
             all.dedup();
             let open = st.open.contains(&RowKey::Lights);
-            rows.push(Row { key: RowKey::Lights, depth: 0, name: "Lights".into(), keys: vec![], summary: if open { vec![] } else { all }, can_open: true, hidden: Some(!magic_prism::lights::layer_on(&self.settings)) });
+            rows.push(Row { key: RowKey::Lights, depth: 0, name: "Lights".into(), keys: vec![], summary: if open { vec![] } else { all }, can_open: !lights.is_empty(), hidden: Some(!magic_prism::lights::layer_on(&self.settings)), locked: Some(self.lights_locked) });
             if open {
                 for (i, l) in lights.iter().enumerate() {
                     let lopen = st.open.contains(&RowKey::Light(i));
-                    let on = l.at(self.time as f64).on;
-                    rows.push(Row { key: RowKey::Light(i), depth: 1, name: l.name.clone(), keys: vec![], summary: l.key_frames(), can_open: true, hidden: Some(!on) });
+                    rows.push(Row { key: RowKey::Light(i), depth: 1, name: l.name.clone(), keys: vec![], summary: l.key_frames(), can_open: true, hidden: Some(!l.visible), locked: None });
                     if lopen {
                         for prop in l.props() {
                             let pi = magic_prism::lights::PROPS.iter().position(|p| p.0 == prop).unwrap();
                             let keys = l.keys.get(prop).map(|k| k.iter().map(|k| k.frame).collect()).unwrap_or_default();
                             let label = if prop == "radius" && l.kind == magic_prism::lights::Kind::Directional { "Softness" } else { magic_prism::lights::PROPS[pi].1 };
-                            rows.push(Row { key: RowKey::LightProp(i, pi as u8), depth: 2, name: label.into(), keys, summary: vec![], can_open: false, hidden: None });
+                            rows.push(Row { key: RowKey::LightProp(i, pi as u8), depth: 2, name: label.into(), keys, summary: vec![], can_open: false, hidden: None, locked: None });
                         }
                     }
                 }
@@ -241,6 +244,7 @@ impl MirrorApp {
                 summary: c.layer_frames.get(id).cloned().unwrap_or_default(),
                 can_open: !objects.is_empty(),
                 hidden: Some(file.hidden_layers.contains(id)),
+                locked: Some(self.editor.locked_layers.contains(id)),
             });
             if !open {
                 continue;
@@ -259,6 +263,7 @@ impl MirrorApp {
                     summary: if open { vec![] } else { all },
                     can_open: !kids.is_empty(),
                     hidden: None,
+                    locked: None,
                 });
                 // Its voxel keys, on a row of their own (also while it's being edited, to key them).
                 let mut vk = c.voxels.get(&id).cloned().unwrap_or_default();
@@ -268,7 +273,7 @@ impl MirrorApp {
                     vk = vec![0];
                 }
                 if !vk.is_empty() {
-                    rows.push(Row { key: RowKey::Voxels(id), depth: depth + 1, name: "Voxels".into(), keys: vk, summary: vec![], can_open: false, hidden: None });
+                    rows.push(Row { key: RowKey::Voxels(id), depth: depth + 1, name: "Voxels".into(), keys: vk, summary: vec![], can_open: false, hidden: None, locked: None });
                 }
                 if open {
                     for &k in kids.iter().rev() {
@@ -456,7 +461,7 @@ impl MirrorApp {
         ph.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(1.5, Color32::from_rgb(0xff, 0x5a, 0x4a)));
         ph.add(egui::Shape::convex_polygon(vec![Pos2::new(x - 5.0, area.top()), Pos2::new(x + 5.0, area.top()), Pos2::new(x, area.top() + 7.0)], Color32::from_rgb(0xff, 0x5a, 0x4a), Stroke::NONE));
 
-        if actions.iter().any(|a| matches!(a, Action::Select(_) | Action::SelectLayer(_) | Action::SelectCamera | Action::SelectLight(_))) {
+        if actions.iter().any(|a| matches!(a, Action::Select(_) | Action::SelectLayer(_) | Action::SelectCamera | Action::SelectLight(..))) {
             self.tl.selected_here = true;
         }
         for a in actions {
@@ -473,14 +478,43 @@ impl MirrorApp {
                 }
                 Action::Seek(f) => self.set_time(f),
                 Action::LightsLayer(on) => self.set_lights_layer(on),
-                Action::LightOn(i, on) => {
+                Action::LightVisible(i, v) => {
                     let mut lights = magic_prism::lights::from_settings(&self.settings);
                     if let Some(l) = lights.get_mut(i) {
-                        l.write("on", self.time, vec![if on { 1.0 } else { 0.0 }]);
+                        l.visible = v;
                         self.set_lights(&lights);
                     }
                 }
-                Action::SelectLight(i) => {
+                Action::Lock(row, on) => {
+                    match row {
+                        RowKey::Layer(id) => {
+                            if on {
+                                self.editor.locked_layers.insert(id);
+                                // Let go of its objects.
+                                if let Some(s) = &self.scene {
+                                    let file = &s.baker.file;
+                                    let keep: Vec<i32> = self.editor.objects().into_iter().filter(|&n| !self.editor.locked(file, n)).collect();
+                                    self.editor.select_only(keep.first().copied());
+                                    self.editor.also = keep.iter().skip(1).copied().collect();
+                                }
+                            } else {
+                                self.editor.locked_layers.remove(&id);
+                            }
+                        }
+                        RowKey::Lights => {
+                            self.lights_locked = on;
+                            if on {
+                                self.light_sel = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.lights_dirty = true;
+                    self.model_dirty = true;
+                    self.log.add("layer", format!("{} {row:?}", if on { "Locked" } else { "Unlocked" }));
+                }
+                Action::SelectLight(i, row) => {
+                    self.tl.light_row = Some(row);
                     self.light_sel = Some(i);
                     self.tl.camera_selected = false;
                     self.editor.editing = None;
@@ -558,6 +592,9 @@ impl MirrorApp {
                     self.editor.select_only(None);
                     self.model_dirty = true;
                 }
+                Action::SelectLayer(id) if self.editor.locked_layers.contains(&id) => {
+                    self.say("This layer is locked: unlock it to select its objects");
+                }
                 Action::SelectLayer(id) => {
                     // A layer: all its objects (Shift/Ctrl adds them to the selection); clicked
                     // again while they're all selected, nothing.
@@ -586,6 +623,12 @@ impl MirrorApp {
                         self.editor.select_add(o);
                     }
                     self.model_dirty = true;
+                }
+                Action::Select(n) if self.scene.as_ref().is_some_and(|s| {
+                    let top = self.tl.cache.ancestors.get(&n).and_then(|a| a.first().copied()).unwrap_or(n);
+                    matches!(s.baker.file.nodes.get(&top), Some(Node::Transform { layer, .. }) if self.editor.locked_layers.contains(layer))
+                }) => {
+                    self.say("That object's layer is locked: unlock it (the lock on its layer row) to select it");
                 }
                 Action::Select(n) => {
                     self.tl.camera_selected = false;
@@ -645,7 +688,8 @@ impl MirrorApp {
             RowKey::Camera => selected.is_empty(), // what + and − key when no object is selected
             RowKey::Layer(_) => false,
             RowKey::Voxels(n) => self.editor.editing.as_ref().is_some_and(|e| e.node == n),
-            RowKey::Light(i) | RowKey::LightProp(i, _) => self.light_sel == Some(i),
+            // Only the row clicked (a light, or one of its properties), not all of them.
+            RowKey::Light(i) | RowKey::LightProp(i, _) => self.light_sel == Some(i) && self.tl.light_row.filter(|r| matches!(r, RowKey::Light(j) | RowKey::LightProp(j, _) if *j == i)).unwrap_or(RowKey::Light(i)) == row.key,
             RowKey::Lights => false,
         };
         if sel {
@@ -670,7 +714,7 @@ impl MirrorApp {
             let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
             p.text(r.center(), egui::Align2::CENTER_CENTER, if hidden { icons::EYE_SLASH } else { icons::EYE }, egui::FontId::proportional(13.0), if hidden { theme::DIM } else { theme::INK });
             let tip = match row.key {
-                RowKey::Light(_) => "Switch this light on or off (keyed here once its On row has keys)",
+                RowKey::Light(_) => "Show or hide this light (a hidden light lights nothing; its On row is what you key)",
                 RowKey::Lights => "Show or hide the Lights layer",
                 _ => "Show or hide this layer",
             };
@@ -678,11 +722,22 @@ impl MirrorApp {
                 match row.key {
                     RowKey::Layer(id) => actions.push(Action::Hide(id, !hidden)),
                     RowKey::Lights => actions.push(Action::LightsLayer(hidden)),
-                    RowKey::Light(i) => actions.push(Action::LightOn(i, hidden)),
+                    RowKey::Light(i) => actions.push(Action::LightVisible(i, hidden)),
                     _ => {}
                 }
             }
             x += 20.0;
+        }
+        if let Some(locked) = row.locked {
+            let r = Rect::from_center_size(Pos2::new(x + 7.0, cy), egui::vec2(16.0, ROW));
+            p.text(r.center(), egui::Align2::CENTER_CENTER, if locked { icons::LOCK_SIMPLE } else { icons::LOCK_SIMPLE_OPEN }, egui::FontId::proportional(12.0), if locked { Color32::from_rgb(0xff, 0xb8, 0x3a) } else { theme::DIM.gamma_multiply(0.6) });
+            let tip = if locked { "Locked: its objects can't be clicked or moved in the view. Click to unlock" } else { "Lock this layer so its objects can't be clicked or moved in the view (they still show and render)" };
+            if ui.interact(r, ui.make_persistent_id("timeline").with(("lock", row.key)), Sense::click()).on_hover_text(tip).clicked() {
+                actions.push(Action::Lock(row.key, !locked));
+            }
+            x += 18.0;
+        } else if matches!(row.key, RowKey::Layer(_) | RowKey::Lights) {
+            x += 18.0;
         }
         if row.key == RowKey::Camera {
             // Follow the camera keys, or let the view move freely while editing.
@@ -906,7 +961,7 @@ impl MirrorApp {
                     RowKey::Camera => actions.push(Action::SelectCamera),
                     RowKey::Layer(id) => actions.push(Action::SelectLayer(id)),
                     RowKey::Voxels(n) => actions.push(Action::Select(n)),
-                    RowKey::Light(i) | RowKey::LightProp(i, _) => actions.push(Action::SelectLight(i)),
+                    RowKey::Light(i) | RowKey::LightProp(i, _) => actions.push(Action::SelectLight(i, row.key)),
                     RowKey::Lights => {}
                 }
                 // Double-click an object's name: go into it (edit a model, open a group).
@@ -950,9 +1005,12 @@ enum Action {
     LayerHere(i32),
     /// The Lights layer's eye (on or off).
     LightsLayer(bool),
-    /// A light's eye: on or off at this frame.
-    LightOn(usize, bool),
-    SelectLight(usize),
+    /// A light's eye: shown or hidden.
+    LightVisible(usize, bool),
+    /// Select a light from its row or one of its property rows.
+    SelectLight(usize, RowKey),
+    /// Lock or unlock a layer or the Lights layer.
+    Lock(RowKey, bool),
     /// Add (true) or remove a light property's key at this frame.
     LightKey(usize, u8, bool),
 }
@@ -1176,11 +1234,19 @@ impl MirrorApp {
         // property, when they came from one light).
         let light_rows: HashSet<usize> = clip.iter().filter_map(|c| if let RowKey::LightProp(i, _) = c.0 { Some(i) } else { None }).collect();
         let to_light = if light_rows.len() == 1 { self.light_sel } else { None };
+        // From one property onto the property row selected (when its values fit), else the same
+        // property of the selected light.
+        let props_copied: HashSet<u8> = clip.iter().filter_map(|c| if let RowKey::LightProp(_, p) = c.0 { Some(p) } else { None }).collect();
+        let to_prop = match self.tl.light_row {
+            Some(RowKey::LightProp(i, p)) if props_copied.len() == 1 && Some(i) == self.light_sel => Some(p),
+            _ => None,
+        };
         let mut lights = magic_prism::lights::from_settings(&self.settings);
         let mut light_pasted = false;
         for (row, off, v) in &clip {
             let (RowKey::LightProp(i, pi), KeyValue::LightProp(k)) = (row, v) else { continue };
             let i = to_light.unwrap_or(*i);
+            let pi = &to_prop.filter(|p| magic_prism::lights::Light::default().get(magic_prism::lights::PROPS[*p as usize].0).len() == k.value.len()).unwrap_or(*pi);
             if let Some(l) = lights.get_mut(i) {
                 let prop = magic_prism::lights::PROPS[*pi as usize].0;
                 l.put_key(prop, t + off, k.value.clone());
