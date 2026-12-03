@@ -85,7 +85,7 @@ const SCATTER_SCALE = 1.0;
 // Subsurface is far denser: a block looks solid even at _d 0.01.
 const SSS_SCALE = 40.0;
 // Emissive: light given off per voxel of travel, per unit of _d (x the colour).
-const MEDIA_EMIT_SCALE = 1.0;
+const MEDIA_EMIT_SCALE = 0.8;
 
 // ---------- random numbers ----------
 var<private> rngState: u32;
