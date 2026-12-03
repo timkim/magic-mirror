@@ -14,8 +14,8 @@ fn num(d: Option<&Dict>, key: &str, fallback: f32) -> f32 {
 
 /// What fills a see-through voxel (MagicaVoxel's Media options for Glass, Blend and Cloud):
 /// 0 absorb (tints light by the colour), 1 scatter, 2 emissive (glows), 3 subsurface. Read from
-/// `_media_type`, or `_media` (0-3) in files that only have the number. Clouds (_media) scatter
-/// unless told otherwise; glass and blend absorb. Other materials have no medium.
+/// `_media_type`, or `_media` (0-3) in files that only have the number. Absorb is the default for
+/// all three (MagicaVoxel leaves `_media_type` out for it). Other materials have no medium.
 pub fn media_kind(m: Option<&Dict>, ty: i32) -> u32 {
     if !matches!(ty, 2 | 4 | 5) {
         return 0;
@@ -28,7 +28,7 @@ pub fn media_kind(m: Option<&Dict>, ty: i32) -> u32 {
         _ => None,
     });
     let numbered = m.and_then(|d| d.get("_media")).and_then(|s| s.trim().parse::<u32>().ok()).filter(|&k| k <= 3);
-    named.or(numbered).unwrap_or(if ty == 5 { 1 } else { 0 })
+    named.or(numbered).unwrap_or(0)
 }
 
 pub fn build_material_table(file: &VoxFile) -> Vec<f32> {
@@ -50,7 +50,8 @@ pub fn build_material_table(file: &VoxFile) -> Vec<f32> {
             _ => 0,
         };
         out[o + 4] = ty as f32;
-        out[o + 5] = num(m, "_rough", 0.1);
+        // MagicaVoxel leaves _rough out of the file when it is 0: missing means smooth.
+        out[o + 5] = num(m, "_rough", 0.0);
         out[o + 6] = if ty == 1 { num(m, "_metal", num(m, "_weight", 1.0)) } else { num(m, "_metal", 0.0) };
         out[o + 7] = if ty == 3 { num(m, "_emit", num(m, "_weight", 1.0)) } else { 0.0 };
         out[o + 8] = num(m, "_ri", num(m, "_ior", 0.3) + 1.0);
