@@ -503,8 +503,11 @@ pub fn magicavoxel_palette() -> Vec<(usize, [u8; 3])> {
     out
 }
 
-/// The side of the blank model a new scene starts with.
-pub const EMPTY_MODEL_SIZE: i32 = 40;
+/// The side of the solid model a new scene starts with.
+pub const NEW_MODEL_SIZE: i32 = 40;
+
+/// The palette index a new scene's model is filled with (the palette's first colour).
+pub const NEW_MODEL_COLOUR: u8 = 1;
 
 /// The colours MagicaVoxel gives its 16 layers.
 const LAYER_COLOURS: [&str; 16] = ["255 204 153", "255 80 80", "246 129 143", "177 83 200", "86 135 210", "80 85 200", "60 165 163", "144 180 75", "150 150 150", "150 150 150", "150 150 150", "150 150 150", "150 150 150", "150 150 150", "150 150 150", "150 150 150"];
@@ -515,20 +518,23 @@ const DIFFUSE: [(&str, &str); 4] = [("_rough", "0.1"), ("_ior", "0.3"), ("_ri", 
 /// A camera slot nobody has stored.
 const UNUSED_CAMERA: [(&str, &str); 6] = [("_mode", "pers"), ("_focus", "0 0 0"), ("_angle", "0 0 0"), ("_radius", "0"), ("_frustum", "0.414214"), ("_fov", "45")];
 
-/// A new scene to build in, as .vox bytes: one blank 40 × 40 × 40 model named "model" standing
-/// on the ground (node 2, under the root's group), on layer 0, and MagicaVoxel's default palette.
+/// A new scene to build in, as .vox bytes: one 40 × 40 × 40 model named "model", filled solid
+/// with the palette's first colour (64,000 voxels, to carve, paint and add to), standing on the
+/// ground (node 2, under the root's group), on layer 0, and MagicaVoxel's default palette.
 /// It carries everything a file saved by MagicaVoxel 0.99.7 does, in its order and with its
 /// default text (taken from the files it saved in test-scenes/reference/match): 16 layers, 256
 /// diffuse materials, every render setting (`vox_settings::MAGICAVOXEL_ROBJ`), 10 unused camera
 /// slots and the palette notes. MagicaVoxel keeps the previously opened scene's values for
 /// anything a file leaves out, so a bare file would open there with some other scene's look.
-pub fn empty_scene() -> Vec<u8> {
-    let s = EMPTY_MODEL_SIZE;
+pub fn new_scene() -> Vec<u8> {
+    let s = NEW_MODEL_SIZE;
+    let n = s as u8;
+    let voxels = (0..n).flat_map(|z| (0..n).flat_map(move |y| (0..n).map(move |x| [x, y, z, NEW_MODEL_COLOUR]))).collect();
     let kv = |p: &[(&str, &str)]| p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Pairs>();
     let mut notes = vec![String::new(); 32];
     notes[0] = "NOTE".into();
     write_new(&NewScene {
-        objects: vec![NewObject { name: "model".into(), size: [s, s, s], voxels: vec![], translation: Some([0, 0, s / 2]), rotation: None }],
+        objects: vec![NewObject { name: "model".into(), size: [s, s, s], voxels, translation: Some([0, 0, s / 2]), rotation: None }],
         palette: magicavoxel_palette(),
         layers: Some(LAYER_COLOURS.iter().map(|c| kv(&[("_color", c)])).collect()),
         materials: (1..=256).map(|i| (i, kv(&DIFFUSE))).collect(),
@@ -631,13 +637,18 @@ mod tests {
     }
 
     #[test]
-    fn empty_scene_is_one_blank_model_ready_to_build_in() {
-        let bytes = empty_scene();
+    fn new_scene_is_one_solid_model_ready_to_build_in() {
+        let bytes = new_scene();
         let file = crate::vox::parse(&bytes).unwrap();
         assert_eq!(file.version, 200);
         assert_eq!(file.models.len(), 1);
         assert_eq!(file.models[0].size, [40, 40, 40]);
-        assert!(file.models[0].voxels.is_empty());
+        // Filled solid with the palette's first colour: every cell, once each.
+        assert_eq!(file.models[0].voxels.len(), 64_000);
+        assert!(file.models[0].voxels.iter().all(|v| v[3] == 1));
+        let cells: std::collections::HashSet<[u8; 3]> = file.models[0].voxels.iter().map(|v| [v[0], v[1], v[2]]).collect();
+        assert_eq!(cells.len(), 64_000);
+        assert!(cells.iter().all(|c| c.iter().all(|&k| k < 40)));
         assert_eq!(file.nodes.len(), 4);
         assert_eq!(node_ids(&bytes), vec![0, 1, 2, 3]);
         match &file.nodes[&0] {
@@ -663,9 +674,9 @@ mod tests {
         for (i, rgb) in magicavoxel_palette() {
             assert_eq!(file.palette[i], [rgb[0], rgb[1], rgb[2], 255], "colour {i}");
         }
-        // It bakes: an empty 40-voxel cube standing on z = 0.
+        // It bakes: a solid 40-voxel cube standing on z = 0.
         let b = SceneBaker::new(file, 0).unwrap();
-        assert_eq!(b.grid.voxel_count, 0);
+        assert_eq!(b.grid.voxel_count, 64_000);
         assert_eq!(b.grid.dims, [40, 40, 40]);
         assert_eq!(b.grid.origin, [-20, -20, 0]);
     }
@@ -676,8 +687,8 @@ mod tests {
     /// saved (all but the palette, the camera that scene stored in slot 0, and the render
     /// settings that scene set, which are MagicaVoxel's defaults here).
     #[test]
-    fn empty_scene_carries_what_magicavoxel_saves() {
-        let bytes = empty_scene();
+    fn new_scene_carries_what_magicavoxel_saves() {
+        let bytes = new_scene();
         let file = crate::vox::parse(&bytes).unwrap();
         let donor_bytes = std::fs::read("../test-scenes/reference/match/sky-atm-sun25.vox").unwrap();
         let donor = crate::vox::parse(&donor_bytes).unwrap();
@@ -717,8 +728,8 @@ mod tests {
     /// the file saves again byte for byte: untouched, and with the render settings it was opened
     /// with written back.
     #[test]
-    fn empty_scene_inspects_and_resaves_the_same() {
-        let bytes = empty_scene();
+    fn new_scene_inspects_and_resaves_the_same() {
+        let bytes = new_scene();
         let report = crate::inspect::report(&bytes).unwrap();
         assert!(report.contains("other chunks [NOTE]"), "{report}");
         assert!(report.contains("layers 0: 1: 2: 3: 4: 5: 6: 7: 8: 9: 10: 11: 12: 13: 14: 15:"), "{report}");
@@ -726,6 +737,13 @@ mod tests {
         assert!(report.contains("non-diffuse materials (0):"), "{report}");
         assert_eq!(report.lines().filter(|l| l.starts_with("rOBJ ")).count(), 15);
         assert_eq!(report.lines().filter(|l| l.starts_with("rCAM ")).count(), 10);
+        // The solid model: 64,000 voxels of colour 1 on a 40-cube grid standing on z = 0.
+        assert!(report.contains("grid 40×40×40 origin -20,-20,0 voxels 64000\n"), "{report}");
+        let file = crate::vox::parse(&bytes).unwrap();
+        let b = crate::scene::SceneBaker::new(file, 0).unwrap();
+        let info = crate::inspect::gather(&b.file, &b.grid, b.time);
+        assert_eq!((info.voxels, info.colours_in_use), (64_000, 1));
+        assert!(info.rows().iter().any(|(label, value)| *label == "Voxels" && value == "64,000"));
         for line in ["rOBJ {\"_type\":\"_bounce\",\"_diffuse\":\"2\",\"_energy\":\"3\",\"_scatter\":\"5\",\"_specular\":\"5\"}", "rOBJ {\"_type\":\"_env\",\"_mode\":\"0\"}", "rOBJ {\"_type\":\"_inf\",\"_angle\":\"50 50\",\"_area\":\"0.07\",\"_disk\":\"0\",\"_i\":\"0.7\",\"_k\":\"255 255 255\"}", "rOBJ {\"_type\":\"_setting\",\"_bg_a\":\"0\",\"_bg_c\":\"0\",\"_cell\":\"1\",\"_edge\":\"0\",\"_grid\":\"0\",\"_ground\":\"1\",\"_scale\":\"1 1 1\"}"] {
             assert!(report.contains(line), "{line}\n{report}");
         }
@@ -743,12 +761,12 @@ mod tests {
         assert!(save(&bytes, &file, &Changes { render_objects: true, ..Default::default() }) == bytes);
     }
 
-    /// Saving an empty scene untouched gives the same bytes; saving it after building in it
+    /// Saving a new scene untouched gives the same bytes; saving it after building in it
     /// (through the normal save path, graph rewritten or not) reads back the same, with the node
     /// ids still in MagicaVoxel's order.
     #[test]
-    fn empty_scene_saves_and_reads_back() {
-        let bytes = empty_scene();
+    fn new_scene_saves_and_reads_back() {
+        let bytes = new_scene();
         let mut file = crate::vox::parse(&bytes).unwrap();
         assert!(save(&bytes, &file, &Changes::default()) == bytes);
         let full = save(&bytes, &file, &Changes { graph: true, layers: true, palette: true, materials: true, cameras: true, render_objects: true, ..Default::default() });
@@ -758,7 +776,7 @@ mod tests {
         assert_eq!(again.palette, file.palette);
         assert_eq!(again.layers, file.layers);
         assert_eq!(again.models[0].size, [40, 40, 40]);
-        // Build in it.
+        // Build in it: carve it down to two voxels, one repainted.
         file.models[0].voxels = vec![[0, 0, 0, 1], [39, 39, 39, 216]];
         for changes in [Changes { models: [0].into(), ..Default::default() }, Changes { models: [0].into(), graph: true, ..Default::default() }] {
             let out = save(&bytes, &file, &changes);

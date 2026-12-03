@@ -168,7 +168,7 @@ const ATM_NUMS: [(&str, &str); 3] = [("atm.rayleighDensity", "_ray_d"), ("atm.mi
 const ATM_COLOURS: [(&str, &str); 2] = [("atm.rayleighColor", "_ray_k"), ("atm.mieColor", "_mie_k")];
 
 /// The render settings MagicaVoxel 0.99.7 saves (rOBJ), in its order, each with its keys in its
-/// order and its default text. A new scene carries exactly these (`vox_write::empty_scene`), and
+/// order and its default text. A new scene carries exactly these (`vox_write::new_scene`), and
 /// a setting saved into a file that lacks its rOBJ gets the whole entry, since MagicaVoxel keeps
 /// the previously opened scene's value for anything a file leaves out.
 /// One value isn't MagicaVoxel's own: its default `_lens` `_aperture` is 0.25, which does nothing
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn written_text_is_magicavoxels_own() {
         let mut files: Vec<(String, crate::vox::VoxFile)> = references().into_iter().map(|(n, b)| (n, crate::vox::parse(&b).unwrap())).collect();
-        files.push(("a new scene".into(), crate::vox::parse(&crate::vox_write::empty_scene()).unwrap()));
+        files.push(("a new scene".into(), crate::vox::parse(&crate::vox_write::new_scene()).unwrap()));
         for (name, file) in &files {
             let s = opened(file);
             for slot in super::SLOTS.iter().filter(|s| s.kind != super::KEYS_ROBJ) {

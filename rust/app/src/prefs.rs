@@ -2,8 +2,8 @@
 //! library-folder.txt): which columns are folded, Model or Render view, the view toolbar's
 //! switches, the farm's addresses and folder, the window's size and place, the folders the file
 //! dialogs were last used in and the files opened lately, which sections of the columns are
-//! open (folds.rs) and the sampling settings (bounces and the MIS / TR-Shadow switches), which
-//! are the app's and not each scene's.
+//! open (folds.rs), the sampling settings (bounces and the MIS / TR-Shadow switches) and the
+//! export sample count, which are the app's and not each scene's.
 //!
 //! The file is read key by key: a key that's missing or of the wrong kind (an older or newer
 //! version, a hand edit, a half-written file) keeps its default and nothing else is lost; a file
@@ -33,6 +33,10 @@ pub const SAMPLING_FLAGS: [(&str, &str, bool); 3] = [("misReflect", "rt.misRefle
 /// The bounce numbers that are the app's own: key, setting, fresh-install value, and the
 /// largest value the panel allows (schema.rs BOUNCE).
 pub const SAMPLING_NUMBERS: [(&str, &str, f64, f64); 4] = [("diffuse", "rt.diffuse", 10.0, 16.0), ("specular", "rt.specular", 10.0, 32.0), ("scatter", "rt.scatter", 10.0, 32.0), ("energy", "rt.energy", 3.0, 64.0)];
+
+/// The export sample count (samples per pixel for saved images and animations): the setting,
+/// what a fresh install starts with, and the range the panel allows (schema.rs).
+pub const EXPORT_SAMPLES: (&str, f64, f64, f64) = ("anim.exportSamples", 256.0, 1.0, 65536.0);
 
 /// How many recent files are kept.
 pub const RECENT: usize = 10;
@@ -105,6 +109,8 @@ pub struct Prefs {
     pub sampling_flags: [bool; 3],
     /// Diffuse, Specular and Scatter bounces and Energy, in the order of `SAMPLING_NUMBERS`.
     pub sampling_numbers: [f64; 4],
+    /// Samples per pixel for saved images and animations (`EXPORT_SAMPLES`).
+    pub export_samples: f64,
 }
 
 impl Default for Prefs {
@@ -121,11 +127,12 @@ impl Default for Prefs {
             sections: Default::default(),
             sampling_flags: SAMPLING_FLAGS.map(|o| o.2),
             sampling_numbers: SAMPLING_NUMBERS.map(|o| o.2),
+            export_samples: EXPORT_SAMPLES.1,
         }
     }
 }
 
-const KNOWN: [&str; 10] = ["version", "view", "folded", "viewOptions", "farm", "window", "folders", "recent", "sections", "sampling"];
+const KNOWN: [&str; 11] = ["version", "view", "folded", "viewOptions", "farm", "window", "folders", "recent", "sections", "sampling", "output"];
 
 fn pair(v: &Value) -> Option<[f32; 2]> {
     let a = v.as_array()?;
@@ -213,6 +220,9 @@ impl Prefs {
                 p.sampling_numbers[i] = n;
             }
         }
+        if let Some(n) = root.get("output").and_then(|f| f.get("exportSamples")).and_then(Value::as_f64).filter(|n| (EXPORT_SAMPLES.2..=EXPORT_SAMPLES.3).contains(n)) {
+            p.export_samples = n.round();
+        }
         for (k, v) in root {
             if !KNOWN.contains(&k.as_str()) {
                 p.other.insert(k, v);
@@ -243,6 +253,7 @@ impl Prefs {
         let flags = SAMPLING_FLAGS.iter().enumerate().map(|(i, o)| (o.0.to_string(), json!(self.sampling_flags[i])));
         let numbers = SAMPLING_NUMBERS.iter().enumerate().map(|(i, o)| (o.0.to_string(), json!(self.sampling_numbers[i])));
         root.insert("sampling".into(), Value::Object(flags.chain(numbers).collect()));
+        root.insert("output".into(), json!({ "exportSamples": self.export_samples }));
         Value::Object(root)
     }
 
@@ -346,6 +357,18 @@ impl Prefs {
             changed |= put(&mut self.sampling_numbers[i], s.num(key, *default).clamp(0.0, *max));
         }
         changed
+    }
+
+    /// Put the remembered export sample count into a set of settings (when the app starts and
+    /// over every opened file's: it's the app's, not the scene's).
+    pub fn apply_output(&self, s: &mut magic_prism::settings::Snapshot) {
+        s.set(EXPORT_SAMPLES.0, json!(self.export_samples));
+    }
+
+    /// Take the export sample count as it is now. True if that changed it.
+    pub fn take_output(&mut self, s: &magic_prism::settings::Snapshot) -> bool {
+        let (key, default, min, max) = EXPORT_SAMPLES;
+        put(&mut self.export_samples, s.num(key, default).clamp(min, max).round())
     }
 }
 
@@ -485,6 +508,7 @@ impl MirrorApp {
         self.folded = crate::app::Folded { assistant, left, tools, right, rail, timeline };
         p.apply_view_options(&mut self.settings);
         p.apply_sampling(&mut self.settings);
+        p.apply_output(&mut self.settings);
         self.farm.restore(&p.farm.url, &p.farm.worker, p.farm.port, Path::new(&p.farm.out));
     }
 
@@ -500,6 +524,7 @@ impl MirrorApp {
             changed |= put(&mut p.view_options[i], self.settings.boolean(key, *default));
         }
         changed |= p.take_sampling(&self.settings);
+        changed |= p.take_output(&self.settings);
         if let Some(sections) = crate::folds::changes(ctx) {
             changed |= put(&mut p.sections, sections);
         }
@@ -607,6 +632,7 @@ mod tests {
             sections: [("Library".to_string(), true), ("Sampling".to_string(), true), ("Outliner".to_string(), false)].into(),
             sampling_flags: [true, false, true],
             sampling_numbers: [4.0, 12.0, 7.0, 0.5],
+            export_samples: 1024.0,
             ..Default::default()
         };
         p.set_folder("open", "C:\\scenes");
@@ -880,5 +906,46 @@ mod tests {
         // A file from 0.14.0 has no "sampling": the fresh-install values.
         let p = Prefs::parse(r#"{ "view": "render" }"#, Prefs::default());
         assert_eq!((p.sampling_flags, p.sampling_numbers), ([true; 3], [10.0, 10.0, 10.0, 3.0]));
+    }
+
+    #[test]
+    fn export_samples_are_the_apps_and_kept_across_opens() {
+        // A fresh install: 256, as the schema says.
+        let mut p = Prefs::default();
+        let (key, default, min, max) = EXPORT_SAMPLES;
+        assert_eq!(p.export_samples, 256.0);
+        assert_eq!(crate::schema::defaults().num(key, -1.0), default);
+        let field = crate::schema::OUTPUT.fields.iter().find(|f| f.key == key).unwrap();
+        assert!(matches!(field.kind, crate::schema::Kind::Num { min: a, max: b, .. } if a == min && b == max));
+        // The user sets 2048: remembered (once), saved, and read back the next time the app starts.
+        let mut s = crate::schema::defaults();
+        assert!(!p.take_output(&s));
+        s.set(key, json!(2048.0));
+        assert!(p.take_output(&s));
+        assert!(!p.take_output(&s));
+        let back = Prefs::parse(&p.to_json().to_string(), Prefs::default());
+        assert_eq!(back.export_samples, 2048.0);
+        // Opening a file (as finish_loading does: defaults, then the file's own settings, then
+        // the app's) keeps it.
+        let mut opened = crate::schema::defaults();
+        back.apply_output(&mut opened);
+        assert_eq!(opened.num(key, 0.0), 2048.0);
+        // A value out of the panel's range is held to it.
+        s.set(key, json!(0.0));
+        assert!(p.take_output(&s));
+        assert_eq!(p.export_samples, 1.0);
+    }
+
+    #[test]
+    fn export_samples_fall_back_on_their_own() {
+        // A file from 0.14.1 has no "output": 256, and the rest is read as before.
+        let p = Prefs::parse(r#"{ "view": "render", "sampling": { "diffuse": 6 } }"#, Prefs::default());
+        assert_eq!((p.export_samples, p.render_view, p.sampling_numbers[0]), (256.0, true, 6.0));
+        assert!(p.other.is_empty());
+        // Wrong kinds and silly numbers keep the default.
+        for text in [r#"{ "output": 5 }"#, r#"{ "output": { "exportSamples": "lots" } }"#, r#"{ "output": { "exportSamples": 0 } }"#, r#"{ "output": { "exportSamples": 1e9 } }"#, r#"{ "output": { "exportSamples": null } }"#] {
+            assert_eq!(Prefs::parse(text, Prefs::default()).export_samples, 256.0, "{text}");
+        }
+        assert_eq!(Prefs::parse(r#"{ "output": { "exportSamples": 64 } }"#, Prefs::default()).export_samples, 64.0);
     }
 }

@@ -151,7 +151,7 @@ impl MirrorApp {
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new("Magic Mirror").text_style(egui::TextStyle::Heading));
             ui.add_space(10.0);
-            if icon(ui, icons::FILE, "New scene: an empty scene with one model to build in (Ctrl+N)", false).clicked() {
+            if icon(ui, icons::FILE, "New scene: one solid model to build in (Ctrl+N)", false).clicked() {
                 self.new_scene();
             }
             if icon(ui, icons::FOLDER_OPEN, "Open a .vox (Ctrl+O). You can also drop one on the window.", false).clicked() {

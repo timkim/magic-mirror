@@ -1,12 +1,13 @@
-//! New scene, the way the app uses it (app.rs `start_empty` and `save`): the empty scene opens,
-//! its blank model can be opened for editing and built in, and it saves through the normal save
+//! New scene, the way the app uses it (app.rs `start_empty` and `save`): the new scene opens,
+//! its solid model (filled with the palette's first colour) can be opened for editing and built
+//! in, and it saves through the normal save
 //! path into a file that reads back the same and keeps MagicaVoxel's node order.
 
 use crate::edit::{Editor, Undone};
 use crate::objects;
 use magic_prism::scene::{placements, SceneBaker};
 use magic_prism::vox::{self, Node};
-use magic_prism::vox_write::{empty_scene, save, Changes};
+use magic_prism::vox_write::{new_scene, save, Changes};
 
 /// The ids of the node chunks, in file order.
 fn node_ids(bytes: &[u8]) -> Vec<i32> {
@@ -16,7 +17,7 @@ fn node_ids(bytes: &[u8]) -> Vec<i32> {
 
 #[test]
 fn a_new_scene_opens_with_its_model_ready_to_edit() {
-    let bytes = empty_scene();
+    let bytes = new_scene();
     let baker = SceneBaker::new(vox::parse(&bytes).unwrap(), 0).unwrap();
     // One object at the top level, named "model", in the outliner and on layer 0.
     let top = objects::children_at(&baker.file, &[]);
@@ -25,6 +26,10 @@ fn a_new_scene_opens_with_its_model_ready_to_edit() {
     assert_eq!(crate::outliner::build(&baker.file).len(), 1);
     assert!(matches!(baker.file.nodes.get(&2), Some(Node::Transform { layer: 0, .. })));
     assert_eq!(magic_prism::scene::animation_length(&baker.file), 0);
+    // Its model is a solid 40-cube of colour 1: 64,000 voxels (the status bar's count).
+    assert_eq!(baker.grid.voxel_count, 64_000);
+    assert_eq!(baker.file.models[0].voxels.len(), 64_000);
+    assert!(baker.file.models[0].voxels.iter().all(|v| v[3] == 1));
     // It has MagicaVoxel's render settings at their defaults and no stored camera or camera
     // keys, so the app frames the model itself.
     let from_file = magic_prism::vox_settings::settings_from_vox(&baker.file);
@@ -43,21 +48,24 @@ fn a_new_scene_opens_with_its_model_ready_to_edit() {
 
 #[test]
 fn building_in_a_new_scene_saves_and_reads_back() {
-    let bytes = empty_scene();
+    let bytes = new_scene();
     let mut baker = SceneBaker::new(vox::parse(&bytes).unwrap(), 0).unwrap();
     let mut ed = Editor::new();
     let model = placements(&baker.file, 0)[0].1.model;
-    // Voxels in the corners of the model and one in the middle, in palette colours.
-    let cells = [([0, 0, 0], 1u8), ([39, 39, 39], 216), ([20, 20, 0], 37)];
+    // Carve out a corner, repaint the opposite one and one in the middle of the floor; a cell
+    // set to the colour it already has is no change.
+    let cells = [([0, 0, 0], 0u8), ([39, 39, 39], 216), ([20, 20, 0], 37), ([5, 5, 5], 1)];
     assert_eq!(ed.set_cells(&mut baker, model, &cells).1, 3);
-    assert_eq!(baker.grid.voxel_count, 3);
+    assert_eq!(baker.grid.voxel_count, 63_999);
     assert!(ed.changed_models.contains(&model));
     // The save the app makes (app.rs `save`): only what changed.
     let saved = save(&bytes, &baker.file, &Changes { models: ed.changed_models.clone(), graph: ed.changed_graph, ..Default::default() });
     let again = vox::parse(&saved).unwrap();
     assert_eq!(again.models.len(), 1);
     assert_eq!(again.models[0].size, [40, 40, 40]);
-    assert_eq!(again.models[0].voxels.len(), 3);
+    assert_eq!(again.models[0].voxels.len(), 63_999);
+    let colour = |p: [u8; 3]| again.models[0].voxels.iter().find(|v| v[..3] == p).map(|v| v[3]);
+    assert_eq!((colour([0, 0, 0]), colour([39, 39, 39]), colour([20, 20, 0]), colour([5, 5, 5])), (None, Some(216), Some(37), Some(1)));
     assert_eq!(again.palette, baker.file.palette);
     assert_eq!(node_ids(&saved), vec![0, 1, 2, 3]);
     // The same world, voxel for voxel.
@@ -66,16 +74,17 @@ fn building_in_a_new_scene_saves_and_reads_back() {
     assert_eq!(b2.grid.origin, baker.grid.origin);
     // Saving the saved file with nothing changed gives the same bytes (later saves copy from it).
     assert!(save(&saved, &vox::parse(&saved).unwrap(), &Changes::default()) == saved);
-    // Undo takes the scene back to empty.
+    // Undo takes the scene back to the solid cube it opened as.
     assert!(matches!(ed.undo(&mut baker), Undone::Voxels(_)));
-    assert_eq!(baker.grid.voxel_count, 0);
+    assert_eq!(baker.grid.voxel_count, 64_000);
+    assert!(baker.file.models[0].voxels.iter().all(|v| v[3] == 1));
 }
 
 /// Adding a second model and a layer to a new scene (a whole-graph save) keeps the ids in
 /// MagicaVoxel's order: sequential, depth-first.
 #[test]
 fn a_new_scene_grows_in_magicavoxels_node_order() {
-    let bytes = empty_scene();
+    let bytes = new_scene();
     let mut baker = SceneBaker::new(vox::parse(&bytes).unwrap(), 0).unwrap();
     let mut ed = Editor::new();
     let snap = ed.snapshot(&baker.file);
@@ -98,7 +107,7 @@ fn a_new_scene_grows_in_magicavoxels_node_order() {
         assert!(matches!(again.nodes.get(&t), Some(Node::Transform { child, .. }) if *child == t + 1));
         assert!(matches!(again.nodes.get(&(t + 1)), Some(Node::Shape { .. })));
     }
-    assert_eq!(SceneBaker::new(again, 0).unwrap().grid.voxel_count, 1);
+    assert_eq!(SceneBaker::new(again, 0).unwrap().grid.voxel_count, 64_001);
 }
 
 /// The save the app makes for render settings (app.rs `save`): a new scene whose sky was
@@ -108,7 +117,7 @@ fn a_new_scene_grows_in_magicavoxels_node_order() {
 #[test]
 fn a_new_scene_keeps_its_render_settings() {
     use magic_prism::vox_settings::{settings_fingerprint, settings_from_vox, settings_to_vox};
-    let bytes = empty_scene();
+    let bytes = new_scene();
     let mut file = vox::parse(&bytes).unwrap();
     // As finish_loading does: the schema's defaults, then the file's values.
     let open = |file: &magic_prism::vox::VoxFile| {
