@@ -840,6 +840,18 @@ impl MirrorApp {
                     self.undone(r);
                 }
             }
+            crate::edit::Undone::Settings(values) => {
+                for (k, v) in values {
+                    match v {
+                        Some(v) => self.settings.set(&k, v),
+                        None => {
+                            self.settings.0.remove(&k);
+                        }
+                    }
+                }
+                self.image_dirty = true;
+                self.changed();
+            }
         }
     }
 
@@ -1744,10 +1756,7 @@ impl eframe::App for MirrorApp {
             self.log.detail("select", if self.editor.editing.is_some() { format!("Selected {voxels} voxels") } else { format!("Selected objects {objs:?}") });
         }
         // Tool calls from the assistant run here, between frames.
-        for call in self.assistant.pending() {
-            let r = self.run_tool(&call.name, &call.args);
-            let _ = call.reply.send(r);
-        }
+        self.assistant_tick(&ctx);
         if self.assistant.busy() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -1888,5 +1897,6 @@ fn undone_name(r: &crate::edit::Undone) -> &'static str {
         crate::edit::Undone::Multi(_) => "change",
         crate::edit::Undone::Layers => "layers",
         crate::edit::Undone::Lights(_) => "lights",
+        crate::edit::Undone::Settings(_) => "settings",
     }
 }
