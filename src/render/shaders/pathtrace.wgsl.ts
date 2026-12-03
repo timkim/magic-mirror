@@ -248,7 +248,8 @@ fn traceScene(ro: vec3f, rd: vec3f, inside: u32) -> Hit {
   // (the bounce off it stays inside the cloud) instead of letting rays through to the sky.
   if (P.ground.w > 0.5 && rd.z < 0.0) {
     let tg = (P.gridOrigin.w - ro.z) / rd.z;
-    if (tg > 0.0 && (!h.hit || tg < h.t)) {
+    // The ground wins a tie with the grid's bottom edge (a cloud or glass resting on it).
+    if (tg > 0.0 && (!h.hit || tg < h.t + EPS)) {
       h.hit = true; h.t = tg; h.n = vec3f(0.0, 0.0, 1.0); h.id = GROUND_ID;
     }
   }
