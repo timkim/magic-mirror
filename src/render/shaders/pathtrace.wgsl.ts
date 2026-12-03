@@ -189,7 +189,6 @@ fn traceBrick(ro: vec3f, rd: vec3f, inv: vec3f, bcell: vec3i, slot: u32, tStart:
 
 // ro is in grid space (world minus gridOrigin).
 fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
-  var h: Hit; h.hit = false; h.t = tLimit;
   let dims = vec3f(P.dims.xyz);
   let inv = safeInv(rd);
   let ta = (vec3f(0.0) - ro) * inv;
@@ -198,9 +197,22 @@ fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
   let tmax3 = max(ta, tb);
   let tEnter = max(max(tmin3.x, tmin3.y), max(tmin3.z, 0.0));
   let tExit = min(min(tmax3.x, tmax3.y), tmax3.z);
-  if (tEnter >= tExit || tEnter > tLimit) { return h; }
-
   let stepf = sign(rd);
+  // A ray inside glass or a cloud that reaches the edge of the grid has reached air: the material
+  // ends there like anywhere else (without this, voxels on the grid's outer faces never let the
+  // ray out, and showed as solid blocks in a thin cloud).
+  var edge: Hit; edge.hit = false; edge.t = tLimit;
+  if (inside != 0u) {
+    edge.id = 0u;
+    edge.t = max(tExit, 0.0);
+    if (tmax3.x <= tmax3.y && tmax3.x <= tmax3.z) { edge.n = vec3f(-stepf.x, 0.0, 0.0); }
+    else if (tmax3.y <= tmax3.z) { edge.n = vec3f(0.0, -stepf.y, 0.0); }
+    else { edge.n = vec3f(0.0, 0.0, -stepf.z); }
+    edge.hit = edge.t < tLimit;
+    if (!edge.hit) { edge.t = tLimit; }
+  }
+  if (tEnter >= tExit || tEnter > tLimit) { return edge; }
+
   let st = vec3i(stepf);
   var n = vec3f(0.0);
   if (tmin3.x >= tmin3.y && tmin3.x >= tmin3.z) { n = vec3f(-stepf.x, 0.0, 0.0); }
@@ -226,7 +238,7 @@ fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
     else if (tNext.y < tNext.z) { cell.y += st.y; t = tNext.y; tNext.y += tDelta.y; n = vec3f(0.0, -stepf.y, 0.0); }
     else { cell.z += st.z; t = tNext.z; tNext.z += tDelta.z; n = vec3f(0.0, 0.0, -stepf.z); }
   }
-  return h;
+  return edge;
 }
 
 // World-space scene query: voxels plus the optional ground plane.
