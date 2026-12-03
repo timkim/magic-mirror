@@ -40,7 +40,12 @@ fn load(path: &str) -> Result<(Vec<u8>, VoxFile), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let mut file = magic_prism::vox::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
     objects::strip_baked(&mut file);
-    // Old files (before scene graphs): each model becomes an object at the origin.
+    ensure_graph(&mut file);
+    Ok((bytes, file))
+}
+
+/// Old files (before scene graphs): each model becomes an object at the origin.
+pub fn ensure_graph(file: &mut VoxFile) {
     if file.nodes.is_empty() {
         let mut attrs = magic_prism::vox::Dict::new();
         let frame = |raw| magic_prism::vox::TransformFrame { rotation: magic_prism::vox::IDENTITY, translation: [0; 3], frame: None, raw };
@@ -55,7 +60,6 @@ fn load(path: &str) -> Result<(Vec<u8>, VoxFile), String> {
         }
         file.nodes.insert(1, Node::Group { attrs: Default::default(), children: kids });
     }
-    Ok((bytes, file))
 }
 
 fn name_of(file: &VoxFile, id: i32) -> String {
@@ -64,7 +68,7 @@ fn name_of(file: &VoxFile, id: i32) -> String {
 }
 
 /// The world voxels (with colours) under each listed path prefix, at frame 0.
-fn voxels_by_object(file: &VoxFile, prefixes: &[Vec<i32>]) -> Vec<Vec<([i32; 3], u8)>> {
+pub fn voxels_by_object(file: &VoxFile, prefixes: &[Vec<i32>]) -> Vec<Vec<([i32; 3], u8)>> {
     let mut out = vec![vec![]; prefixes.len()];
     for (path, p) in placements(file, 0) {
         let Some(k) = prefixes.iter().position(|pre| path.starts_with(pre)) else { continue };
@@ -76,7 +80,7 @@ fn voxels_by_object(file: &VoxFile, prefixes: &[Vec<i32>]) -> Vec<Vec<([i32; 3],
 }
 
 /// An isometric picture (looking down from +x, -y, +z) as a binary PPM, at most `max` px wide.
-fn picture(file: &VoxFile, vox: &[([i32; 3], u8)], max: usize) -> Vec<u8> {
+pub fn picture(file: &VoxFile, vox: &[([i32; 3], u8)], max: usize) -> Vec<u8> {
     let (w, h) = (max, max);
     let mut img = vec![40u8; w * h * 3];
     if vox.is_empty() {
@@ -211,8 +215,33 @@ fn extract(src: &str, out: &str, paths: &[Vec<i32>], name: Option<&str>) -> Resu
     } else {
         paths
     };
+    let changes = magic_prism::vox_write::Changes { graph: true, layers: true, ..Default::default() };
+    let b = build(&bytes, &file, paths, name, changes)?;
+    std::fs::write(out, &b.data).map_err(|e| e.to_string())?;
+    println!("{}", json!({ "out": out, "voxels": b.voxels, "size": b.size, "models": b.models }));
+    Ok(())
+}
+
+/// An asset made by `build`: the .vox, what it holds, and its picture (a PPM).
+pub struct Built {
+    pub data: Vec<u8>,
+    pub voxels: usize,
+    pub size: [i32; 3],
+    pub models: usize,
+    pub animated: bool,
+    pub picture: Vec<u8>,
+}
+
+/// The objects at `paths` of `file` as an asset .vox of their own (`bytes` is what `file` was
+/// read from; `changes` says what else of `file` differs from them): animation, palette and
+/// materials kept, groups with their members, on layer 0, centred on x and y and standing on
+/// z = 0. One object takes `name`; several go into a group called `name`.
+pub fn build(bytes: &[u8], file: &VoxFile, paths: &[Vec<i32>], name: Option<&str>, mut changes: magic_prism::vox_write::Changes) -> Result<Built, String> {
+    if paths.is_empty() || paths.iter().any(|p| p.is_empty()) {
+        return Err("no objects to save".into());
+    }
     let roots: Vec<i32> = paths.iter().map(|p| *p.last().unwrap()).collect();
-    let frag = objects::extract(&file, &roots);
+    let frag = objects::extract(file, &roots);
     // A file of just these objects: the scene's root kept, everything else gone.
     let mut f = file.clone();
     let group = objects::parent_group(&f, &[-1]).ok_or("no root group")?;
@@ -224,7 +253,7 @@ fn extract(src: &str, out: &str, paths: &[Vec<i32>], name: Option<&str>) -> Resu
     let new = objects::insert(&mut f, &[], &frag);
     // Each keeps its place in the scene (its groups' frame-0 pose folded in), on layer 0, shown.
     for (k, &n) in new.iter().enumerate() {
-        let (ar, at) = objects::parent_pose(&file, &paths[k], 0);
+        let (ar, at) = objects::parent_pose(file, &paths[k], 0);
         if let Some(Node::Transform { frames, layer, attrs, .. }) = f.nodes.get_mut(&n) {
             *layer = 0;
             attrs.remove("_hidden");
@@ -269,15 +298,18 @@ fn extract(src: &str, out: &str, paths: &[Vec<i32>], name: Option<&str>) -> Resu
             objects::set_name(&mut f, g, nm);
         }
     }
-    let changes = magic_prism::vox_write::Changes { graph: true, layers: true, ..Default::default() };
-    let data = magic_prism::vox_write::save(&bytes, &f, &changes);
+    let animated = objects::children_at(&f, &[]).iter().any(|&n| animated(&f, n, 0));
+    // Eased moves get a key every frame, as in a saved scene (dropped again when it's opened).
+    let baked = objects::bake_eases(&f);
+    changes.graph = true;
+    changes.layers = true;
+    let data = magic_prism::vox_write::save(bytes, baked.as_ref().unwrap_or(&f), &changes);
     // Check it reads back with the same voxels.
     let back = magic_prism::vox::parse(&data).map_err(|e| format!("written file doesn't read back: {e}"))?;
-    let n_back: usize = voxels_by_object(&back, &[vec![]])[0].len();
+    let back_vox = voxels_by_object(&back, &[vec![]]);
+    let n_back: usize = back_vox[0].len();
     if n_back != vox[0].len() {
         return Err(format!("wrote {} voxels, read back {n_back}", vox[0].len()));
     }
-    std::fs::write(out, &data).map_err(|e| e.to_string())?;
-    println!("{}", json!({ "out": out, "voxels": n_back, "size": [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1], "models": back.models.len() }));
-    Ok(())
+    Ok(Built { data, voxels: n_back, size: [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1], models: back.models.len(), animated, picture: picture(&back, &back_vox[0], 160) })
 }
