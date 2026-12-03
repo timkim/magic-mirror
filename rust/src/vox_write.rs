@@ -369,6 +369,51 @@ pub fn write_new(scene: &NewScene) -> Vec<u8> {
     out
 }
 
+/// MagicaVoxel's default palette layout (the web app's `defaultPalette`): colour indices 1-215
+/// are a 6-level colour cube (white first, blue changing fastest), then 10-step ramps of red,
+/// green, blue and grey up to index 255.
+pub fn magicavoxel_palette() -> Vec<(usize, [u8; 3])> {
+    let levels = [255u8, 204, 153, 102, 51, 0];
+    let mut out = Vec::with_capacity(255);
+    for r in levels {
+        for g in levels {
+            for b in levels {
+                if r != 0 || g != 0 || b != 0 {
+                    out.push((out.len() + 1, [r, g, b]));
+                }
+            }
+        }
+    }
+    let ramp = [238u8, 221, 187, 170, 136, 119, 85, 68, 34, 17];
+    for ch in 0..3 {
+        for v in ramp {
+            let mut c = [0u8; 3];
+            c[ch] = v;
+            out.push((out.len() + 1, c));
+        }
+    }
+    for v in ramp {
+        out.push((out.len() + 1, [v, v, v]));
+    }
+    out
+}
+
+/// The side of the blank model a new scene starts with.
+pub const EMPTY_MODEL_SIZE: i32 = 40;
+
+/// A new scene to build in, as .vox bytes (the web app's New scene): one blank 40 × 40 × 40
+/// model named "model" standing on the ground (node 2, under the root's group), one layer, and
+/// MagicaVoxel's default palette. No materials, render settings or camera slots: both apps fall
+/// back to their defaults for those.
+pub fn empty_scene() -> Vec<u8> {
+    let s = EMPTY_MODEL_SIZE;
+    write_new(&NewScene {
+        objects: vec![NewObject { name: "model".into(), size: [s, s, s], voxels: vec![], translation: Some([0, 0, s / 2]), rotation: None }],
+        palette: magicavoxel_palette(),
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,5 +484,96 @@ mod tests {
         assert_eq!(again.materials.len(), file.materials.len());
         assert_eq!(again.cameras.iter().find(|c| c.0 == 3).unwrap().1["_radius"], "50");
         assert_eq!(again.nodes.len(), file.nodes.len());
+    }
+    /// The ids of the node chunks, in file order.
+    fn node_ids(bytes: &[u8]) -> Vec<i32> {
+        let file = crate::vox::parse(bytes).unwrap();
+        file.chunks.iter().filter(|c| matches!(&c.id, b"nTRN" | b"nGRP" | b"nSHP")).map(|c| i32::from_le_bytes(bytes[c.start + 12..c.start + 16].try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn default_palette_is_magicavoxels_layout() {
+        let p = magicavoxel_palette();
+        assert_eq!(p.len(), 255);
+        assert!(p.iter().enumerate().all(|(k, (i, _))| *i == k + 1));
+        assert_eq!(p[0].1, [255, 255, 255]);
+        assert_eq!(p[1].1, [255, 255, 204]);
+        assert_eq!(p[214].1, [0, 0, 51]);
+        assert_eq!(p[215].1, [238, 0, 0]);
+        assert_eq!(p[225].1, [0, 238, 0]);
+        assert_eq!(p[235].1, [0, 0, 238]);
+        assert_eq!(p[245].1, [238, 238, 238]);
+        assert_eq!(p[254].1, [17, 17, 17]);
+    }
+
+    #[test]
+    fn empty_scene_is_one_blank_model_ready_to_build_in() {
+        let bytes = empty_scene();
+        let file = crate::vox::parse(&bytes).unwrap();
+        assert_eq!(file.version, 200);
+        assert_eq!(file.models.len(), 1);
+        assert_eq!(file.models[0].size, [40, 40, 40]);
+        assert!(file.models[0].voxels.is_empty());
+        assert_eq!(file.nodes.len(), 4);
+        assert_eq!(node_ids(&bytes), vec![0, 1, 2, 3]);
+        match &file.nodes[&0] {
+            Node::Transform { child, layer, .. } => assert_eq!((*child, *layer), (1, -1)),
+            _ => panic!("node 0 isn't the root transform"),
+        }
+        match &file.nodes[&1] {
+            Node::Group { children, .. } => assert_eq!(children, &vec![2]),
+            _ => panic!("node 1 isn't the root group"),
+        }
+        match &file.nodes[&2] {
+            Node::Transform { attrs, child, layer, frames } => {
+                assert_eq!(attrs["_name"], "model");
+                assert_eq!((*child, *layer), (3, 0));
+                // The model's floor is on the ground (z = 0).
+                assert_eq!(frames[0].translation, [0, 0, 20]);
+            }
+            _ => panic!("node 2 isn't the model's transform"),
+        }
+        assert!(matches!(&file.nodes[&3], Node::Shape { models, .. } if models == &vec![(0, None)]));
+        assert_eq!(file.layers.len(), 1);
+        assert_eq!(file.layers[0].0, 0);
+        assert!(file.materials.is_empty() && file.render_objects.is_empty() && file.cameras.is_empty());
+        for (i, rgb) in magicavoxel_palette() {
+            assert_eq!(file.palette[i], [rgb[0], rgb[1], rgb[2], 255], "colour {i}");
+        }
+        // It bakes: an empty 40-voxel cube standing on z = 0.
+        let b = SceneBaker::new(file, 0).unwrap();
+        assert_eq!(b.grid.voxel_count, 0);
+        assert_eq!(b.grid.dims, [40, 40, 40]);
+        assert_eq!(b.grid.origin, [-20, -20, 0]);
+    }
+
+    /// Saving an empty scene untouched gives the same bytes; saving it after building in it
+    /// (through the normal save path, graph rewritten or not) reads back the same, with the node
+    /// ids still in MagicaVoxel's order.
+    #[test]
+    fn empty_scene_saves_and_reads_back() {
+        let bytes = empty_scene();
+        let mut file = crate::vox::parse(&bytes).unwrap();
+        assert!(save(&bytes, &file, &Changes::default()) == bytes);
+        let full = save(&bytes, &file, &Changes { graph: true, layers: true, palette: true, materials: true, cameras: true, render_objects: true, ..Default::default() });
+        let again = crate::vox::parse(&full).unwrap();
+        assert_eq!(node_ids(&full), vec![0, 1, 2, 3]);
+        assert_eq!(again.nodes.len(), 4);
+        assert_eq!(again.palette, file.palette);
+        assert_eq!(again.layers, file.layers);
+        assert_eq!(again.models[0].size, [40, 40, 40]);
+        // Build in it.
+        file.models[0].voxels = vec![[0, 0, 0, 1], [39, 39, 39, 216]];
+        for changes in [Changes { models: [0].into(), ..Default::default() }, Changes { models: [0].into(), graph: true, ..Default::default() }] {
+            let out = save(&bytes, &file, &changes);
+            let again = crate::vox::parse(&out).unwrap();
+            assert_eq!(again.models[0].voxels, file.models[0].voxels);
+            assert_eq!(node_ids(&out), vec![0, 1, 2, 3]);
+            assert_eq!(again.palette, file.palette);
+            assert!(world(again) == world(crate::vox::parse(&save(&bytes, &file, &Changes { models: [0].into(), ..Default::default() })).unwrap()));
+            // And a save of that save changes nothing.
+            let reread = crate::vox::parse(&out).unwrap();
+            assert!(save(&out, &reread, &Changes::default()) == out);
+        }
     }
 }
