@@ -163,11 +163,11 @@ pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
             sky_color: scale(s.vec("sky.color", [1.0; 3]), s.num("sky.intensity", 0.6) * UNIFORM_SKY),
             atmosphere_sun: scale(
                 s.vec("sun.color", [1.0; 3]),
-                if s.boolean("sun.enabled", true) { s.num("sun.intensity", 0.7) * s.num("atm.intensity", 1.0) * ATM_SKY } else { 0.0 },
+                if s.boolean("sun.enabled", true) && s.num("sun.pitch", 50.0) >= 0.0 { s.num("sun.intensity", 0.7) * s.num("atm.intensity", 1.0) * ATM_SKY } else { 0.0 },
             ),
-            rayleigh: scale(s.vec("atm.rayleighColor", [0.176, 0.408, 1.0]), s.num("atm.rayleighDensity", 0.4) * ATM_RAYLEIGH),
+            rayleigh: scale(s.vec("atm.rayleighColor", [0.176, 0.408, 1.0]), rayleigh_depth(s.num("atm.rayleighDensity", 0.4))),
             mie_color: s.vec("atm.mieColor", [1.0; 3]),
-            mie_density: s.num("atm.mieDensity", 0.4) * ATM_MIE,
+            mie_density: mie_depth(s.num("atm.mieDensity", 0.4)),
             mie_g: s.num("atm.mieG", 0.85),
             mie_extinction: ATM_MIE_EXTINCTION,
             hdr_intensity: s.num("hdr.intensity", 1.0),
@@ -285,12 +285,16 @@ pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
 // Mirrors src/render/params.ts (UNIFORM_SKY, SUN_UNIFORM and the ATM_* constants; see there).
 const UNIFORM_SKY: f64 = 0.6 / 0.756;
 const SUN_UNIFORM: f64 = std::f64::consts::PI / UNIFORM_SKY;
-const ATM_RAYLEIGH: f64 = 0.332;
-const ATM_MIE: f64 = 0.0244;
-const ATM_MIE_EXTINCTION: f64 = 1.54;
+const ATM_RAYLEIGH: f64 = 1.303;
+const ATM_RAYLEIGH_POWER: f64 = 2.5;
+const ATM_MIE: f64 = 0.0616;
+const ATM_MIE_POWER: f64 = 2.0;
+const ATM_MIE_EXTINCTION: f64 = 1.76;
 const ATM_HORIZON: f64 = 0.00086;
-const ATM_SUN: f64 = 7.79;
-const ATM_SKY: f64 = 8.9;
+const ATM_SUN: f64 = 7.85;
+const ATM_SKY: f64 = 9.05;
+fn rayleigh_depth(density: f64) -> f64 { ATM_RAYLEIGH * density.max(0.0).powf(ATM_RAYLEIGH_POWER) }
+fn mie_depth(density: f64) -> f64 { ATM_MIE * density.max(0.0).powf(ATM_MIE_POWER) }
 
 /// The sun's irradiance per unit of its colour × intensity (mirrors sunStrength in
 /// src/render/params.ts): through the atmosphere a low sun is dimmer and redder.
@@ -302,12 +306,16 @@ fn sun_strength(s: &Snapshot) -> Vec3 {
     if mode != "atmosphere" {
         return [std::f64::consts::PI; 3];
     }
+    // Below the horizon MagicaVoxel has no sun at all (its render is black, sky included).
+    if s.num("sun.pitch", 50.0) < 0.0 {
+        return [0.0; 3];
+    }
     let air = 1.0 / (rad(s.num("sun.pitch", 50.0)).sin().max(0.0) + ATM_HORIZON);
     let ray = s.vec("atm.rayleighColor", [0.176, 0.408, 1.0]);
     let mie = s.vec("atm.mieColor", [1.0; 3]);
     let rd = s.num("atm.rayleighDensity", 0.4);
     let md = s.num("atm.mieDensity", 0.4);
-    let f = |i: usize| ATM_SUN * (-(ray[i] * rd * ATM_RAYLEIGH + mie[i] * md * ATM_MIE * ATM_MIE_EXTINCTION) * air).exp();
+    let f = |i: usize| ATM_SUN * (-(ray[i] * rayleigh_depth(rd) + mie[i] * mie_depth(md) * ATM_MIE_EXTINCTION) * air).exp();
     [f(0), f(1), f(2)]
 }
 
