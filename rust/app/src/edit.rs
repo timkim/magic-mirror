@@ -304,6 +304,12 @@ enum Step {
     Layers(Box<(LayerState, LayerState)>),
     /// The lights (the `lights` and `lights.on` settings as JSON text), before and after.
     Lights(Box<(String, String)>),
+    /// Settings the assistant changed (set_settings): each key's value before, and after.
+    Settings(Box<(SettingValues, SettingValues)>),
+    /// What one reply of the assistant changed, marked so "Undo this reply" can find it (see
+    /// edit/reply.rs): the reply's id, the undo depth the reply started at, and its last step
+    /// (or, once the reply has been undone as a whole, all its steps).
+    Reply { id: u64, from: usize, steps: Vec<Step> },
 }
 
 /// The file's layers (LAYR dicts) and hidden layers.
@@ -312,6 +318,9 @@ pub type LayerState = (Vec<(i32, magic_prism::vox::Dict)>, Vec<i32>);
 pub fn layer_state(file: &VoxFile) -> LayerState {
     (file.layers.clone(), file.hidden_layers.clone())
 }
+
+mod reply;
+pub use reply::{ReplyMarks, ReplyState, SettingValues};
 
 /// MagicaVoxel's camera slots as the file holds them.
 type CameraSlots = Vec<(i32, magic_prism::vox::Dict)>;
@@ -348,6 +357,8 @@ pub enum Undone {
     Layers,
     /// Put the lights back to this (see `Step::Lights`).
     Lights(String),
+    /// Put these settings back (None = the key wasn't set).
+    Settings(SettingValues),
 }
 
 struct Active {
@@ -2015,6 +2026,8 @@ impl Editor {
                 self.version += 1;
                 Undone::Graph
             }
+            Step::Settings(b) => Undone::Settings(if forward { b.1.clone() } else { b.0.clone() }),
+            Step::Reply { steps, .. } => self.step_reply(baker, steps, forward),
         }
     }
 
