@@ -582,9 +582,14 @@ pub fn resize_model(file: &mut VoxFile, m: usize, size: [i32; 3], offset: [i32; 
     }
 }
 
+/// Name an object. An empty name takes the entry out, as MagicaVoxel writes an unnamed object.
 pub fn set_name(file: &mut VoxFile, node: i32, name: &str) {
     if let Some(n) = file.nodes.get_mut(&node) {
-        n.attrs_mut().insert("_name".into(), name.into());
+        if name.is_empty() {
+            n.attrs_mut().remove("_name");
+        } else {
+            n.attrs_mut().insert("_name".into(), name.into());
+        }
     }
 }
 
