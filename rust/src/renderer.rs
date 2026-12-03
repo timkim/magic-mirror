@@ -501,7 +501,6 @@ impl Renderer {
         put(&mut fv, 3, c.up, if c.orthographic { 1.0 } else { 0.0 });
         put(&mut fv, 4, l.sun_direction, l.sun_cos_radius);
         put(&mut fv, 5, l.sun_color, if l.sun_enabled { 1.0 } else { 0.0 });
-        put(&mut fv, 6, l.sky_color, 0.0);
         put(&mut fv, 7, l.background.unwrap_or([0.0; 3]), if l.background.is_some() { 1.0 } else { 0.0 });
         put(&mut fv, 8, l.ground.unwrap_or([0.0; 3]), if l.ground.is_some() { 1.0 } else { 0.0 });
         put(&mut fv, 9, self.grid_origin.map(|v| v as f64), l.ground_height);
@@ -509,7 +508,9 @@ impl Renderer {
         put(&mut fv, 13, l.mie_color, l.mie_g);
         // HDR mode without an image falls back to the atmosphere.
         let mode = if l.sky_mode == 2 && self.env_sample[0] == 0 { 1 } else { l.sky_mode };
-        fv[56..60].copy_from_slice(&[mode as f32, l.hdr_intensity as f32, l.hdr_rotation as f32, l.atmosphere_intensity as f32]);
+        fv[56..60].copy_from_slice(&[mode as f32, l.hdr_intensity as f32, l.hdr_rotation as f32, l.mie_extinction as f32]);
+        // Slot 6 is the uniform sky's radiance, or with the atmosphere the sun that lights it.
+        put(&mut fv, 6, if mode == 1 { l.atmosphere_sun } else { l.sky_color }, 0.0);
         let radius = (self.grid_dims[0] as f64).hypot(self.grid_dims[1] as f64) / 2.0;
         fv[60..64].copy_from_slice(&[radius as f32, l.horizon_fade as f32, if l.sun_disk { 1.0 } else { 0.0 }, l.fog_g as f32]);
         put(&mut fv, 17, l.fog_color, l.fog_density);
