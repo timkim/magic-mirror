@@ -332,6 +332,23 @@ fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
   return vec4f(d, 1.0);
 }
 
+// Both ways on at an interface, for following each in turn instead of picking one:
+// the mirror and refracted directions (roughened like dielectric's) and the share that reflects.
+struct Interface { refl: vec3f, refr: vec3f, f: f32 };
+fn dielectricBoth(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> Interface {
+  var out: Interface;
+  let cosi = -dot(rd, nf);
+  let refr = refract(rd, nf, eta);
+  out.f = select(fresnel(cosi, eta), 1.0, dot(refr, refr) < 1e-8);
+  out.refl = reflect(rd, nf);
+  let g = normalize(out.refl + randomUnit() * rough * rough);
+  if (dot(g, nf) > 0.0) { out.refl = g; }
+  out.refr = normalize(refr + nf * 1e-12);
+  let g2 = normalize(out.refr + randomUnit() * rough * rough);
+  if (dot(g2, nf) < 0.0) { out.refr = g2; }
+  return out;
+}
+
 // ---------- sky ----------
 // An HDR sky lights the scene, and shows behind it, at its pixel values × intensity: matched
 // against MagicaVoxel's render of vhs.vox with PaintedSky_Day.hdr from the same camera.
@@ -748,6 +765,16 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var lampChance = 0.0;     // chance that bounce sampled a lamp directly (0 = it didn't)
   var done = false;
   var bounce = 0u;
+  // Glass seen from the camera: the reflection off its face and the view through it are both
+  // followed (the reflection after the path through has finished), each weighed by its share,
+  // instead of picking one at random per sample. Same picture, less grain on glass.
+  var splitDone = false;
+  var splitPending = false;
+  var splitRo = vec3f(0.0);
+  var splitRd = vec3f(0.0);
+  var splitThroughput = vec3f(0.0);
+  var splitBounce = 0u;
+  var splitLeft = vec3u(0u);
   // Stepping into or out of a cloud isn't a bounce: those steps are counted here instead, so a
   // cloud full of small pockets doesn't use up the bounces (and come out darker).
   var crossings = 0u;
@@ -767,7 +794,19 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       neeLamp = false;
       neeMax = BIG;
     }
-    if (done || bounce > maxBounces + 8u) { break; }
+    if (done || bounce > maxBounces + 8u) {
+      if (!splitPending) { break; }
+      // Now the reflection off the glass the camera ray met first.
+      splitPending = false;
+      done = false;
+      ro = splitRo; rd = splitRd; throughput = splitThroughput;
+      bounce = splitBounce;
+      diffLeft = splitLeft.x; specLeft = splitLeft.y; scatLeft = splitLeft.z;
+      inside = 0u;
+      cameraPath = false;
+      lastDiffusePdf = 0.0; lastPhasePdf = 0.0; lastReflect = false; lampChance = 0.0;
+      fSet = true;
+    }
     bounce++;
 
     let h = traceScene(ro, rd, inside);
@@ -895,6 +934,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (h.id != GROUND_ID && h.id != inside && isClear(m) && rand() < m.b.w) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
+      if (cameraPath && !splitDone && inside == 0u) {
+        splitDone = true;
+        let both = dielectricBoth(rd, h.n, 1.0 / m.b.x, m.a.y);
+        if (both.f > 0.0 && both.f < 1.0) {
+          splitPending = true;
+          splitRo = hp + h.n * EPS; splitRd = both.refl; splitThroughput = throughput * both.f;
+          splitBounce = bounce; splitLeft = vec3u(diffLeft, specLeft, scatLeft);
+          throughput *= 1.0 - both.f;
+          inside = h.id; ro = hp - h.n * EPS; rd = both.refr;
+          continue;
+        }
+      }
       let r = dielectric(rd, h.n, 1.0 / m.b.x, m.a.y);
       if (r.w > 0.5) { inside = h.id; ro = hp - h.n * EPS; } else { ro = hp + h.n * EPS; cameraPath = false; lastDiffusePdf = 0.0; }
       rd = r.xyz;
