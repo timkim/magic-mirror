@@ -61,6 +61,8 @@ struct Loading {
     path: PathBuf,
     rx: Receiver<Result<Loaded, String>>,
     started: Instant,
+    /// A new scene, not a file: it has no place on disk until it's saved.
+    untitled: bool,
 }
 
 /// A renderer output shown in the UI, re-registered when its texture is recreated.
@@ -181,11 +183,22 @@ pub struct MirrorApp {
     pub sel_shown: Option<(u64, Option<i32>, i32)>,
     title: String,
     confirm_close: bool,
+    /// The open scene is a new one that hasn't been saved anywhere yet (Save asks where).
+    pub untitled: bool,
+    /// What's remembered between runs (prefs.rs).
+    pub prefs: crate::prefs::Store,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
-    let t = Instant::now();
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    load_bytes(bytes)
+}
+
+/// The name a new scene has until it's saved.
+pub const UNTITLED: &str = "untitled.vox";
+
+fn load_bytes(bytes: Vec<u8>) -> Result<Loaded, String> {
+    let t = Instant::now();
     let mut file = magic_prism::vox::parse(&bytes)?;
     // Keys written for MagicaVoxel to play eases (see objects::bake_eases) aren't real keys.
     crate::objects::strip_baked(&mut file);
@@ -268,9 +281,15 @@ impl MirrorApp {
             sel_shown: None,
             title: String::new(),
             confirm_close: false,
+            untitled: false,
+            prefs: crate::prefs::Store::at(PathBuf::new(), Default::default()),
         };
-        if let Some(p) = path {
-            app.open(PathBuf::from(p));
+        app.prefs = crate::prefs::Store::load(app.prefs_defaults());
+        app.prefs_apply(render);
+        match path {
+            Some(p) => app.open(PathBuf::from(p)),
+            // No file given: an empty scene to build in, rather than a blank view.
+            None => app.start_empty(),
         }
         Ok(app)
     }
@@ -312,8 +331,35 @@ impl MirrorApp {
         std::thread::spawn(move || {
             let _ = tx.send(load(&p));
         });
-        self.loading = Some(Loading { path, rx, started: Instant::now() });
+        self.loading = Some(Loading { path, rx, started: Instant::now(), untitled: false });
         self.error = None;
+    }
+
+    /// New scene (Ctrl+N): an empty scene with one blank model to build in, not yet a file.
+    pub fn new_scene(&mut self) {
+        if !self.settle_unsaved() {
+            return;
+        }
+        self.start_empty();
+        if self.untitled && self.error.is_none() {
+            self.say("New scene: build in the model, then save it (Ctrl+S) to give it a name");
+        }
+    }
+
+    /// Show the empty scene (it's tiny, so it's read here rather than on the loading thread),
+    /// with its model open for editing.
+    fn start_empty(&mut self) {
+        let (tx, rx) = channel();
+        let _ = tx.send(load_bytes(vox_write::empty_scene()));
+        self.loading = Some(Loading { path: PathBuf::from(UNTITLED), rx, started: Instant::now(), untitled: true });
+        self.error = None;
+        self.finish_loading();
+        if let (true, Some(s)) = (self.untitled, &self.scene) {
+            if let Some(&n) = crate::objects::children_at(&s.baker.file, &[]).first() {
+                self.editor.select_only(Some(n));
+                self.editor.enter(&s.baker, n);
+            }
+        }
     }
 
     pub fn loading_label(&self) -> Option<String> {
@@ -321,7 +367,8 @@ impl MirrorApp {
     }
 
     pub fn pick_file(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("MagicaVoxel", &["vox"]).pick_file() {
+        if let Some(p) = self.prefs.dialog("open").add_filter("MagicaVoxel", &["vox"]).pick_file() {
+            self.prefs.used("open", &p);
             self.open(p);
         }
     }
@@ -330,6 +377,7 @@ impl MirrorApp {
         let Some(l) = &self.loading else { return };
         let Ok(result) = l.rx.try_recv() else { return };
         let path = l.path.clone();
+        let untitled = l.untitled;
         self.loading = None;
         match result {
             Err(e) => {
@@ -357,7 +405,13 @@ impl MirrorApp {
                         s.set(k, v.clone());
                     }
                 }
+                // The view toolbar's switches are the app's, not the scene's.
+                self.prefs.prefs.apply_view_options(&mut s);
                 self.settings = s;
+                self.untitled = untitled;
+                if !untitled {
+                    self.prefs.opened(&path);
+                }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.scene = Some(Scene {
                     path,
@@ -381,7 +435,8 @@ impl MirrorApp {
                 self.lights_dirty = false;
                 self.lights_locked = false;
                 let vox_path = self.scene.as_ref().unwrap().path.clone();
-                match crate::sidecar::load(&vox_path) {
+                // (A new scene has no file, so no sidecar either.)
+                match if untitled { Ok(None) } else { crate::sidecar::load(&vox_path) } {
                     Ok(Some(side)) => {
                         magic_prism::lights::to_settings(&mut self.settings, &side.lights);
                         self.settings.set("lights.on", serde_json::json!(side.lights_on.unwrap_or(true)));
@@ -414,9 +469,19 @@ impl MirrorApp {
     /// Save over the open file, or (`as_new`) ask where.
     pub fn save(&mut self, as_new: bool) -> bool {
         let Some(scene) = &self.scene else { return false };
+        // A new scene has nowhere to be saved over yet.
+        let as_new = as_new || self.untitled;
         let path = if as_new {
-            match rfd::FileDialog::new().add_filter("MagicaVoxel", &["vox"]).set_file_name(&scene.name).save_file() {
-                Some(p) => p,
+            // Next to the open file; a new scene, where the last one was saved or opened.
+            let dialog = match scene.path.parent().filter(|d| !self.untitled && d.is_dir()) {
+                Some(d) => rfd::FileDialog::new().set_directory(d),
+                None => self.prefs.dialog(if self.prefs.prefs.folder("save").is_some() { "save" } else { "open" }),
+            };
+            match dialog.add_filter("MagicaVoxel", &["vox"]).set_file_name(&scene.name).save_file() {
+                Some(p) => {
+                    self.prefs.used("save", &p);
+                    p
+                }
                 None => return false,
             }
         } else {
@@ -469,6 +534,8 @@ impl MirrorApp {
         scene.bytes = bytes;
         scene.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         scene.path = path;
+        self.untitled = false;
+        self.prefs.opened(&scene.path);
         self.editor.changed_models.clear();
         self.editor.changed_graph = false;
         self.palette_dirty = false;
@@ -695,7 +762,8 @@ impl MirrorApp {
     }
 
     pub fn open_hdr(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter("Radiance HDR", &["hdr"]).pick_file() else { return };
+        let Some(p) = self.prefs.dialog("hdr").add_filter("Radiance HDR", &["hdr"]).pick_file() else { return };
+        self.prefs.used("hdr", &p);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let r = std::fs::read(&p).map_err(|e| e.to_string()).and_then(|bytes| {
@@ -1202,7 +1270,8 @@ impl MirrorApp {
         if self.view == View::Model {
             let name = name.replace(".png", "_model.png");
             let Some((w, h, px)) = self.renderer.read_model_pixels() else { return self.say("The Model view hasn't been drawn yet") };
-            if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name(&name).save_file() {
+            if let Some(p) = self.prefs.dialog("export").add_filter("PNG image", &["png"]).set_file_name(&name).save_file() {
+                self.prefs.used("export", &p);
                 match magic_prism::renderer::encode_png(w, h, &px).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
                     Ok(()) => {
                         self.say(format!("Saved the Model view ({w} × {h}) to {}", p.display()));
@@ -1213,7 +1282,8 @@ impl MirrorApp {
             }
             return;
         }
-        if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).set_file_name(&name).save_file() {
+        if let Some(p) = self.prefs.dialog("export").add_filter("PNG image", &["png"]).set_file_name(&name).save_file() {
+            self.prefs.used("export", &p);
             self.start_export(crate::export::Target::Image(p));
         }
     }
@@ -1224,7 +1294,8 @@ impl MirrorApp {
         let name = magic_prism::coordinator::safe_name(&s.name);
         let end = self.timeline_end();
         let (first, last) = (self.export_range.0.clamp(0, end), if self.export_range.1 < 0 { end } else { self.export_range.1.clamp(0, end) });
-        if let Some(dir) = rfd::FileDialog::new().set_title("Folder for the frames").pick_folder() {
+        if let Some(dir) = self.prefs.dialog("frames").set_title("Folder for the frames").pick_folder() {
+            self.prefs.used_folder("frames", &dir);
             self.start_export(crate::export::Target::Animation { dir, name, first, last: last.max(first) });
         }
     }
@@ -1326,6 +1397,9 @@ impl MirrorApp {
         let shift = ctx.input(|i| i.modifiers.shift || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.shift)));
         if cmd && k(egui::Key::O) {
             self.pick_file();
+        }
+        if cmd && k(egui::Key::N) {
+            self.new_scene();
         }
         if cmd && k(egui::Key::S) {
             self.save(shift);
@@ -1629,6 +1703,7 @@ impl eframe::App for MirrorApp {
         let ctx = ui.ctx().clone();
         self.finish_export(&ctx);
         self.handle_close(&ctx);
+        self.prefs_sync(&ctx);
         self.keys(&ctx);
         // Selection changes become undo steps once the pointer is let go (a marquee drag is one).
         if !ctx.input(|i| i.pointer.any_down()) && self.editor.record_selection() {
@@ -1686,6 +1761,10 @@ impl eframe::App for MirrorApp {
         if let Some(t) = self.clips.outgoing.take() {
             ctx.copy_text(t);
         }
+    }
+
+    fn on_exit(&mut self) {
+        self.prefs_flush();
     }
 }
 
