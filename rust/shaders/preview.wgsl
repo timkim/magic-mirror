@@ -1,15 +1,4 @@
-// Model view: a fast, non-path-traced look for editing, like MagicaVoxel's Model tab.
-// One ray per pixel: palette colour, fixed per-face shading, soft corner shading (ambient
-// occlusion from the neighbouring voxels), thin voxel edges and a ground grid.
-//
-// It reuses the path tracer's header, bindings and voxel traversal (everything before the
-// materials section), so both views always agree on the scene and the camera.
 
-import { PATHTRACE_WGSL } from './pathtrace.wgsl';
-
-const MARK = '// ---------- materials ----------';
-
-const PREVIEW_MAIN = /* wgsl */ `
 // What's being worked on (the open group, or the model being edited), in world voxels;
 // everything outside it is dimmed. hi.w = 1 when set. lo.w: what not to draw (bits: 1 grid,
 // 2 ground, 4 edges), so 0 draws everything.
@@ -19,7 +8,7 @@ struct Focus { lo: vec4f, hi: vec4f };
 // cell of the box's low corner, [3..5] its size, then one bit per cell, x fastest.
 @group(0) @binding(10) var<storage, read> sel: array<u32>;
 
-// A set of world cells in \`sel\` starting at word \`base\`: (lo x, y, z, size x, y, z, -, -), then
+// A set of world cells in `sel` starting at word `base`: (lo x, y, z, size x, y, z, -, -), then
 // one bit per cell of the box. The selection starts at 0; sel[6] is where the focus mask starts
 // (0 = none): the voxels of the model being edited, so other objects inside its box are dimmed.
 fn inSet(base: u32, w: vec3i) -> bool {
@@ -161,6 +150,3 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
   }
   accum[idx] = vec4f(col, 1.0);
 }
-`;
-
-export const PREVIEW_WGSL = PATHTRACE_WGSL.slice(0, PATHTRACE_WGSL.indexOf(MARK)) + PREVIEW_MAIN;

@@ -1,0 +1,15 @@
+These `.wgsl` files are the single copy of Magic Mirror's shaders: Rust embeds them with `include_str!` (`rust/src/renderer.rs`), and the web app imports the same files as text (`src/render/shaders/*.wgsl.ts`: Vite and vitest through `?raw`, the esbuild bundles through `--loader:.wgsl=text`).
+
+| File | What it is |
+| --- | --- |
+| `pathtrace.wgsl` | Progressive voxel path tracer. One sample per pixel per dispatch, summed into `accum`. A coarse 8×8×8 "brick" occupancy grid lets rays skip empty space, then a fine DDA walks voxels inside occupied bricks; rays inside glass use the same walk but stop at the first voxel that isn't the glass they are in. Lighting is the sun (sampled directly, with soft shadows that pass through glass) plus a sky that is uniform, an analytic atmosphere, or an HDR environment image. |
+| `preview.wgsl` | Model view: a fast, non-path-traced look for editing, like MagicaVoxel's Model tab (one ray per pixel: palette colour, fixed per-face shading, soft corner shading, thin voxel edges, a ground grid). **Not a whole shader**: it is appended to `pathtrace.wgsl` cut at the line `// ---------- materials ----------`, so both views share the header, bindings and voxel traversal (`preview_wgsl()` in `renderer.rs`, `PREVIEW_WGSL` in `preview.wgsl.ts`). Don't remove or duplicate that marker line. |
+| `present.wgsl` | Turns the accumulated radiance into display pixels: average, exposure, bloom, vignette, tone map, gamma. |
+| `bloom.wgsl` | Bloom in scene light (before the tone curve), fitted against MagicaVoxel's renders: downsample to quarter resolution keeping the light above the threshold, then add up nine Gaussian blurs, each twice as wide as the last (`bloom_weights` in `renderer.rs`). |
+| `denoise.wgsl` | Edge-avoiding à-trous wavelet denoiser guided by what each pixel's camera ray first hit (albedo, normal, depth). |
+
+Notes for editing:
+
+- Each file starts with a blank line; that is how the text has always reached the GPU, and it keeps line numbers in shader errors the same as before the move.
+- These are plain WGSL: no template `${...}` and no escaped backticks.
+- A change here changes every renderer at once. Check it with `python3 tools/match-score.py --renderer rust` (and without `--renderer` for the web renderer while it still exists).

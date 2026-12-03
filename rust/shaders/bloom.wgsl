@@ -1,10 +1,4 @@
-// Bloom, fitted in scene light (before the tone curve) against MagicaVoxel's renders of
-// lamp-test.vox (Mix 25-100, Size 1-100, Aspect 0-100): downsample the averaged image to quarter
-// resolution, keeping the light above the threshold (by its brightest channel, in its own
-// colour), then add up nine Gaussian blurs of it, each twice as wide as the last, weighted by
-// bloomWeights (renderer.ts; renderer.rs bloom_weights). The present pass adds Mix × the result.
 
-export const BLOOM_WGSL = /* wgsl */ `
 struct Bloom {
   srcSize: vec2u,
   dstSize: vec2u,
@@ -77,4 +71,3 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let p = select(textureLoad(prev, vec2i(gid.xy), 0).rgb, vec3f(0.0), B.radius < 0.0);
   textureStore(dst, gid.xy, vec4f(c + p, 1.0));
 }
-`;
