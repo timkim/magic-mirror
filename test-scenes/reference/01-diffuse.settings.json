@@ -1,0 +1,13 @@
+{
+  "_note": "MagicaVoxel's camera for a .vox with no stored camera, fitted to this render and found to be exact: perspective, fov 45, yaw 0 (ours -90), looking down 20 degrees, aimed at the centre of the scene's bounding box (64 x 64 x 22), distance = the box's diagonal + 20.",
+  "cam.projection": "pers",
+  "cam.fov": 45,
+  "cam.yaw": -90,
+  "cam.pitch": 20,
+  "cam.distance": 113.145,
+  "cam.target": [
+    0,
+    0,
+    11.0
+  ]
+}
