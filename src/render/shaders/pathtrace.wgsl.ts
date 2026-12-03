@@ -82,8 +82,13 @@ const EPS = 1e-3;
 const ABSORB_SCALE = 1.0;
 // Scatter: collisions per voxel of travel, per unit of _d.
 const SCATTER_SCALE = 1.0;
-// Subsurface is far denser: a block looks solid even at _d 0.01.
-const SSS_SCALE = 40.0;
+// Subsurface: the block's faces are a matt skin that light also passes through (see sssSkin);
+// inside is a scattering medium of this many collisions per voxel, per unit of _d.
+const SSS_SCALE = 1.0;
+// Of the light that meets the skin, the share sent back on the same side and the share sent on
+// through it (both spread evenly like a matt surface, both tinted by the colour).
+const SSS_REFLECT = 0.3;
+const SSS_TRANSMIT = 0.7;
 // Emissive: light given off per voxel of travel, per unit of _d (x the colour).
 const MEDIA_EMIT_SCALE = 0.8;
 
@@ -265,6 +270,8 @@ fn mediaGlow(m: Material) -> vec3f {
   return m.color.rgb * m.c.x * MEDIA_EMIT_SCALE;
 }
 // Collisions per voxel of travel in a scattering medium.
+// A subsurface block (Cloud with the SSS medium): its faces are a skin, not an open boundary.
+fn isSss(m: Material) -> bool { return mediaKind(m) == 3u && m.b.w > 0.0; }
 fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-5) * select(SCATTER_SCALE, SSS_SCALE, mediaKind(m) == 3u); }
 
 // Light lost per voxel along a shadow ray inside a material (absorption or scattering out).
@@ -893,7 +900,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let hp = ro + rd * h.t;
 
     // Leaving a cloud: no surface, just carry on.
-    if (inside != 0u && h.id == 0u && isCloud(mats[inside])) {
+    // (A subsurface block has a skin instead: below.)
+    let sssOut = inside != 0u && h.id == 0u && isSss(mats[inside]);
+    if (inside != 0u && h.id == 0u && isCloud(mats[inside]) && !sssOut) {
       inside = 0u;
       ro = hp - h.n * EPS;
       bounce--;
@@ -903,7 +912,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Leaving a clear material into air.
-    if (inside != 0u && h.id == 0u) {
+    if (inside != 0u && h.id == 0u && !sssOut) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
       let m = mats[inside];
@@ -926,12 +935,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (h.id == GROUND_ID) {
       m.color = vec4f(P.ground.rgb, 1.0); m.a = vec4f(0.0, 1.0, 0.0, 0.0); m.b = vec4f(1.5, 0.0, 0.0, 0.0); m.c = vec4f(0.0);
     } else {
-      m = mats[h.id];
+      m = mats[select(h.id, inside, sssOut)];
     }
+    // Blend (and Glass): _trans is the share of the face that is skin; the rest is its ordinary surface.
+    let sssFace = h.id != GROUND_ID && h.id != inside && h.id != 0u && isSss(m);
+    let sssIn = sssFace && rand() < m.b.w;
 
     // Entering a cloud: no surface, the ray continues inside (and may scatter, glow or be
     // absorbed). Glass and blend have a surface even with a medium inside (below).
-    if (h.id != GROUND_ID && h.id != inside && isCloud(m) && isClear(m) && rand() < m.b.w) {
+    if (h.id != GROUND_ID && h.id != inside && isCloud(m) && isClear(m) && !sssFace && !sssOut && rand() < m.b.w) {
       inside = h.id;
       ro = hp - h.n * EPS;
       bounce--;
@@ -941,7 +953,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // Entering a clear material (glass, or the see-through part of a blend).
-    if (h.id != GROUND_ID && h.id != inside && isClear(m) && rand() < m.b.w) {
+    if (h.id != GROUND_ID && h.id != inside && isClear(m) && !sssFace && !sssOut && rand() < m.b.w) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
       if (cameraPath && !splitDone && inside == 0u) {
@@ -962,8 +974,16 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       continue;
     }
 
-    let albedo = m.color.rgb;
+    var albedo = m.color.rgb;
     let mtype = m.a.x;
+    // The skin of a subsurface block, met from outside or from inside: a matt surface that sends
+    // part of the light on through to the other side (sn: the side the path leaves on).
+    var sn = h.n;
+    let skin = sssIn || sssOut;
+    if (skin) {
+      albedo *= SSS_REFLECT + SSS_TRANSMIT;
+      if (rand() * (SSS_REFLECT + SSS_TRANSMIT) < SSS_TRANSMIT) { sn = -h.n; inside = select(h.id, 0u, sssOut); }
+    }
     if (!fSet) { fSet = true; fAlbedo = albedo; fNormal = h.n; fDepth = distance(hp, P.camPos.xyz); }
     if (mtype == 3.0 && m.a.w > 0.0) {
       // Strength fitted against MagicaVoxel renders (the light emitters cast on nearby surfaces).
@@ -987,7 +1007,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     cameraPath = false;
     lastPhasePdf = 0.0;
     lastReflect = false;
-    var p = hp + h.n * EPS;
+    var p = hp + sn * EPS;
     // Pixelated: light each voxel face once, at its centre (on the ground, per ground cell).
     if (flag(FLAG_PIXELATED)) {
       if (h.id == GROUND_ID) { p = vec3f(floor(hp.xy) + 0.5, hp.z) + h.n * EPS; }
@@ -995,11 +1015,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         let cell = floor(hp - P.gridOrigin.xyz - h.n * 0.5);
         p = P.gridOrigin.xyz + cell + vec3f(0.5) + h.n * (0.5 + EPS);
       }
+      if (sn.x != h.n.x || sn.y != h.n.y || sn.z != h.n.z) { p -= h.n * (2.0 * EPS); }
     }
 
     // Blend materials have a glossy coat whose strength follows Fresnel and _sp.
-    let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0);
-    let isMetal = (mtype == 1.0 || mtype == 4.0) && rand() < m.a.z;
+    let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0 && !skin);
+    let isMetal = (mtype == 1.0 || mtype == 4.0) && !skin && rand() < m.a.z;
     if (isMetal || rand() < coat) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
@@ -1032,7 +1053,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         done = true;
       } else { diffLeft--; }
       // Direct light: the sun, the HDR sky, a lamp or a light, one picked at random.
-      let useSun = P.sunColor.w > 0.5;
+      let useSun = P.sunColor.w > 0.5 && !(done && skin);
       let useEnv = envSampling();
       let useLamps = lampCount() > 0u && inside == 0u;
       let useLights = lightCount() > 0u && inside == 0u;
@@ -1048,15 +1069,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       lampChance = select(0.0, 1.0 / weight, useLamps && !done);
       if (pickLight) {
         let ls = sampleLight(p);
-        let ndl = dot(h.n, ls.dir);
+        let ndl = dot(sn, ls.dir);
         if (ndl > 0.0 && max(ls.value.r, max(ls.value.g, ls.value.b)) > 0.0) {
           neeValue = throughput * albedo * (1.0 / PI) * ls.value * ndl * weight;
           neeOrigin = p; neeDir = ls.dir; neeInside = inside; neePending = true;
           neeLamp = true; neeMax = select(ls.dist - 2.0 * EPS, BIG, ls.dist >= BIG);
         }
       } else if (pickLamp) {
-        let ls = sampleLamp(p, h.n);
-        let ndl = dot(h.n, ls.dir);
+        let ls = sampleLamp(p, sn);
+        let ndl = dot(sn, ls.dir);
         if (ls.pdf > 0.0 && ndl > 0.0) {
           let bsdfPdf = ndl / PI;
           // The last bounce has no bounce ray to share the job with.
@@ -1068,14 +1089,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
       } else if (pickSun) {
         let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
-        let ndl = dot(h.n, l);
+        let ndl = dot(sn, l);
         if (ndl > 0.0) {
           neeValue = throughput * albedo * (1.0 / PI) * P.sunColor.rgb * ndl * weight;
           neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
         }
       } else if (useEnv && pick == nSun) {
         let s = sampleEnv();
-        let ndl = dot(h.n, s.xyz);
+        let ndl = dot(sn, s.xyz);
         if (ndl > 0.0 && s.w > 0.0) {
           let bsdfPdf = ndl / PI;
           let mis = s.w * s.w / (s.w * s.w + bsdfPdf * bsdfPdf);
@@ -1084,10 +1105,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
       throughput *= albedo;
-      ro = p; rd = cosineHemisphere(h.n);
+      ro = p; rd = cosineHemisphere(sn);
       diffuseOrigin = p;
-      diffuseNormal = h.n;
-      lastDiffusePdf = max(dot(rd, h.n), 0.0) / PI;
+      diffuseNormal = sn;
+      lastDiffusePdf = max(dot(rd, sn), 0.0) / PI;
     }
 
     if (bounce >= 4u) {
