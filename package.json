@@ -11,11 +11,11 @@
     "typecheck": "svelte-check --tsconfig ./tsconfig.json --threshold error",
     "test": "vitest run",
     "scenes": "tsx tools/make-test-scenes.ts",
-    "render": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/render-headless.ts --outfile=.build/render.mjs && node .build/render.mjs",
-    "farm": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/coordinator.ts --outfile=.build/coordinator.mjs && node .build/coordinator.mjs",
-    "worker": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/render-headless.ts --outfile=.build/render.mjs && esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/worker.ts --outfile=.build/worker.mjs && node .build/worker.mjs",
-    "match": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/render-headless.ts --outfile=.build/render.mjs && python3 tools/match-score.py",
-    "inspect": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/inspect-vox.ts --outfile=.build/inspect.mjs && node .build/inspect.mjs"
+    "render": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning --loader:.wgsl=text tools/render-headless.ts --outfile=.build/render.mjs && node .build/render.mjs",
+    "farm": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning --loader:.wgsl=text tools/coordinator.ts --outfile=.build/coordinator.mjs && node .build/coordinator.mjs",
+    "worker": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning --loader:.wgsl=text tools/render-headless.ts --outfile=.build/render.mjs && esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning --loader:.wgsl=text tools/worker.ts --outfile=.build/worker.mjs && node .build/worker.mjs",
+    "match": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning --loader:.wgsl=text tools/render-headless.ts --outfile=.build/render.mjs && python3 tools/match-score.py",
+    "inspect": "esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning --loader:.wgsl=text tools/inspect-vox.ts --outfile=.build/inspect.mjs && node .build/inspect.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/geist": "^5.3.0",

@@ -6,11 +6,35 @@ use crate::scene::{Grid, GridBox};
 use crate::settings::{Frame, Post};
 use wgpu::util::DeviceExt;
 
-const PATHTRACE: &str = include_str!(concat!(env!("OUT_DIR"), "/pathtrace.wgsl"));
-const PRESENT: &str = include_str!(concat!(env!("OUT_DIR"), "/present.wgsl"));
-const BLOOM: &str = include_str!(concat!(env!("OUT_DIR"), "/bloom.wgsl"));
-const DENOISE: &str = include_str!(concat!(env!("OUT_DIR"), "/denoise.wgsl"));
-const PREVIEW: &str = include_str!(concat!(env!("OUT_DIR"), "/preview.wgsl"));
+// The shaders live in rust/shaders/*.wgsl: the single copy, which the web app reads too
+// (src/render/shaders/*.wgsl.ts import the same files).
+const PATHTRACE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/pathtrace.wgsl"));
+const PRESENT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/present.wgsl"));
+const BLOOM: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/bloom.wgsl"));
+const DENOISE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/denoise.wgsl"));
+/// The Model view's own half (focus, selection, shading and entry point); not a whole shader.
+const PREVIEW_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/preview.wgsl"));
+/// Where the path tracer's shared part (header, bindings, voxel traversal) ends.
+const PREVIEW_MARK: &str = "// ---------- materials ----------";
+
+/// The Model view shader: the path tracer up to its materials section, then preview.wgsl, so
+/// both views always agree on the scene and the camera (PREVIEW_WGSL in preview.wgsl.ts).
+fn preview_wgsl() -> String {
+    let head = &PATHTRACE[..PATHTRACE.find(PREVIEW_MARK).expect("pathtrace.wgsl: materials marker missing")];
+    format!("{head}{PREVIEW_MAIN}")
+}
+
+/// Every shader exactly as it is handed to the GPU, by name.
+pub fn shader_sources() -> [(&'static str, String); 5] {
+    [
+        ("pathtrace", PATHTRACE.to_string()),
+        ("present", PRESENT.to_string()),
+        ("bloom", BLOOM.to_string()),
+        ("denoise", DENOISE.to_string()),
+        ("preview", preview_wgsl()),
+    ]
+}
+
 const DENOISE_PASSES: usize = 5;
 const PARAMS_BYTES: u64 = 21 * 16;
 
@@ -143,7 +167,7 @@ impl Renderer {
             })
         };
         let bloom_prep = compute("prep");
-        let pv = shader(&device, "preview", PREVIEW);
+        let pv = shader(&device, "preview", &preview_wgsl());
         let preview = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("preview"),
             layout: None,
@@ -1033,6 +1057,23 @@ fn cell_block(cells: &[[i32; 3]]) -> Vec<u32> {
         words[8 + k / 32] |= 1 << (k % 32);
     }
     words
+}
+
+#[cfg(test)]
+mod shader_tests {
+    use super::*;
+
+    /// The Model view shader is the path tracer's shared part followed by preview.wgsl.
+    #[test]
+    fn preview_shader_is_assembled_from_the_path_tracer() {
+        assert_eq!(PATHTRACE.matches(PREVIEW_MARK).count(), 1);
+        let p = preview_wgsl();
+        assert!(p.starts_with(&PATHTRACE[..200]) && p.ends_with(PREVIEW_MAIN));
+        assert!(!p.contains(PREVIEW_MARK) && p.contains("fn voxelAt("));
+        for (name, src) in shader_sources() {
+            assert!(!src.contains("\\`") && !src.contains("${"), "{name}: TypeScript escapes left in the shader");
+        }
+    }
 }
 
 #[cfg(test)]
