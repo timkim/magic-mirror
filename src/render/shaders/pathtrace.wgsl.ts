@@ -321,21 +321,31 @@ fn fresnel(cosi: f32, eta: f32) -> f32 {
   return f0 + (1.0 - f0) * pow(1.0 - clamp(cosi, 0.0, 1.0), 5.0);
 }
 
+// A rough glass face: the ray meets a facet tilted off the face at random, more with roughness,
+// and reflects or refracts there. So the view through blurs with (index - 1) x roughness and
+// reflections blur about twice as much as that, as on real frosted glass. The spread is fitted to
+// MagicaVoxel's renders at _rough 0.1, 0.3 and 0.6 (glass-rough) and Blend at 0.2 (blend-trans).
+const GLASS_ROUGH = 0.3;
+const GLASS_ROUGH_POW = 1.0;
+fn roughNormal(rd: vec3f, nf: vec3f, rough: f32) -> vec3f {
+  if (rough <= 0.0) { return nf; }
+  let mn = normalize(nf + randomUnit() * (GLASS_ROUGH * pow(rough, GLASS_ROUGH_POW)));
+  return select(nf, mn, dot(rd, mn) < -1e-3);
+}
 // Reflect or refract at an interface. nf faces the incoming ray; eta = n_from / n_to.
 // Returns the new direction in xyz and w = 1 when it went through.
 fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
-  let cosi = -dot(rd, nf);
-  let refr = refract(rd, nf, eta);
+  let mn = roughNormal(rd, nf, rough);
+  let cosi = -dot(rd, mn);
+  let refr = refract(rd, mn, eta);
   let tir = dot(refr, refr) < 1e-8;
   if (tir || rand() < fresnel(cosi, eta)) {
-    var d = reflect(rd, nf);
-    let g = normalize(d + randomUnit() * rough * rough);
-    if (dot(g, nf) > 0.0) { d = g; }
+    var d = reflect(rd, mn);
+    if (dot(d, nf) <= 0.0) { d = reflect(rd, nf); }
     return vec4f(d, 0.0);
   }
   var d = normalize(refr);
-  let g = normalize(d + randomUnit() * rough * rough);
-  if (dot(g, nf) < 0.0) { d = g; }
+  if (dot(d, nf) >= 0.0) { d = normalize(refract(rd, nf, eta) - nf * 1e-6); }
   return vec4f(d, 1.0);
 }
 
@@ -344,15 +354,14 @@ fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
 struct BothWays { refl: vec3f, refr: vec3f, f: f32 };
 fn dielectricBoth(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> BothWays {
   var out: BothWays;
-  let cosi = -dot(rd, nf);
-  let refr = refract(rd, nf, eta);
+  let mn = roughNormal(rd, nf, rough);
+  let cosi = -dot(rd, mn);
+  let refr = refract(rd, mn, eta);
   out.f = select(fresnel(cosi, eta), 1.0, dot(refr, refr) < 1e-8);
-  out.refl = reflect(rd, nf);
-  let g = normalize(out.refl + randomUnit() * rough * rough);
-  if (dot(g, nf) > 0.0) { out.refl = g; }
+  out.refl = reflect(rd, mn);
+  if (dot(out.refl, nf) <= 0.0) { out.refl = reflect(rd, nf); }
   out.refr = normalize(refr + nf * 1e-12);
-  let g2 = normalize(out.refr + randomUnit() * rough * rough);
-  if (dot(g2, nf) < 0.0) { out.refr = g2; }
+  if (dot(out.refr, nf) >= 0.0) { out.refr = normalize(refract(rd, nf, eta) - nf * 1e-6); }
   return out;
 }
 
