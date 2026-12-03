@@ -334,9 +334,9 @@ fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
 
 // Both ways on at an interface, for following each in turn instead of picking one:
 // the mirror and refracted directions (roughened like dielectric's) and the share that reflects.
-struct Interface { refl: vec3f, refr: vec3f, f: f32 };
-fn dielectricBoth(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> Interface {
-  var out: Interface;
+struct BothWays { refl: vec3f, refr: vec3f, f: f32 };
+fn dielectricBoth(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> BothWays {
+  var out: BothWays;
   let cosi = -dot(rd, nf);
   let refr = refract(rd, nf, eta);
   out.f = select(fresnel(cosi, eta), 1.0, dot(refr, refr) < 1e-8);
