@@ -76,12 +76,15 @@ const BRICK = 8;
 const GROUND_ID = 256u;
 const BIG = 1e30;
 const EPS = 1e-3;
-// Density scale for media inside voxels. TODO(match): calibrate against MagicaVoxel's _d.
-const ABSORB_SCALE = 4.0;
-const MEDIA_SCALE = 40.0;
-const CLOUD_SCALE = 1.0;
-// Light given off per voxel of travel through an emissive medium, per unit of density.
-// TODO(match): calibrate against MagicaVoxel.
+// Media inside voxels, in MagicaVoxel's units (fitted against its renders of 14-voxel blocks at
+// _d 0.01, 0.05 and 0.25: test-scenes/reference/match/media-*). The same for Glass, Blend and Cloud.
+// Absorb: the colour is what gets through 1 / (ABSORB_SCALE x _d) voxels (transmittance = colour ^ (scale x _d x voxels)).
+const ABSORB_SCALE = 1.0;
+// Scatter: collisions per voxel of travel, per unit of _d.
+const SCATTER_SCALE = 1.0;
+// Subsurface is far denser: a block looks solid even at _d 0.01.
+const SSS_SCALE = 40.0;
+// Emissive: light given off per voxel of travel, per unit of _d (x the colour).
 const MEDIA_EMIT_SCALE = 1.0;
 
 // ---------- random numbers ----------
@@ -245,13 +248,13 @@ fn isClear(m: Material) -> bool {
   return m.b.w > 0.0 && (m.a.x == 2.0 || m.a.x == 4.0 || m.a.x == 5.0);
 }
 
-// Light absorbed per voxel of travel inside a transparent material (Beer's law).
-// TODO(match): calibrate against MagicaVoxel's _d density.
+// Light absorbed per voxel of travel inside an absorbing medium (Beer's law). The colour is the
+// transmittance itself, so a channel at full strength is never absorbed, whatever the density.
 fn mediaKind(m: Material) -> u32 { return u32(m.c.y + 0.5); }
 fn isCloud(m: Material) -> bool { return m.a.x > 4.5; }
 fn absorption(m: Material) -> vec3f {
   if (mediaKind(m) != 0u) { return vec3f(0.0); } // scatter, glow or subsurface instead (main loop)
-  return (vec3f(1.0) - m.color.rgb) * m.c.x * select(ABSORB_SCALE, CLOUD_SCALE, isCloud(m));
+  return -log(clamp(m.color.rgb, vec3f(1e-4), vec3f(1.0))) * (m.c.x * ABSORB_SCALE);
 }
 
 // A medium that scatters light inside (scatter or subsurface).
@@ -261,11 +264,8 @@ fn mediaGlow(m: Material) -> vec3f {
   if (mediaKind(m) != 2u) { return vec3f(0.0); }
   return m.color.rgb * m.c.x * MEDIA_EMIT_SCALE;
 }
-// Clouds and smoke (_media) are thinner per unit of density than subsurface blends: fitted so
-// a _scatter cloud looks soft and see-through, as in MagicaVoxel.
-// Clouds (the Cloud material) use their density as it is; scatter and subsurface inside glass
-// and blend are denser per unit (fitted earlier on subsurface blends).
-fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-4) * select(MEDIA_SCALE, CLOUD_SCALE, isCloud(m)); }
+// Collisions per voxel of travel in a scattering medium.
+fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-5) * select(SCATTER_SCALE, SSS_SCALE, mediaKind(m) == 3u); }
 
 // Light lost per voxel along a shadow ray inside a material (absorption or scattering out).
 fn shadowExtinction(m: Material) -> vec3f {
@@ -457,25 +457,30 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
   var o = p;
   var inside = startInside;
   var left = tMax;
+  // Without TR-Shadow (MagicaVoxel's default) every voxel blocks the light, see-through or not:
+  // glass and clouds cast full shadows, and nothing inside them is lit directly (a cloud, or the
+  // floor under a glass block, only gets light that bounces or scatters in).
+  let through = flag(FLAG_TR_SHADOW) && !opaque;
+  if (inside != 0u && !through) { return vec3f(0.0); }
   // Enough steps for a cloud full of pockets (each pocket is two steps).
   for (var i = 0; i < 40; i++) {
     let h = traceScene(o, l, inside);
     let reach = select(BIG, h.t, h.hit);
     if (reach >= left) {
       if (inside == 0u) { T *= fogTransmittance(o, l, left); }
+      else { T *= exp(-shadowExtinction(mats[inside]) * left); }
       return T;
     }
     if (inside == 0u) { T *= fogTransmittance(o, l, reach); }
     if (!h.hit) { return T; }
-    if (h.id == GROUND_ID || opaque) { return vec3f(0.0); }
+    if (h.id == GROUND_ID || !through) { return vec3f(0.0); }
     if (inside != 0u) { T *= exp(-shadowExtinction(mats[inside]) * h.t); }
     if (h.id == 0u) {
       inside = 0u;
     } else {
       let m = mats[h.id];
       if (!isClear(m)) { return vec3f(0.0); }
-      // Without TR-Shadow (MagicaVoxel's default) glass casts a full shadow from the sun.
-      if (!isCloud(m) && !flag(FLAG_TR_SHADOW)) { return vec3f(0.0); }
+      // With TR-Shadow the light carries on straight through, tinted and thinned by what it crosses.
       T *= m.b.w;
       inside = h.id;
     }
