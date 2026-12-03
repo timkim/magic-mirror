@@ -76,13 +76,16 @@ const BRICK = 8;
 const GROUND_ID = 256u;
 const BIG = 1e30;
 const EPS = 1e-3;
-// Density scale for media inside voxels. TODO(match): calibrate against MagicaVoxel's _d.
-const ABSORB_SCALE = 4.0;
-const MEDIA_SCALE = 40.0;
-const CLOUD_SCALE = 1.0;
-// Light given off per voxel of travel through an emissive medium, per unit of density.
-// TODO(match): calibrate against MagicaVoxel.
-const MEDIA_EMIT_SCALE = 1.0;
+// Media inside voxels, in MagicaVoxel's units (fitted against its renders of 14-voxel blocks at
+// _d 0.01, 0.05 and 0.25: test-scenes/reference/match/media-*). The same for Glass, Blend and Cloud.
+// Absorb: the colour is what gets through 1 / (ABSORB_SCALE x _d) voxels (transmittance = colour ^ (scale x _d x voxels)).
+const ABSORB_SCALE = 1.0;
+// Scatter: collisions per voxel of travel, per unit of _d.
+const SCATTER_SCALE = 1.0;
+// Subsurface is far denser: a block looks solid even at _d 0.01.
+const SSS_SCALE = 40.0;
+// Emissive: light given off per voxel of travel, per unit of _d (x the colour).
+const MEDIA_EMIT_SCALE = 0.8;
 
 // ---------- random numbers ----------
 var<private> rngState: u32;
@@ -245,13 +248,13 @@ fn isClear(m: Material) -> bool {
   return m.b.w > 0.0 && (m.a.x == 2.0 || m.a.x == 4.0 || m.a.x == 5.0);
 }
 
-// Light absorbed per voxel of travel inside a transparent material (Beer's law).
-// TODO(match): calibrate against MagicaVoxel's _d density.
+// Light absorbed per voxel of travel inside an absorbing medium (Beer's law). The colour is the
+// transmittance itself, so a channel at full strength is never absorbed, whatever the density.
 fn mediaKind(m: Material) -> u32 { return u32(m.c.y + 0.5); }
 fn isCloud(m: Material) -> bool { return m.a.x > 4.5; }
 fn absorption(m: Material) -> vec3f {
   if (mediaKind(m) != 0u) { return vec3f(0.0); } // scatter, glow or subsurface instead (main loop)
-  return (vec3f(1.0) - m.color.rgb) * m.c.x * select(ABSORB_SCALE, CLOUD_SCALE, isCloud(m));
+  return -log(clamp(m.color.rgb, vec3f(1e-4), vec3f(1.0))) * (m.c.x * ABSORB_SCALE);
 }
 
 // A medium that scatters light inside (scatter or subsurface).
@@ -261,11 +264,8 @@ fn mediaGlow(m: Material) -> vec3f {
   if (mediaKind(m) != 2u) { return vec3f(0.0); }
   return m.color.rgb * m.c.x * MEDIA_EMIT_SCALE;
 }
-// Clouds and smoke (_media) are thinner per unit of density than subsurface blends: fitted so
-// a _scatter cloud looks soft and see-through, as in MagicaVoxel.
-// Clouds (the Cloud material) use their density as it is; scatter and subsurface inside glass
-// and blend are denser per unit (fitted earlier on subsurface blends).
-fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-4) * select(MEDIA_SCALE, CLOUD_SCALE, isCloud(m)); }
+// Collisions per voxel of travel in a scattering medium.
+fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-5) * select(SCATTER_SCALE, SSS_SCALE, mediaKind(m) == 3u); }
 
 // Light lost per voxel along a shadow ray inside a material (absorption or scattering out).
 fn shadowExtinction(m: Material) -> vec3f {
@@ -330,6 +330,23 @@ fn dielectric(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> vec4f {
   let g = normalize(d + randomUnit() * rough * rough);
   if (dot(g, nf) < 0.0) { d = g; }
   return vec4f(d, 1.0);
+}
+
+// Both ways on at an interface, for following each in turn instead of picking one:
+// the mirror and refracted directions (roughened like dielectric's) and the share that reflects.
+struct BothWays { refl: vec3f, refr: vec3f, f: f32 };
+fn dielectricBoth(rd: vec3f, nf: vec3f, eta: f32, rough: f32) -> BothWays {
+  var out: BothWays;
+  let cosi = -dot(rd, nf);
+  let refr = refract(rd, nf, eta);
+  out.f = select(fresnel(cosi, eta), 1.0, dot(refr, refr) < 1e-8);
+  out.refl = reflect(rd, nf);
+  let g = normalize(out.refl + randomUnit() * rough * rough);
+  if (dot(g, nf) > 0.0) { out.refl = g; }
+  out.refr = normalize(refr + nf * 1e-12);
+  let g2 = normalize(out.refr + randomUnit() * rough * rough);
+  if (dot(g2, nf) < 0.0) { out.refr = g2; }
+  return out;
 }
 
 // ---------- sky ----------
@@ -457,25 +474,30 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
   var o = p;
   var inside = startInside;
   var left = tMax;
+  // Without TR-Shadow (MagicaVoxel's default) every voxel blocks the light, see-through or not:
+  // glass and clouds cast full shadows, and nothing inside them is lit directly (a cloud, or the
+  // floor under a glass block, only gets light that bounces or scatters in).
+  let through = flag(FLAG_TR_SHADOW) && !opaque;
+  if (inside != 0u && !through) { return vec3f(0.0); }
   // Enough steps for a cloud full of pockets (each pocket is two steps).
   for (var i = 0; i < 40; i++) {
     let h = traceScene(o, l, inside);
     let reach = select(BIG, h.t, h.hit);
     if (reach >= left) {
       if (inside == 0u) { T *= fogTransmittance(o, l, left); }
+      else { T *= exp(-shadowExtinction(mats[inside]) * left); }
       return T;
     }
     if (inside == 0u) { T *= fogTransmittance(o, l, reach); }
     if (!h.hit) { return T; }
-    if (h.id == GROUND_ID || opaque) { return vec3f(0.0); }
+    if (h.id == GROUND_ID || !through) { return vec3f(0.0); }
     if (inside != 0u) { T *= exp(-shadowExtinction(mats[inside]) * h.t); }
     if (h.id == 0u) {
       inside = 0u;
     } else {
       let m = mats[h.id];
       if (!isClear(m)) { return vec3f(0.0); }
-      // Without TR-Shadow (MagicaVoxel's default) glass casts a full shadow from the sun.
-      if (!isCloud(m) && !flag(FLAG_TR_SHADOW)) { return vec3f(0.0); }
+      // With TR-Shadow the light carries on straight through, tinted and thinned by what it crosses.
       T *= m.b.w;
       inside = h.id;
     }
@@ -743,6 +765,16 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var lampChance = 0.0;     // chance that bounce sampled a lamp directly (0 = it didn't)
   var done = false;
   var bounce = 0u;
+  // Glass seen from the camera: the reflection off its face and the view through it are both
+  // followed (the reflection after the path through has finished), each weighed by its share,
+  // instead of picking one at random per sample. Same picture, less grain on glass.
+  var splitDone = false;
+  var splitPending = false;
+  var splitRo = vec3f(0.0);
+  var splitRd = vec3f(0.0);
+  var splitThroughput = vec3f(0.0);
+  var splitBounce = 0u;
+  var splitLeft = vec3u(0u);
   // Stepping into or out of a cloud isn't a bounce: those steps are counted here instead, so a
   // cloud full of small pockets doesn't use up the bounces (and come out darker).
   var crossings = 0u;
@@ -762,7 +794,19 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       neeLamp = false;
       neeMax = BIG;
     }
-    if (done || bounce > maxBounces + 8u) { break; }
+    if (done || bounce > maxBounces + 8u) {
+      if (!splitPending) { break; }
+      // Now the reflection off the glass the camera ray met first.
+      splitPending = false;
+      done = false;
+      ro = splitRo; rd = splitRd; throughput = splitThroughput;
+      bounce = splitBounce;
+      diffLeft = splitLeft.x; specLeft = splitLeft.y; scatLeft = splitLeft.z;
+      inside = 0u;
+      cameraPath = false;
+      lastDiffusePdf = 0.0; lastPhasePdf = 0.0; lastReflect = false; lampChance = 0.0;
+      fSet = true;
+    }
     bounce++;
 
     let h = traceScene(ro, rd, inside);
@@ -890,6 +934,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (h.id != GROUND_ID && h.id != inside && isClear(m) && rand() < m.b.w) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
+      if (cameraPath && !splitDone && inside == 0u) {
+        splitDone = true;
+        let both = dielectricBoth(rd, h.n, 1.0 / m.b.x, m.a.y);
+        if (both.f > 0.0 && both.f < 1.0) {
+          splitPending = true;
+          splitRo = hp + h.n * EPS; splitRd = both.refl; splitThroughput = throughput * both.f;
+          splitBounce = bounce; splitLeft = vec3u(diffLeft, specLeft, scatLeft);
+          throughput *= 1.0 - both.f;
+          inside = h.id; ro = hp - h.n * EPS; rd = both.refr;
+          continue;
+        }
+      }
       let r = dielectric(rd, h.n, 1.0 / m.b.x, m.a.y);
       if (r.w > 0.5) { inside = h.id; ro = hp - h.n * EPS; } else { ro = hp + h.n * EPS; cameraPath = false; lastDiffusePdf = 0.0; }
       rd = r.xyz;
