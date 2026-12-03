@@ -77,9 +77,14 @@ const GROUND_ID = 256u;
 const BIG = 1e30;
 const EPS = 1e-3;
 // Density scale for media inside voxels. TODO(match): calibrate against MagicaVoxel's _d.
-const ABSORB_SCALE = 4.0;
+const ABSORB_SCALE = 1.0;
 const MEDIA_SCALE = 40.0;
 const CLOUD_SCALE = 1.0;
+// Scatter inside glass and blend (subsurface uses MEDIA_SCALE): fitted side by side with
+// MagicaVoxel 0.99.7 on a blend scatter cube (_d 0.02, _trans 0.8).
+const SCATTER_SCALE = 3.0;
+// See the main loop: how strongly scatter and subsurface inside glass and blend tint per scatter.
+const MEDIUM_TINT = 0.3;
 // Light given off per voxel of travel through an emissive medium, per unit of density.
 // TODO(match): calibrate against MagicaVoxel.
 const MEDIA_EMIT_SCALE = 1.0;
@@ -265,7 +270,10 @@ fn mediaGlow(m: Material) -> vec3f {
 // a _scatter cloud looks soft and see-through, as in MagicaVoxel.
 // Clouds (the Cloud material) use their density as it is; scatter and subsurface inside glass
 // and blend are denser per unit (fitted earlier on subsurface blends).
-fn mediumSigma(m: Material) -> f32 { return max(m.c.x, 1e-4) * select(MEDIA_SCALE, CLOUD_SCALE, isCloud(m)); }
+fn mediumSigma(m: Material) -> f32 {
+  if (isCloud(m)) { return max(m.c.x, 1e-4) * CLOUD_SCALE; }
+  return max(m.c.x, 1e-4) * select(SCATTER_SCALE, MEDIA_SCALE, mediaKind(m) == 3u);
+}
 
 // Light lost per voxel along a shadow ray inside a material (absorption or scattering out).
 fn shadowExtinction(m: Material) -> vec3f {
@@ -746,6 +754,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   // Stepping into or out of a cloud isn't a bounce: those steps are counted here instead, so a
   // cloud full of small pockets doesn't use up the bounces (and come out darker).
   var crossings = 0u;
+  // Inside glass or blend, a scattering or subsurface medium tints light a little at each
+  // scatter (the colour to the power MEDIUM_TINT): full colour at every one of its many scatters
+  // saturates far past the colour, and once only stays near white; MagicaVoxel is in between.
+  // Clouds tint by the full colour at every scatter.
   // First thing the camera ray meets, for the denoiser (sky and volumes: no normal).
   var fSet = false;
   var fAlbedo = vec3f(1.0);
@@ -792,9 +804,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (scatterT < BIG) {
       let p = ro + rd * scatterT;
       if (!fSet) { fSet = true; fDepth = distance(p, P.camPos.xyz); }
-      if (scatLeft == 0u || bounce > maxBounces) { done = true; continue; }
-      scatLeft--;
-      throughput *= scatterColor;
+      // Subsurface scatters many times before light gets out: those steps don't use up the
+      // Scatter bounces (or count as bounces), up to a limit, or the inside goes dark.
+      let sss = inside != 0u && mediaKind(mats[inside]) == 3u;
+      if (sss && crossings < 256u) {
+        crossings++;
+        bounce--;
+      } else {
+        if (scatLeft == 0u || bounce > maxBounces) { done = true; continue; }
+        scatLeft--;
+      }
+      if (inside != 0u && !isCloud(mats[inside])) {
+        throughput *= pow(max(scatterColor, vec3f(1e-4)), vec3f(MEDIUM_TINT));
+      } else {
+        throughput *= scatterColor;
+      }
       if (P.sunColor.w > 0.5) {
         let l = sampleCone(P.sunDir.xyz, P.sunDir.w);
         let ph = phaseHG(dot(rd, l), scatterG);
