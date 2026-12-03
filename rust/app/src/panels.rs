@@ -198,7 +198,7 @@ impl MirrorApp {
                 Some(s) => objs.iter().any(|&n| crate::objects::key_frames(&s.baker.file, n).contains(&self.time)),
                 None => false,
             };
-            let can = self.scene.is_some() && (cam || light.is_some() || !objs.is_empty());
+            let can = self.scene.is_some() && (cam || light.is_some() || !objs.is_empty()) && !(light.is_some() && self.lights_locked);
             let what = if let Some(i) = light { format!("every property of {}", light_list[i].name) } else if voxels.is_some() { "the model's voxels".to_string() } else if cam { "the camera".to_string() } else if objs.len() == 1 { "the selected object".to_string() } else { format!("the {} selected objects", objs.len()) };
             let tip = if !can { "Open a scene to key the camera or objects".to_string() } else if keyed { format!("Update the key of {what} at this frame") } else { format!("Key {what} at this frame") };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1593,6 +1593,10 @@ impl MirrorApp {
         let mut lights: Vec<lt::Light> = base.iter().map(|l| l.at(t as f64)).collect();
         let mut shown = lights.clone();
         let mut changed = false;
+        let locked = self.lights_locked;
+        if locked {
+            ui.label(theme::dim(format!("{} The Lights layer is locked: unlock it in the timeline to add or change lights.", icons::LOCK_SIMPLE)));
+        }
         ui.horizontal(|ui| {
             let on = lt::layer_on(&self.settings);
             if icon(ui, if on { icons::EYE } else { icons::EYE_SLASH }, "Show or hide the Lights layer (hidden lights don't light the render)", on).clicked() {
@@ -1607,7 +1611,7 @@ impl MirrorApp {
                     Kind::Directional => "Directional light: parallel light from far away, like a second sun",
                     Kind::Area => "Area light: a glowing rectangle that shines out of its front",
                 };
-                if icon(ui, light_glyph(k), tip, false).clicked() {
+                if ui.add_enabled_ui(!locked, |ui| icon(ui, light_glyph(k), tip, false)).inner.clicked() {
                     self.add_light(k);
                     base = lt::from_settings(&self.settings);
                     lights = base.iter().map(|l| l.at(t as f64)).collect();
@@ -1635,7 +1639,7 @@ impl MirrorApp {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon(ui, icons::TRASH, "Delete this light", false).clicked() {
+                    if ui.add_enabled_ui(!locked, |ui| icon(ui, icons::TRASH, "Delete this light", false)).inner.clicked() {
                         remove = Some(i);
                     }
                 });
@@ -1656,7 +1660,10 @@ impl MirrorApp {
             ui.separator();
             let cam = magic_prism::settings::frame(&self.settings, 0.0).camera;
             let target = self.settings.vec("cam.target", [0.0; 3]);
-            egui::Grid::new("light-props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.add_enabled_ui(!locked, |ui| egui::Grid::new("light-props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label(theme::dim("On")).on_hover_text("Whether the light shines at this frame. Key its On row in the timeline to switch it on and off over time (then changing this keys it here)");
+                changed |= ui.checkbox(&mut l.on, "").changed();
+                ui.end_row();
                 ui.label(theme::dim("Name"));
                 changed |= ui.text_edit_singleline(&mut l.name).lost_focus();
                 ui.end_row();
@@ -1735,8 +1742,8 @@ impl MirrorApp {
                     }
                     Kind::Point => {}
                 }
-            });
-            ui.horizontal(|ui| {
+            }));
+            ui.add_enabled_ui(!locked, |ui| ui.horizontal(|ui| {
                 if ui.button(format!("{} From camera", icons::CAMERA)).on_hover_text("Put the light where the camera is, shining the way it looks").clicked() {
                     l.position = cam.position.map(|v| (v * 10.0).round() / 10.0);
                     l.aim_at([0, 1, 2].map(|i| cam.position[i] + cam.forward[i]));
@@ -1746,7 +1753,7 @@ impl MirrorApp {
                     l.aim_at(target);
                     changed = true;
                 }
-            });
+            }));
         }
         if changed {
             for (i, l) in lights.iter().enumerate() {
