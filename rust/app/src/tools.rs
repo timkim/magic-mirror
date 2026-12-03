@@ -53,6 +53,9 @@ pub fn defs() -> Value {
         { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the model centre. Returns model_id and object_id.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre") }, "required": ["name", "size", "position"] } },
         { "name": "move_object", "description": "Place an object at a position (relative to its parent; usually world). Removes its animation keyframes. rotation_z: 0, 90, 180 or 270 degrees.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id from get_scene"), "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["object_id", "position"] } },
         { "name": "set_object", "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15).", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "move_by": vec3("Voxels to move by"), "rotate": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" }, "layer": { "type": "integer" } }, "required": ["object_id"] } },
+        { "name": "list_assets", "description": "The asset library open in the app's Library panel: the user's own folder of reusable .vox pieces, or the starter set when they have chosen it (SimCity-style pieces on a 16-voxel tile grid: terrain and road tiles 16×16, buildings on 16/32 lots, props such as trees, cars, street lights). Optional category or search text. Place pieces from it only when the user asks for them.", "inputSchema": { "type": "object", "properties": { "category": { "type": "string" }, "search": { "type": "string" } } } },
+        { "name": "place_asset", "description": "Put a library asset in the scene, centred at position [x, y] with its base on the ground, or at [x, y, z] with its base at height z (e.g. on a rooftop). rotate: quarter turns about Z. Its colours are added to free palette slots if they differ. Returns the new object_id.", "inputSchema": { "type": "object", "properties": { "asset_id": { "type": "string" }, "position": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 }, "rotate": { "type": "integer" } }, "required": ["asset_id", "position"] } },
+        { "name": "save_asset", "description": "Save an object or group from the scene into the user's library folder so it can be placed again, in this or other scenes. category defaults to My assets.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id"), "name": { "type": "string" }, "category": { "type": "string" } }, "required": ["object_id", "name"] } },
         { "name": "duplicate_object", "description": "Copy an object or group (with its own copy of the voxels). offset [dx,dy,dz] places the copy; default is just beside the original. Returns the new object_id.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id"), "offset": vec3("Where the copy goes, relative to the original") }, "required": ["object_id"] } },
         { "name": "delete_object", "description": "Remove an object or group from the scene.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id") }, "required": ["object_id"] } },
         { "name": "resize_model", "description": "Change a model's box size (1-256 per axis). offset shifts the existing voxels inside the new box, e.g. size +4 in Z with offset [0,0,4] adds room underneath. Voxels outside the new box are cut. Objects using the model stay where they are.", "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "size": vec3("New size"), "offset": vec3("Shift of existing voxels (default 0,0,0)") }, "required": ["model_id", "size"] } },
@@ -215,7 +218,7 @@ impl MirrorApp {
             let idx = crate::bugs::index();
             return text(format!("Folder: {}\n\n{}", crate::bugs::dir().display(), if idx.is_empty() { "No reports yet." } else { &idx }));
         }
-        if self.scene.is_none() && !matches!(name, "farm_status" | "list_settings") {
+        if self.scene.is_none() && !matches!(name, "farm_status" | "list_settings" | "list_assets") {
             return error("No scene is open. Ask the user to open a .vox in Magic Mirror.");
         }
         match self.tool(name, a) {
@@ -473,6 +476,50 @@ impl MirrorApp {
                 let frames = animation_length(&self.scene.as_ref().unwrap().baker.file);
                 self.scene.as_mut().unwrap().frames = frames;
                 Ok(text(result))
+            }
+            "list_assets" => {
+                self.library_load();
+                if self.lib.dir.is_none() && !self.lib.starter {
+                    return Err("No asset library is chosen. Ask the user to choose their library folder (or the starter set) in the Library panel.".into());
+                }
+                if !self.lib.error.is_empty() {
+                    return Err(self.lib.error.clone());
+                }
+                let q = a["search"].as_str().unwrap_or("").to_lowercase();
+                let cat = a["category"].as_str().unwrap_or("");
+                let list: Vec<Value> = self
+                    .lib
+                    .entries
+                    .iter()
+                    .filter(|e| (cat.is_empty() || e.category == cat) && (q.is_empty() || format!("{} {}", e.name, e.id).to_lowercase().contains(&q)))
+                    .map(|e| {
+                        let mut v = json!({ "asset_id": e.id, "name": e.name, "category": e.category, "size": e.size });
+                        if !e.description.is_empty() {
+                            v["description"] = json!(e.description);
+                        }
+                        v
+                    })
+                    .collect();
+                Ok(text(json!(list)))
+            }
+            "place_asset" => {
+                self.library_load();
+                let id = a["asset_id"].as_str().ok_or("asset_id needed")?;
+                let e = self.lib.entries.iter().find(|e| e.id == id || e.name == id).cloned().ok_or(format!("No asset {id}. Use list_assets."))?;
+                let p: Vec<f64> = a["position"].as_array().map(|v| v.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                if p.len() < 2 {
+                    return Err("position needed: [x, y] or [x, y, z]".into());
+                }
+                let z = p.get(2).map(|z| z.round() as i32).unwrap_or(self.ground() as i32);
+                let (root, _) = self.place_entry(&e, [p[0].round() as i32, p[1].round() as i32, z], true, a["rotate"].as_i64().unwrap_or(0) as i32)?;
+                Ok(text(json!({ "object_id": root })))
+            }
+            "save_asset" => {
+                let id = a["object_id"].as_i64().ok_or("object_id needed")? as i32;
+                let path = self.object_path(id)?;
+                let name = a["name"].as_str().ok_or("name needed")?;
+                let e = self.save_asset(&[path], name, a["category"].as_str().unwrap_or("My assets"))?;
+                Ok(text(json!({ "asset_id": e.id })))
             }
             "resize_model" => {
                 let id = a["model_id"].as_u64().ok_or("model_id needed")? as usize;
