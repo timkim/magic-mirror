@@ -26,6 +26,7 @@ mod objects;
 mod outliner;
 mod palette;
 mod panels;
+mod prefs;
 mod schema;
 mod assistant;
 mod theme;
@@ -37,6 +38,8 @@ mod update;
 mod view;
 #[cfg(test)]
 mod ported_tests;
+#[cfg(test)]
+mod shell_tests;
 
 use eframe::egui;
 use std::sync::Arc;
@@ -61,6 +64,9 @@ fn main() -> eframe::Result {
         required_limits: adapter.limits(),
         ..Default::default()
     });
+    // The window as it was left (prefs.rs; its place is put back by the app once it can tell
+    // that place is still on a screen).
+    let window = prefs::saved_window();
     let wgpu_options = egui_wgpu::WgpuConfiguration { wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup), ..Default::default() };
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -69,7 +75,8 @@ fn main() -> eframe::Result {
             .with_title("Magic Mirror")
             .with_app_id("magic-mirror")
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default())
-            .with_inner_size([1440.0, 900.0])
+            .with_inner_size(window.size)
+            .with_maximized(window.maximised)
             .with_min_inner_size([800.0, 500.0]),
         ..Default::default()
     };
