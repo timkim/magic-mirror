@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.13.1
+
+Subsurface and the rest of the atmosphere fitted to MagicaVoxel. Across the 52 references the
+average difference is now 1.15 levels out of 255 (2.49 in 0.13.0); the worst scene is 2.3.
+
+- Subsurface (SSS) media match MagicaVoxel: blocks are opaque and sharp-edged at any density, lit
+  directly by the sun, with light bleeding through to shadowed faces; density only shifts how much
+  stays on the lit side. In a Blend with an SSS medium, Transparency sets how much of the surface
+  is subsurface skin.
+- Atmosphere: Rayleigh and Mie density behave as in MagicaVoxel (Rayleigh 1 gives its
+  yellow-orange sky and warm light; higher Mie gives a darker, hazier sky). Fitted at 0.4 and 1;
+  other values follow the same curve but have no reference yet.
+- A sun below the horizon gives a black sky and no light, as in MagicaVoxel.
+- With the ground on, nothing is lit from below the horizon (the underside of a model resting on
+  the ground is black).
+- Orthographic views: the ground is no longer darkened by the horizon fade. The far ground fades
+  into a brighter horizon colour.
+- Glass saved by MagicaVoxel with index 1.0 no longer bends or reflects light.
+- Rough glass blurs the view through it by the right amount (it no longer turns to grey noise at
+  high roughness).
+- Blend: light inside can only leave through the see-through share of the surface (less glow in
+  mostly opaque blends).
+- Camera mappings for orthographic and rotated cameras are confirmed against MagicaVoxel.
+- Slightly worse than 0.13.0: the low sun in front of the camera (1.1 to 1.7).
+
 ## 0.13.0
 
 The render fitted to MagicaVoxel 0.99.7 against measured references: 52 scenes rendered in
