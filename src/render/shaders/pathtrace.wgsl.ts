@@ -901,7 +901,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         // With MIS-Scatter the sun is also found by the scattered ray; weigh the two.
         let w = select(1.0, sunPdf * sunPdf / (sunPdf * sunPdf + ph * ph), flag(FLAG_MIS_SCATTER));
         neeValue = throughput * P.sunColor.rgb * ph * w;
-        neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
+        // Without MIS-Scatter MagicaVoxel finds the sun from inside a medium only by a scattered
+        // ray running into it, and past the first scattering that is indirect light: the sun's
+        // radiance is cut to the Energy limit, which leaves next to nothing of it. So a cloud is
+        // lit by sunlight scattered once, and by the sky (fitted on the TR-Shadow references:
+        // Tim's cloud with and without MIS-Scatter, media-glass-scatter-trshadow).
+        if (!flag(FLAG_MIS_SCATTER) && !cameraPath && energy > 0.0) {
+          neeValue = min(throughput * sunL, vec3f(energy)) * ph / sunPdf;
+          // So little is left that most of these shadow rays aren't worth tracing: follow a few,
+          // weighted up (the same picture on average, and a deep cloud renders much faster).
+          let keep = clamp(max(neeValue.r, max(neeValue.g, neeValue.b)) * 200.0, 0.05, 1.0);
+          neeValue = select(vec3f(0.0), neeValue / keep, rand() < keep);
+        }
+        if (max(neeValue.r, max(neeValue.g, neeValue.b)) > 0.0) {
+          neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
+        }
       }
       let prevDir = rd;
       ro = p;
