@@ -1,14 +1,4 @@
-// Denoiser: an edge-avoiding à-trous wavelet filter guided by what each pixel's camera ray
-// first hit (albedo, normal, depth), in the spirit of SVGF without the temporal part.
-//
-//   prep    radiance ÷ albedo → "illumination" (so voxel colours stay crisp) + its noise variance
-//   atrous  ×5, step 1, 2, 4, 8, 16: a 5×5 blur whose weights drop across normal, depth and
-//           brightness edges; brightness edges count less where the pixel is noisier
-//   finish  × albedo again
-//
-// The variance comes from the samples themselves, so the filter fades out as a frame converges.
 
-export const DENOISE_WGSL = /* wgsl */ `
 struct D {
   size: vec2u,
   samples: f32,
@@ -105,4 +95,3 @@ fn finish(@builtin(global_invocation_id) gid: vec3u) {
   let i = idx(vec2i(gid.xy));
   dst[i] = vec4f(src[i].rgb * albedoAt(i), 1.0);
 }
-`;

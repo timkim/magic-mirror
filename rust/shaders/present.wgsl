@@ -1,7 +1,4 @@
-// Turns the accumulated radiance into display pixels: average, exposure, bloom, vignette,
-// tone map, gamma.
 
-export const PRESENT_WGSL = /* wgsl */ `
 struct Post {
   size: vec2u,
   samples: f32,
@@ -46,4 +43,3 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   c = pow(clamp(c, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / post.gamma));
   return vec4f(c, 1.0);
 }
-`;

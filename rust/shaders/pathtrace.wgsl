@@ -1,13 +1,4 @@
-// Progressive voxel path tracer. One sample per pixel per dispatch, summed into `accum`.
-//
-// Traversal: a coarse 8×8×8 "brick" occupancy grid lets rays skip empty space, then a fine
-// DDA walks voxels inside occupied bricks. Rays travelling inside glass use the same walk
-// but stop at the first voxel that isn't the glass they are in (that's the exit surface).
-//
-// Lighting: sun (sampled directly, with soft shadows that pass through glass), plus a sky
-// that is uniform, an analytic atmosphere, or an HDR environment image.
 
-export const PATHTRACE_WGSL = /* wgsl */ `
 struct Params {
   camPos: vec4f,      // w: aperture radius (0 = pinhole)
   camFwd: vec4f,      // w: focus distance
@@ -149,7 +140,7 @@ fn randomUnit() -> vec3f {
 }
 
 // ---------- voxel traversal ----------
-// A hit is the first cell whose id differs from \`inside\` (0 = travelling through air).
+// A hit is the first cell whose id differs from `inside` (0 = travelling through air).
 // n points back towards the ray's origin, across the face that was crossed.
 struct Hit { t: f32, n: vec3f, id: u32, hit: bool };
 
@@ -661,7 +652,7 @@ fn lampGoesRight(c: vec3f, s: vec3f, a: u32) -> bool {
   if (c[j] != s[j]) { return c[j] > s[j]; }
   return c[k] >= s[k];
 }
-// The chance that sampleLamp(p, sn) picks the lamp in grid cell \`cell\` (material id).
+// The chance that sampleLamp(p, sn) picks the lamp in grid cell `cell` (material id).
 fn lampPick(cell: vec3f, id: u32, p: vec3f, sn: vec3f) -> f32 {
   var node = lampTree();
   if (node == 0u) { return lampPower(mats[id]) / max(lamps[0].y, 1e-20); }
@@ -1230,4 +1221,3 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   feat[2u * pixel] = fa + vec4f(fAlbedo, fDepth);
   feat[2u * pixel + 1u] = fb + vec4f(fNormal, min(il * il, 1e6));
 }
-`;
