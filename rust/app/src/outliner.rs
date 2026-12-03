@@ -95,7 +95,7 @@ pub fn show(ui: &mut egui::Ui, items: &[Item], selected: &[i32], path: &mut Vec<
         let eye = egui::Rect::from_min_max(egui::pos2(right - 28.0, response.rect.top()), egui::pos2(right - 6.0, response.rect.bottom()));
         let row = egui::Rect::from_min_max(response.rect.left_top(), eye.max);
         if ui.is_rect_visible(eye) && (it.hidden || ui.rect_contains_pointer(row)) {
-            let r = ui.interact(eye, egui::Id::new(("outline-eye", it.id)), egui::Sense::click()).on_hover_text(if it.hidden { "Hidden: click to show" } else { "Click to hide" });
+            let r = ui.interact(eye, ui.make_persistent_id(("outline-eye", it.id)), egui::Sense::click()).on_hover_text(if it.hidden { "Hidden: click to show" } else { "Click to hide" });
             let colour = if r.hovered() { theme::INK } else { theme::DIM };
             ui.painter().text(eye.center(), egui::Align2::CENTER_CENTER, if it.hidden { crate::icons::EYE_SLASH } else { crate::icons::EYE }, egui::FontId::proportional(14.0), colour);
             if r.clicked() {
