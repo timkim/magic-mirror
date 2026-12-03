@@ -374,6 +374,8 @@ fn envLookup(rd: vec3f) -> vec3f {
 // with β = βR + k·βM what the air removes. Air mass is 1 / (sin(elevation) + ATM_HORIZON). The
 // same β and air mass dim the sunlight itself (sunStrength in params.ts), so shadows are filled
 // by this sky and nothing else.
+// The optical depths grow faster than the density settings (powers 2.5 and 2, params.ts). A sun
+// below the horizon gives no light and no sky at all.
 const ATM_HORIZON = 0.00086;
 fn airMass(z: f32) -> f32 { return 1.0 / (max(z, 0.0) + ATM_HORIZON); }
 
@@ -391,9 +393,10 @@ fn atmosphere(rd: vec3f) -> vec3f {
   let x = beta * abs(mv - ms);
   let part = select((vec3f(1.0) - exp(-x)) / max(x, vec3f(1e-6)), vec3f(1.0) - 0.5 * x, x < vec3f(1e-3));
   let scatter = (betaR * rayPhase + betaM * miePhase) * mv * exp(-beta * min(mv, ms)) * part;
-  // Below the horizon the horizon's colour darkens quickly (fitted to what MagicaVoxel fades the
-  // ground into with a low sun ahead).
-  let below = exp(7.0 * min(rd.z, 0.0));
+  // Below the horizon the horizon's colour darkens (fitted to what MagicaVoxel fades the far
+  // ground into, seen from 9° and 25° above it with the sun high, low, behind and ahead; the
+  // references ask for rates from 2 to 8, 4 suits them best together).
+  let below = exp(4.0 * min(rd.z, 0.0));
   // skyColor holds the sun as the sky sees it in this mode (black sky when the sun is off).
   return scatter * P.skyColor.rgb * below;
 }
@@ -903,6 +906,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (!h.hit) {
       fSet = true;
       var sky = select(skyRadiance(rd), backgroundRadiance(rd), cameraPath);
+      // With the ground on, no light comes up from below the horizon: MagicaVoxel shows the
+      // underside of a slab resting on the ground pure black from a camera under it.
+      if (!cameraPath && P.ground.w > 0.5 && rd.z < 0.0) { sky = vec3f(0.0); }
       // The sky was also sampled directly at the last diffuse bounce: combine the two (MIS).
       if (lastDiffusePdf > 0.0 && envSampling()) {
         let e = envPdf(rd);
@@ -949,8 +955,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     // Ground seen from the camera fades into the background with distance. At 1 this matches
     // MagicaVoxel (fitted: a fade of 1 - e^(-distance / 20000 voxels)); higher fades sooner.
-    // In fog the ground fades into the fog instead.
-    if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0 && P.fog.w <= 0.0) {
+    // In fog the ground fades into the fog instead. An orthographic camera has no distance to
+    // fade by: MagicaVoxel shows its ground evenly lit from edge to edge (cam-orth reference).
+    if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0 && P.fog.w <= 0.0 && P.camUp.w < 0.5) {
       // Blended rather than picked at random per sample, so the far ground isn't speckled.
       let fade = 1.0 - exp(-h.t * P.extra.y / 20000.0);
       radiance += throughput * backgroundRadiance(rd) * fade;
