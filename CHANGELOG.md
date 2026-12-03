@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.1
+
+Media fitted side by side with MagicaVoxel 0.99.7 on media_test.vox.
+
+- Subsurface: light can scatter as often as it needs inside (up to 256 times) without using up
+  the Scatter bounces, and each scatter tints only a little, so a subsurface cube comes out the
+  pale, waxy colour MagicaVoxel shows instead of dark or deep orange.
+- Scatter inside glass and blend is a third as dense as before and tints the same gentler way
+  (milky rather than solid).
+- Absorb in glass and blend absorbs a quarter as much (clear coloured glass rather than nearly
+  black).
+
 ## 0.12.0
 
 MagicaVoxel's media options for Glass, Blend and Cloud.
