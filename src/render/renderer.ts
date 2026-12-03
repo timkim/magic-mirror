@@ -38,7 +38,8 @@ export interface LightingParams {
   mieColor: Vec3;
   mieDensity: number;
   mieG: number;
-  atmosphereIntensity: number;
+  mieExtinction: number; // what the haze removes / what it scatters
+  atmosphereSun: Vec3; // the sun as the atmosphere's scattering sees it (colour × intensity × sky gain)
   hdrIntensity: number;
   hdrRotation: number; // radians
   background: Vec3 | null; // null = show the sky behind the scene
@@ -513,7 +514,6 @@ export class Renderer {
     put(3, c.up, c.orthographic ? 1 : 0);
     put(4, l.sunDirection, l.sunCosRadius);
     put(5, l.sunColor, l.sunEnabled ? 1 : 0);
-    put(6, l.skyColor, 0);
     put(7, l.background ?? [0, 0, 0], l.background ? 1 : 0);
     put(8, l.ground ?? [0, 0, 0], l.ground ? 1 : 0);
     put(9, g.origin, l.groundHeight);
@@ -523,7 +523,9 @@ export class Renderer {
     put(13, l.mieColor, l.mieG);
     // HDR mode without an image loaded falls back to the atmosphere.
     const mode = l.skyMode === 'hdr' ? (this.hasEnvironment ? 2 : 1) : l.skyMode === 'atmosphere' ? 1 : 0;
-    fv.set([mode, l.hdrIntensity, l.hdrRotation, l.atmosphereIntensity], 56);
+    // Slot 6 is the uniform sky's radiance, or with the atmosphere the sun that lights it.
+    put(6, mode === 1 ? l.atmosphereSun : l.skyColor, 0);
+    fv.set([mode, l.hdrIntensity, l.hdrRotation, l.mieExtinction], 56);
     fv.set([Math.hypot(g.dims[0], g.dims[1]) / 2, l.horizonFade, l.sunDisk ? 1 : 0, l.fogG], 60);
     uv.set([this.envSampleSize[0], this.envSampleSize[1], this.envSampleSize[0] > 0 ? 1 : 0, 0], 64);
     put(17, l.fogColor, l.fogDensity);

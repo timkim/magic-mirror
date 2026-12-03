@@ -13,27 +13,61 @@ const scale = (v: Vec3, k: number): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
 /** Direction from the target towards the camera (Z up). */
 /** Scale that makes exposure 0 match MagicaVoxel's (with ACES), fitted against its renders. */
 export const MV_EXPOSURE = 0.756;
+/**
+ * Radiance of the uniform sky per unit of MagicaVoxel's sky intensity, both as shown and as the
+ * light it gives (measured: intensity 1 shows as 0.794 here, 0.6 as 0.479; = 0.6 / MV_EXPOSURE).
+ */
+export const UNIFORM_SKY = 0.6 / MV_EXPOSURE;
 /** Extinction per voxel for each unit of MagicaVoxel's fog density (fitted). */
 export const FOG_SCALE = 0.005;
 
 /** MagicaVoxel's sun yaw 0 points this many degrees from our +x (calibrated). */
 export const SUN_YAW_OFFSET = -90;
 
-/** How much the sun shines through the atmosphere per unit of its density (fitted). */
-export const SUN_AIR = 3.0;
-
 /**
- * With the atmosphere sky, sunlight passes through more air when the sun is low and turns warm,
- * as in MagicaVoxel (Kasten-Young air mass; Rayleigh scatters blue more than red).
+ * The sun's irradiance per unit of MagicaVoxel's sun intensity with the uniform sky (fitted
+ * against its renders of the test scenes together with UNIFORM_SKY; = π / UNIFORM_SKY).
  */
+export const SUN_UNIFORM = Math.PI / UNIFORM_SKY;
+
+// MagicaVoxel's atmosphere, measured from its renders (sun at 60°, 25° and 6° behind the camera
+// and at 6° in front of it; see atmosphere() in pathtrace.wgsl.ts for the model). One set of
+// numbers reproduces the sky in all four to about 1 level in 255, and the sunlight and sky light
+// on the ground to under 1 level.
+/** Optical depth of the air straight up, per unit of Rayleigh density, for a colour of 1. */
+export const ATM_RAYLEIGH = 0.332;
+/** Optical depth of the haze straight up that scatters light, per unit of Mie density. */
+export const ATM_MIE = 0.0244;
+/** The haze removes this many times the light it scatters. */
+export const ATM_MIE_EXTINCTION = 1.54;
+/** Air mass is 1 / (sin(elevation) + this): a flat layer, about 1160 at the horizon. */
+export const ATM_HORIZON = 0.00086;
+/** The sun's irradiance above the air per unit of sun intensity, with the atmosphere sky. */
+export const ATM_SUN = 7.79;
+/** Strength of the sun as the sky's scattering sees it, per unit of sun intensity. */
+export const ATM_SKY = 8.9;
+
 const mul = (a: Vec3, b: Vec3): Vec3 => [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
 
-export function sunThroughAir(s: Settings): Vec3 {
-  if (s.str('sky.mode') !== 'atmosphere') return [1, 1, 1];
-  const el = Math.max(0.5, s.num('sun.pitch'));
-  const air = 1 / (Math.sin(rad(el)) + 0.50572 * Math.pow(el + 6.07995, -1.6364));
-  const ray = s.vec('atm.rayleighColor'), rd = s.num('atm.rayleighDensity'), md = s.num('atm.mieDensity');
-  return [0, 1, 2].map((i) => Math.exp(-(ray[i] * rd + md * 0.2) * air * 0.1 * SUN_AIR)) as Vec3;
+/** Optical depth straight up through the atmosphere, per colour channel (Rayleigh + haze). */
+export function atmosphereDepth(s: Settings): Vec3 {
+  const ray = s.vec('atm.rayleighColor'), mie = s.vec('atm.mieColor');
+  const rd = s.num('atm.rayleighDensity'), md = s.num('atm.mieDensity');
+  return [0, 1, 2].map((i) => ray[i] * rd * ATM_RAYLEIGH + mie[i] * md * ATM_MIE * ATM_MIE_EXTINCTION) as Vec3;
+}
+
+/**
+ * The sun's irradiance per unit of its colour × intensity. With the atmosphere sky the light
+ * passes through the same air that makes the sky: more of it when the sun is low, which dims
+ * and reddens it (and none gets through from below the horizon).
+ */
+export function sunStrength(s: Settings): Vec3 {
+  const mode = s.str('sky.mode');
+  if (mode === 'uniform') return [SUN_UNIFORM, SUN_UNIFORM, SUN_UNIFORM];
+  // TODO(match): the sun under an HDR sky has no reference yet; left as it was.
+  if (mode !== 'atmosphere') return [Math.PI, Math.PI, Math.PI];
+  const air = 1 / (Math.max(0, Math.sin(rad(s.num('sun.pitch')))) + ATM_HORIZON);
+  return atmosphereDepth(s).map((t) => ATM_SUN * Math.exp(-t * air)) as Vec3;
 }
 
 export function orbitDirection(yawDeg: number, pitchDeg: number): Vec3 {
@@ -73,16 +107,19 @@ export function frameFromSettings(s: Settings, grid: VoxelGrid): FrameParams {
     lighting: {
       sunDirection: sunDir,
       sunCosRadius: Math.cos(rad(Math.max(0.01, s.num('sun.size')) / 2)),
-      sunColor: mul(scale(s.vec('sun.color'), s.num('sun.intensity') * Math.PI), sunThroughAir(s)),
+      sunColor: mul(scale(s.vec('sun.color'), s.num('sun.intensity')), sunStrength(s)),
       sunEnabled: s.bool('sun.enabled'),
       sunDisk: s.bool('sun.disk'),
       skyMode: s.str('sky.mode') as SkyMode,
-      skyColor: scale(s.vec('sky.color'), s.num('sky.intensity')),
-      rayleigh: scale(s.vec('atm.rayleighColor'), s.num('atm.rayleighDensity')),
+      skyColor: scale(s.vec('sky.color'), s.num('sky.intensity') * UNIFORM_SKY),
+      // The atmosphere is lit by the sun alone: the sun as the sky sees it (not dimmed by the air;
+      // a black sky when the sun is off).
+      atmosphereSun: scale(s.vec('sun.color'), s.bool('sun.enabled') ? s.num('sun.intensity') * s.num('atm.intensity') * ATM_SKY : 0),
+      rayleigh: scale(s.vec('atm.rayleighColor'), s.num('atm.rayleighDensity') * ATM_RAYLEIGH),
       mieColor: s.vec('atm.mieColor'),
-      mieDensity: s.num('atm.mieDensity'),
+      mieDensity: s.num('atm.mieDensity') * ATM_MIE,
       mieG: s.num('atm.mieG'),
-      atmosphereIntensity: s.num('atm.intensity'),
+      mieExtinction: ATM_MIE_EXTINCTION,
       hdrIntensity: s.num('hdr.intensity'),
       hdrRotation: rad(s.num('hdr.rotation')),
       horizonFade: s.num('ground.horizon'),
