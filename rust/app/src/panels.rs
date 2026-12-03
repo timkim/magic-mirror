@@ -644,7 +644,7 @@ impl MirrorApp {
             }
         }
         {
-            let tools = [(Tool::Attach, "Attach", "Attach (A): add voxels"), (Tool::Erase, "Erase", "Erase (E): remove voxels"), (Tool::Paint, "Paint", "Paint (P): recolour voxels")];
+            let tools = [(Tool::Attach, "Attach", "Attach (A): add voxels. Hold Shift to erase for one stroke"), (Tool::Erase, "Erase", "Erase (E): remove voxels. Hold Shift to attach for one stroke"), (Tool::Paint, "Paint", "Paint (P): recolour voxels")];
             if let Some(i) = button_rows(ui, tools.iter().map(|(t, n, tip)| btn(*n, *tip).on(self.editor.tool == *t)).collect()) {
                 self.editor.tool = tools[i].0;
             }
@@ -655,10 +655,10 @@ impl MirrorApp {
             let tools = [
                 (Tool::Transform, icons::ARROWS_OUT_CARDINAL, "Transform: move / loop, scale, wrap or rotate the selection (or the whole model)"),
                 (Tool::Marquee, icons::SELECTION, "Marquee select (M): a rectangle, the voxel brush, or a box through the model. Shift adds, Shift + Alt takes away"),
-                (Tool::RegionSelect, icons::MAGIC_WAND, "Region select (N): a colour's voxels, or the connected voxels of one colour. Shift adds, Shift + Alt takes away"),
+                (Tool::RegionSelect, icons::MAGIC_WAND, "Region select (N): a colour's voxels, a connected piece, or a flat face. Shift adds, Shift + Alt takes away"),
                 (Tool::Pick, icons::EYEDROPPER, "Pick a voxel's colour (Alt + click, with any tool)"),
-                (Tool::RegionRemove, icons::TRASH, "Region remove: delete a colour's voxels, or the connected voxels of one colour"),
-                (Tool::RegionReplace, icons::PAINT_BUCKET, "Region replace: recolour a colour's voxels, or the connected voxels of one colour, with the brush colour"),
+                (Tool::RegionRemove, icons::TRASH, "Region remove: delete a colour's voxels, a connected piece, or a flat face"),
+                (Tool::RegionReplace, icons::PAINT_BUCKET, "Region replace: recolour a colour's voxels, a connected piece, or a flat face, with the brush colour"),
             ];
             if let Some(i) = button_rows(ui, tools.iter().map(|(t, g, tip)| btn(*g, *tip).on(self.editor.tool == *t)).collect()) {
                 self.editor.tool = tools[i].0;
@@ -677,6 +677,12 @@ impl MirrorApp {
                         o.shape = shapes[i].0;
                     }
                     ui.checkbox(&mut o.project, "Project onto the model").on_hover_text("Draw on the model's surface as you see it, instead of flat on the face you started on");
+                    if o.shape != Shape::Line {
+                        ui.checkbox(&mut o.fill, "Fill").on_hover_text("Fill the rectangle or circle in instead of drawing its outline");
+                    }
+                    if o.shape == Shape::Rect {
+                        ui.checkbox(&mut o.from_centre, "From centre").on_hover_text("Drag a square out from its middle instead of a rectangle from corner to corner");
+                    }
                 }
                 Brush::Voxel => {
                     ui.label(theme::dim("Voxel"));
@@ -686,9 +692,11 @@ impl MirrorApp {
                         Some(1) => o.round = true,
                         _ => {}
                     }
-                    match button_rows(ui, vec![btn("2D", "Flat on the face").on(!o.solid), btn("3D", "A solid ball or cube").on(o.solid)]) {
-                        Some(0) => o.solid = false,
-                        Some(1) => o.solid = true,
+                    let surface_tip = "Surface: only the model's outside layer within the brush. Attach adds one layer on it, Erase peels one off, Paint recolours it";
+                    match button_rows(ui, vec![btn("2D", "Flat on the face").on(!o.solid && !o.surface), btn("3D", "A solid ball or cube").on(o.solid && !o.surface), btn(icons::CIRCLE_DASHED, surface_tip).on(o.surface)]) {
+                        Some(0) => (o.solid, o.surface) = (false, false),
+                        Some(1) => (o.solid, o.surface) = (true, false),
+                        Some(2) => o.surface = true,
                         _ => {}
                     }
                 }
@@ -736,9 +744,21 @@ impl MirrorApp {
             }
             Tool::RegionSelect | Tool::RegionRemove | Tool::RegionReplace => {
                 ui.label(theme::dim("Region"));
-                match button_rows(ui, vec![btn(icons::PALETTE, "Same palette colour: every voxel of that colour").on(o.same_colour), btn(icons::SHARE_NETWORK, "Connected region: the voxels of that colour joined to the one clicked").on(!o.same_colour)]) {
-                    Some(0) => o.same_colour = true,
-                    Some(1) => o.same_colour = false,
+                use crate::edit::RegionKind;
+                let colour = o.region == RegionKind::Colour;
+                match button_rows(
+                    ui,
+                    vec![
+                        btn(icons::PALETTE, "Same palette colour: every voxel of that colour").on(colour && o.same_colour),
+                        btn(icons::SHARE_NETWORK, "Connected region: the voxels of that colour joined to the one clicked").on(colour && !o.same_colour),
+                        btn(icons::CUBE, "Volume: the whole connected piece, whatever its colours").on(o.region == RegionKind::Volume),
+                        btn(icons::ARROW_FAT_LINES_UP, "Face: the flat face you click, whatever its colours (what the Face brush takes with Geo)").on(o.region == RegionKind::Face),
+                    ],
+                ) {
+                    Some(0) => (o.region, o.same_colour) = (RegionKind::Colour, true),
+                    Some(1) => (o.region, o.same_colour) = (RegionKind::Colour, false),
+                    Some(2) => o.region = RegionKind::Volume,
+                    Some(3) => o.region = RegionKind::Face,
                     _ => {}
                 }
             }
@@ -789,6 +809,10 @@ impl MirrorApp {
         ui.label(theme::dim("Mirror"));
         if let Some(axis) = button_rows(ui, ["X", "Y", "Z"].iter().enumerate().map(|(i, n)| btn(*n, format!("Mirror across the model's middle along {n}")).on(self.editor.mirror[i])).collect()) {
             self.editor.mirror[axis] = !self.editor.mirror[axis];
+        }
+        ui.label(theme::dim("Repeat along"));
+        if let Some(axis) = button_rows(ui, ["X", "Y", "Z"].iter().enumerate().map(|(i, n)| btn(*n, format!("Repeat every stroke along the whole model in {n} (Ctrl+{})", i + 1)).on(self.editor.axis_repeat[i])).collect()) {
+            self.editor.axis_repeat[axis] = !self.editor.axis_repeat[axis];
         }
         self.clip_buttons(ui, crate::clip::Area::View, true, self.editor.clip.is_some(), "voxels (the selection, or the whole model)");
     }
@@ -1162,6 +1186,9 @@ impl MirrorApp {
             }
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Reset the camera (5): yaw, pitch, roll and target back to 0; distance and lens stay").clicked() {
                 self.reset_camera();
+            }
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::CUBE_FOCUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Align the view to the nearest face (6): straight on from the side, or from above or below").clicked() {
+                self.align_view();
             }
             });
             ui.add_space(GAP);
