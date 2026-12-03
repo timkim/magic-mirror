@@ -302,7 +302,7 @@ impl MirrorApp {
         crate::folds::seed(&cc.egui_ctx, &app.prefs.prefs.sections);
         match path {
             Some(p) => app.open(PathBuf::from(p)),
-            // No file given: an empty scene to build in, rather than a blank view.
+            // No file given: a new scene to build in, rather than a blank view.
             None => app.start_empty(),
         }
         Ok(app)
@@ -349,22 +349,23 @@ impl MirrorApp {
         self.error = None;
     }
 
-    /// New scene (Ctrl+N): an empty scene with one blank model to build in, not yet a file.
+    /// New scene (Ctrl+N): one solid model (filled with the palette's first colour) to build in,
+    /// not yet a file.
     pub fn new_scene(&mut self) {
         if !self.settle_unsaved() {
             return;
         }
         self.start_empty();
         if self.untitled && self.error.is_none() {
-            self.say("New scene: build in the model, then save it (Ctrl+S) to give it a name");
+            self.say("New scene: carve and paint the model, then save it (Ctrl+S) to give it a name");
         }
     }
 
-    /// Show the empty scene (it's tiny, so it's read here rather than on the loading thread),
+    /// Show a new scene (it's small, so it's read here rather than on the loading thread),
     /// with its model open for editing.
     fn start_empty(&mut self) {
         let (tx, rx) = channel();
-        let _ = tx.send(load_bytes(vox_write::empty_scene()));
+        let _ = tx.send(load_bytes(vox_write::new_scene()));
         self.loading = Some(Loading { path: PathBuf::from(UNTITLED), rx, started: Instant::now(), untitled: true });
         self.error = None;
         self.finish_loading();
@@ -424,6 +425,8 @@ impl MirrorApp {
                 // So are the sampling settings (bounces, MIS, TR-Shadow): what was last set
                 // stays, whatever the file says.
                 self.prefs.prefs.apply_sampling(&mut s);
+                // And the export sample count.
+                self.prefs.prefs.apply_output(&mut s);
                 self.settings = s;
                 self.untitled = untitled;
                 if !untitled {
