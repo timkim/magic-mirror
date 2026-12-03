@@ -202,7 +202,7 @@ fn duplicates_with_its_own_voxels_and_deletes() {
 }
 
 /// Objects copied out of one file go into another with their colours moved to other palette
-/// slots (the app picks the slots: `MirrorApp::place_asset`; this checks the pieces it uses).
+/// slots (the app picks the slots: `libstore::match_colours`, tested there; this checks the pieces it uses).
 #[test]
 fn copied_objects_paste_into_another_file_with_their_colours_remapped() {
     let (_, baker, _) = box_scene();
@@ -499,7 +499,7 @@ fn region_by_colour_or_connected() {
 /// says, and survives being copied out and pasted into an empty scene.
 #[test]
 fn library_assets_are_valid_and_survive_copy_and_paste() {
-    let dir = support::repo_root().join("public/library");
+    let dir = support::repo_root().join("rust/app/assets/library");
     let index: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap();
     let assets = index["assets"].as_array().unwrap();
     assert!(assets.len() >= 20, "{} assets", assets.len());

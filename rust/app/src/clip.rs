@@ -43,6 +43,9 @@ pub struct Clips {
     next: Area,
     /// Text to put on the system clipboard at the end of the frame.
     pub outgoing: Option<String>,
+    /// The file the copied objects came from: pasted into another file, their colours are
+    /// matched into its palette so they keep their look.
+    pub objects_from: Option<std::path::PathBuf>,
 }
 
 impl Clips {
@@ -171,6 +174,7 @@ impl MirrorApp {
         let frag = crate::objects::extract(&s.baker.file, &roots);
         let n = frag.roots.len();
         self.clips.objects = Some(frag);
+        self.clips.objects_from = Some(s.path.clone());
         self.clips.last = Some(Last::Objects);
         self.clips.outgoing = Some(format!("{n} Magic Mirror object{}", if n == 1 { "" } else { "s" }));
         self.say(format!("Copied {n} object{}: Ctrl+V pastes {} in the same place (into the open group)", if n == 1 { "" } else { "s" }, if n == 1 { "it" } else { "them" }));
@@ -195,16 +199,30 @@ impl MirrorApp {
         }
         let focus = self.editor.focus.clone();
         let Some(s) = &mut self.scene else { return };
-        let snap = self.editor.snapshot(&s.baker.file);
-        let new = crate::objects::insert(&mut s.baker.file, &focus, &frag);
+        // From another file: its colours go where they look the same (see libstore). In the
+        // file it was copied in, it keeps its colour indices, as it always has.
+        let mut frag = frag;
+        if self.clips.objects_from.as_ref() == Some(&s.path) {
+            frag.palette.clear();
+        }
+        let Some(done) = crate::libstore::insert_matched(&mut self.editor, &mut s.baker.file, &focus, &frag, [0; 3]) else { return };
+        let new = done.roots;
         if new.is_empty() {
             return;
         }
-        self.editor.commit_graph(snap, &s.baker.file);
+        s.frames = magic_prism::scene::animation_length(&s.baker.file);
+        if done.added > 0 {
+            self.palette_changed();
+        }
         self.editor.select_only(new.first().copied());
         self.editor.also = new[1..].to_vec();
         self.graph_changed(true);
-        self.say(format!("Pasted {} object{}: drag or use the arrow keys to move", new.len(), if new.len() == 1 { "" } else { "s" }));
+        let colours = match (done.added, done.nearest) {
+            (0, 0) => String::new(),
+            (a, 0) => format!(" ({a} colour{} added to the palette)", if a == 1 { "" } else { "s" }),
+            (_, n) => format!(" (the palette was full, so {n} colour{} use the nearest one)", if n == 1 { "" } else { "s" }),
+        };
+        self.say(format!("Pasted {} object{}{colours}: drag or use the arrow keys to move", new.len(), if new.len() == 1 { "" } else { "s" }));
     }
 
     // ---- Palette ----

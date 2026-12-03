@@ -21,6 +21,7 @@ mod farm;
 mod icons;
 mod bugs;
 mod library;
+mod libstore;
 mod log;
 mod objects;
 mod outliner;
