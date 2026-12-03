@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.13.0
+
+The render fitted to MagicaVoxel 0.99.7 against measured references: 52 scenes rendered in
+MagicaVoxel and saved by it with their cameras, scored with `npm run match`. The average
+difference across them went from 10.5 levels out of 255 to 2.5.
+
+- Atmosphere sky matches MagicaVoxel: deep blue grading to a pale horizon, a warm glow around a
+  low sun, deep blue shadows. The sky is lit by the sun alone (black with the sun off), and the
+  sun dims and reddens through the same air. Scenes using the atmosphere render with a stronger
+  sun and darker, bluer shadows than before.
+- Uniform sky shows and lights at MagicaVoxel's level, and the sun is 1.26× stronger with it.
+  The ground fades into the horizon over 20000 voxels (was 16000). Defaults: Rayleigh colour
+  45 / 104 / 255, atmosphere brightness 1.
+- Fog matches MagicaVoxel: endless uniform fog at 0.001 per voxel per unit of density, a glow
+  around the sun, no hard sun shadows, far ground dissolving into the fog, and much less noise.
+- Bloom matches MagicaVoxel: bright lamps glow in their own colour, Size adds a tight halo,
+  Aspect stretches the glow up to 16× across, and glow no longer wraps in from the frame edge.
+- Media densities are MagicaVoxel's: Absorb lets through colour ^ (density × voxels), Scatter is
+  density collisions per voxel in glass, blend and cloud alike, Emissive gives 0.8 × density ×
+  colour per voxel. A Cloud with no medium type is Absorb. These replace the 0.12.1 values,
+  which were fitted by eye.
+- Without TR-Shadow, glass, clouds and every other see-through voxel cast full sun shadows and
+  are not sunlit inside; with it, sunlight passes through tinted.
+- Glass with no roughness in the file is smooth (was 0.1, which blurred everything seen through
+  glass saved by MagicaVoxel), and has less grain: reflection and the view through are both
+  followed at the first glass surface.
+- Rotated models land exactly where MagicaVoxel puts them (they were one voxel off on flipped
+  axes).
+- New: `npm run match` (`tools/match-score.py`) scores every reference and writes side-by-side
+  sheets; `tools/media-probe.py` measures the media scenes cube by cube; the references and how
+  to make more are in `test-scenes/reference/match/`.
+- Not matched yet: subsurface (MagicaVoxel renders it as an opaque, sunlit solid at any density),
+  non-default Rayleigh and Mie densities, the sky at high elevations, and a sun below the horizon
+  (MagicaVoxel goes black).
+
 ## 0.12.1
 
 Media fitted side by side with MagicaVoxel 0.99.7 on media_test.vox.
