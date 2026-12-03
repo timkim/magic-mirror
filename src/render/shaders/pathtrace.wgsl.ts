@@ -194,7 +194,6 @@ fn traceBrick(ro: vec3f, rd: vec3f, inv: vec3f, bcell: vec3i, slot: u32, tStart:
 
 // ro is in grid space (world minus gridOrigin).
 fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
-  var h: Hit; h.hit = false; h.t = tLimit;
   let dims = vec3f(P.dims.xyz);
   let inv = safeInv(rd);
   let ta = (vec3f(0.0) - ro) * inv;
@@ -203,9 +202,22 @@ fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
   let tmax3 = max(ta, tb);
   let tEnter = max(max(tmin3.x, tmin3.y), max(tmin3.z, 0.0));
   let tExit = min(min(tmax3.x, tmax3.y), tmax3.z);
-  if (tEnter >= tExit || tEnter > tLimit) { return h; }
-
   let stepf = sign(rd);
+  // A ray inside glass or a cloud that reaches the edge of the grid has reached air: the material
+  // ends there like anywhere else (without this, voxels on the grid's outer faces never let the
+  // ray out, and showed as solid blocks in a thin cloud).
+  var edge: Hit; edge.hit = false; edge.t = tLimit;
+  if (inside != 0u) {
+    edge.id = 0u;
+    edge.t = max(tExit, 0.0);
+    if (tmax3.x <= tmax3.y && tmax3.x <= tmax3.z) { edge.n = vec3f(-stepf.x, 0.0, 0.0); }
+    else if (tmax3.y <= tmax3.z) { edge.n = vec3f(0.0, -stepf.y, 0.0); }
+    else { edge.n = vec3f(0.0, 0.0, -stepf.z); }
+    edge.hit = edge.t < tLimit;
+    if (!edge.hit) { edge.t = tLimit; }
+  }
+  if (tEnter >= tExit || tEnter > tLimit) { return edge; }
+
   let st = vec3i(stepf);
   var n = vec3f(0.0);
   if (tmin3.x >= tmin3.y && tmin3.x >= tmin3.z) { n = vec3f(-stepf.x, 0.0, 0.0); }
@@ -231,7 +243,7 @@ fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
     else if (tNext.y < tNext.z) { cell.y += st.y; t = tNext.y; tNext.y += tDelta.y; n = vec3f(0.0, -stepf.y, 0.0); }
     else { cell.z += st.z; t = tNext.z; tNext.z += tDelta.z; n = vec3f(0.0, 0.0, -stepf.z); }
   }
-  return h;
+  return edge;
 }
 
 // World-space scene query: voxels plus the optional ground plane.
@@ -241,7 +253,8 @@ fn traceScene(ro: vec3f, rd: vec3f, inside: u32) -> Hit {
   // (the bounce off it stays inside the cloud) instead of letting rays through to the sky.
   if (P.ground.w > 0.5 && rd.z < 0.0) {
     let tg = (P.gridOrigin.w - ro.z) / rd.z;
-    if (tg > 0.0 && (!h.hit || tg < h.t)) {
+    // The ground wins a tie with the grid's bottom edge (a cloud or glass resting on it).
+    if (tg > 0.0 && (!h.hit || tg < h.t + EPS)) {
       h.hit = true; h.t = tg; h.n = vec3f(0.0, 0.0, 1.0); h.id = GROUND_ID;
     }
   }
@@ -906,7 +919,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         // With MIS-Scatter the sun is also found by the scattered ray; weigh the two.
         let w = select(1.0, sunPdf * sunPdf / (sunPdf * sunPdf + ph * ph), flag(FLAG_MIS_SCATTER));
         neeValue = throughput * P.sunColor.rgb * ph * w;
-        neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
+        // Without MIS-Scatter MagicaVoxel finds the sun from inside a medium only by a scattered
+        // ray running into it, and past the first scattering that is indirect light: the sun's
+        // radiance is cut to the Energy limit, which leaves next to nothing of it. So a cloud is
+        // lit by sunlight scattered once, and by the sky (fitted on the TR-Shadow references:
+        // Tim's cloud with and without MIS-Scatter, media-glass-scatter-trshadow).
+        if (!flag(FLAG_MIS_SCATTER) && !cameraPath && energy > 0.0) {
+          neeValue = min(throughput * sunL, vec3f(energy)) * ph / sunPdf;
+          // So little is left that most of these shadow rays aren't worth tracing: follow a few,
+          // weighted up (the same picture on average, and a deep cloud renders much faster).
+          let keep = clamp(max(neeValue.r, max(neeValue.g, neeValue.b)) * 200.0, 0.05, 1.0);
+          neeValue = select(vec3f(0.0), neeValue / keep, rand() < keep);
+        }
+        if (max(neeValue.r, max(neeValue.g, neeValue.b)) > 0.0) {
+          neeOrigin = p; neeDir = l; neeInside = inside; neePending = true;
+        }
       }
       let prevDir = rd;
       ro = p;
