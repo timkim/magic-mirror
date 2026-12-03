@@ -38,6 +38,7 @@ mod turn;
 mod sidecar;
 mod update;
 mod view;
+mod folds;
 mod brush;
 mod selection;
 #[cfg(test)]

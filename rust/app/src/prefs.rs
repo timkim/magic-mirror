@@ -1,7 +1,9 @@
 //! What Magic Mirror remembers between runs, in `preferences.json` in its data folder (next to
 //! library-folder.txt): which columns are folded, Model or Render view, the view toolbar's
 //! switches, the farm's addresses and folder, the window's size and place, the folders the file
-//! dialogs were last used in and the files opened lately.
+//! dialogs were last used in and the files opened lately, which sections of the columns are
+//! open (folds.rs) and the sampling settings (bounces and the MIS / TR-Shadow switches), which
+//! are the app's and not each scene's.
 //!
 //! The file is read key by key: a key that's missing or of the wrong kind (an older or newer
 //! version, a hand edit, a half-written file) keeps its default and nothing else is lost; a file
@@ -22,6 +24,15 @@ pub const VIEW_OPTIONS: [(&str, &str, bool); 6] =
 
 /// The columns that fold, in the order of `Prefs::folded`.
 pub const FOLDS: [&str; 6] = ["assistant", "left", "tools", "right", "rail", "timeline"];
+
+/// The sampling switches that are the app's own: the key here, the setting it is, and what a
+/// fresh install starts with. (Not the renderer's fallbacks, which stay MagicaVoxel's: these are
+/// what Tim always renders with.)
+pub const SAMPLING_FLAGS: [(&str, &str, bool); 3] = [("misReflect", "rt.misReflect", true), ("misScatter", "rt.misScatter", true), ("trShadow", "rt.trShadow", true)];
+
+/// The bounce numbers that are the app's own: key, setting, fresh-install value, and the
+/// largest value the panel allows (schema.rs BOUNCE).
+pub const SAMPLING_NUMBERS: [(&str, &str, f64, f64); 4] = [("diffuse", "rt.diffuse", 10.0, 16.0), ("specular", "rt.specular", 10.0, 32.0), ("scatter", "rt.scatter", 10.0, 32.0), ("energy", "rt.energy", 3.0, 64.0)];
 
 /// How many recent files are kept.
 pub const RECENT: usize = 10;
@@ -87,6 +98,13 @@ pub struct Prefs {
     pub recent: Vec<String>,
     /// Keys from the file that this version doesn't know, kept as they were.
     pub other: Map<String, Value>,
+    /// Which sections of the columns are open, by title (folds.rs). One that has never been
+    /// drawn isn't here and gets its own default.
+    pub sections: std::collections::BTreeMap<String, bool>,
+    /// MIS-Reflect, MIS-Scatter and TR-Shadow, in the order of `SAMPLING_FLAGS`.
+    pub sampling_flags: [bool; 3],
+    /// Diffuse, Specular and Scatter bounces and Energy, in the order of `SAMPLING_NUMBERS`.
+    pub sampling_numbers: [f64; 4],
 }
 
 impl Default for Prefs {
@@ -100,11 +118,14 @@ impl Default for Prefs {
             folders: vec![],
             recent: vec![],
             other: Map::new(),
+            sections: Default::default(),
+            sampling_flags: SAMPLING_FLAGS.map(|o| o.2),
+            sampling_numbers: SAMPLING_NUMBERS.map(|o| o.2),
         }
     }
 }
 
-const KNOWN: [&str; 8] = ["version", "view", "folded", "viewOptions", "farm", "window", "folders", "recent"];
+const KNOWN: [&str; 10] = ["version", "view", "folded", "viewOptions", "farm", "window", "folders", "recent", "sections", "sampling"];
 
 fn pair(v: &Value) -> Option<[f32; 2]> {
     let a = v.as_array()?;
@@ -175,6 +196,23 @@ impl Prefs {
                 }
             }
         }
+        if let Some(Value::Object(f)) = root.get("sections") {
+            for (k, v) in f {
+                if let Some(b) = v.as_bool().filter(|_| !k.is_empty() && k.len() < 200) {
+                    p.sections.insert(k.clone(), b);
+                }
+            }
+        }
+        for (i, (name, _, _)) in SAMPLING_FLAGS.iter().enumerate() {
+            if let Some(b) = root.get("sampling").and_then(|f| f.get(name)).and_then(Value::as_bool) {
+                p.sampling_flags[i] = b;
+            }
+        }
+        for (i, (name, _, _, max)) in SAMPLING_NUMBERS.iter().enumerate() {
+            if let Some(n) = root.get("sampling").and_then(|f| f.get(name)).and_then(Value::as_f64).filter(|n| (0.0..=*max).contains(n)) {
+                p.sampling_numbers[i] = n;
+            }
+        }
         for (k, v) in root {
             if !KNOWN.contains(&k.as_str()) {
                 p.other.insert(k, v);
@@ -201,6 +239,10 @@ impl Prefs {
         root.insert("window".into(), Value::Object(win));
         root.insert("folders".into(), Value::Object(self.folders.iter().map(|(k, v)| (k.clone(), json!(v))).collect()));
         root.insert("recent".into(), json!(self.recent));
+        root.insert("sections".into(), Value::Object(self.sections.iter().map(|(k, v)| (k.clone(), json!(v))).collect()));
+        let flags = SAMPLING_FLAGS.iter().enumerate().map(|(i, o)| (o.0.to_string(), json!(self.sampling_flags[i])));
+        let numbers = SAMPLING_NUMBERS.iter().enumerate().map(|(i, o)| (o.0.to_string(), json!(self.sampling_numbers[i])));
+        root.insert("sampling".into(), Value::Object(flags.chain(numbers).collect()));
         Value::Object(root)
     }
 
@@ -279,6 +321,31 @@ impl Prefs {
         for (i, (_, key, _)) in VIEW_OPTIONS.iter().enumerate() {
             s.set(key, json!(self.view_options[i]));
         }
+    }
+}
+
+impl Prefs {
+    /// Put the remembered sampling settings into a set of settings (when the app starts and
+    /// over every opened file's own: they are the app's, not the scene's).
+    pub fn apply_sampling(&self, s: &mut magic_prism::settings::Snapshot) {
+        for (i, (_, key, _)) in SAMPLING_FLAGS.iter().enumerate() {
+            s.set(key, json!(self.sampling_flags[i]));
+        }
+        for (i, (_, key, _, _)) in SAMPLING_NUMBERS.iter().enumerate() {
+            s.set(key, json!(self.sampling_numbers[i]));
+        }
+    }
+
+    /// Take the sampling settings as they are now. True if that changed any.
+    pub fn take_sampling(&mut self, s: &magic_prism::settings::Snapshot) -> bool {
+        let mut changed = false;
+        for (i, (_, key, default)) in SAMPLING_FLAGS.iter().enumerate() {
+            changed |= put(&mut self.sampling_flags[i], s.boolean(key, *default));
+        }
+        for (i, (_, key, default, max)) in SAMPLING_NUMBERS.iter().enumerate() {
+            changed |= put(&mut self.sampling_numbers[i], s.num(key, *default).clamp(0.0, *max));
+        }
+        changed
     }
 }
 
@@ -417,6 +484,7 @@ impl MirrorApp {
         let [assistant, left, tools, right, rail, timeline] = p.folded;
         self.folded = crate::app::Folded { assistant, left, tools, right, rail, timeline };
         p.apply_view_options(&mut self.settings);
+        p.apply_sampling(&mut self.settings);
         self.farm.restore(&p.farm.url, &p.farm.worker, p.farm.port, Path::new(&p.farm.out));
     }
 
@@ -430,6 +498,10 @@ impl MirrorApp {
         changed |= put(&mut p.folded, [f.assistant, f.left, f.tools, f.right, f.rail, f.timeline]);
         for (i, (_, key, default)) in VIEW_OPTIONS.iter().enumerate() {
             changed |= put(&mut p.view_options[i], self.settings.boolean(key, *default));
+        }
+        changed |= p.take_sampling(&self.settings);
+        if let Some(sections) = crate::folds::changes(ctx) {
+            changed |= put(&mut p.sections, sections);
         }
         let (url, worker, port, out) = self.farm.remembered();
         changed |= put_text(&mut p.farm.url, url.trim());
@@ -532,6 +604,9 @@ mod tests {
             view_options: [false, true, false, true, true, true],
             farm: FarmPrefs { url: "http://192.168.1.20:9000".into(), worker: "attic".into(), port: 9000, out: "D:\\farm out".into() },
             window: Window { size: [1600.0, 1000.0], pos: Some([40.0, 30.0]), maximised: true, monitor: Some([2560.0, 1440.0]) },
+            sections: [("Library".to_string(), true), ("Sampling".to_string(), true), ("Outliner".to_string(), false)].into(),
+            sampling_flags: [true, false, true],
+            sampling_numbers: [4.0, 12.0, 7.0, 0.5],
             ..Default::default()
         };
         p.set_folder("open", "C:\\scenes");
@@ -733,5 +808,77 @@ mod tests {
         bad.touch();
         assert_eq!(bad.flush(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn section_folds_are_kept_by_title() {
+        let p = Prefs::parse(&sample().to_json().to_string(), Prefs::default());
+        assert_eq!(p.sections.get("Library"), Some(&true));
+        assert_eq!(p.sections.get("Sampling"), Some(&true));
+        assert_eq!(p.sections.get("Outliner"), Some(&false));
+        // A section this file doesn't name has no entry (it gets its own default); a value of
+        // the wrong kind is skipped and the rest are read.
+        let p = Prefs::parse(r#"{ "sections": { "Library": true, "Sun": "yes", "Image": false } }"#, Prefs::default());
+        assert_eq!(p.sections, [("Library".to_string(), true), ("Image".to_string(), false)].into());
+        // A file from 0.14.0 (no "sections"): none, and everything else as it was.
+        assert!(Prefs::parse(r#"{ "view": "render" }"#, Prefs::default()).sections.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_install_samples_the_way_tim_renders() {
+        let p = Prefs::default();
+        let mut s = magic_prism::settings::Snapshot(Default::default());
+        p.apply_sampling(&mut s);
+        for k in ["rt.misReflect", "rt.misScatter", "rt.trShadow"] {
+            assert!(s.boolean(k, false), "{k}");
+        }
+        assert_eq!([s.num("rt.diffuse", 0.0), s.num("rt.specular", 0.0), s.num("rt.scatter", 0.0), s.num("rt.energy", 0.0)], [10.0, 10.0, 10.0, 3.0]);
+        // The schema (what the panel and a settings list start from) says the same.
+        let d = crate::schema::defaults();
+        for (_, key, v) in SAMPLING_FLAGS {
+            assert_eq!(d.boolean(key, !v), v, "{key}");
+        }
+        for (_, key, v, max) in SAMPLING_NUMBERS {
+            assert_eq!(d.num(key, -1.0), v, "{key}");
+            let field = crate::schema::BOUNCE.fields.iter().find(|f| f.key == key).unwrap();
+            assert!(matches!(field.kind, crate::schema::Kind::Num { max: m, .. } if m == max), "{key}");
+        }
+    }
+
+    #[test]
+    fn sampling_is_the_apps_and_what_was_last_set_wins() {
+        // The user turns MIS-Scatter off and sets Diffuse to 4: remembered.
+        let mut p = Prefs::default();
+        let mut s = crate::schema::defaults();
+        assert!(!p.take_sampling(&s));
+        s.set("rt.misScatter", json!(false));
+        s.set("rt.diffuse", json!(4.0));
+        assert!(p.take_sampling(&s));
+        assert!(!p.take_sampling(&s));
+        // Saved, and read back the next time the app starts.
+        let back = Prefs::parse(&p.to_json().to_string(), Prefs::default());
+        assert_eq!(back.sampling_flags, [true, false, true]);
+        assert_eq!(back.sampling_numbers, [4.0, 10.0, 10.0, 3.0]);
+        // Opening a file that says otherwise (as finish_loading does: defaults, then the file's
+        // own settings, then the app's) leaves them as the user set them.
+        let mut opened = crate::schema::defaults();
+        for (k, v) in [("rt.diffuse", json!(2.0)), ("rt.specular", json!(5.0)), ("rt.misScatter", json!(true)), ("rt.trShadow", json!(false)), ("rt.energy", json!(8.0))] {
+            opened.set(k, v);
+        }
+        back.apply_sampling(&mut opened);
+        assert_eq!([opened.num("rt.diffuse", 0.0), opened.num("rt.specular", 0.0), opened.num("rt.scatter", 0.0), opened.num("rt.energy", 0.0)], [4.0, 10.0, 10.0, 3.0]);
+        assert_eq!([opened.boolean("rt.misReflect", false), opened.boolean("rt.misScatter", true), opened.boolean("rt.trShadow", false)], [true, false, true]);
+        // The other Sample switches are still the file's.
+        assert!(opened.boolean("rt.shadow", false));
+    }
+
+    #[test]
+    fn sampling_falls_back_value_by_value() {
+        let p = Prefs::parse(r#"{ "sampling": { "misReflect": false, "trShadow": 1, "diffuse": 6, "specular": -3, "scatter": 900, "energy": "lots" } }"#, Prefs::default());
+        assert_eq!(p.sampling_flags, [false, true, true]);
+        assert_eq!(p.sampling_numbers, [6.0, 10.0, 10.0, 3.0]);
+        // A file from 0.14.0 has no "sampling": the fresh-install values.
+        let p = Prefs::parse(r#"{ "view": "render" }"#, Prefs::default());
+        assert_eq!((p.sampling_flags, p.sampling_numbers), ([true; 3], [10.0, 10.0, 10.0, 3.0]));
     }
 }

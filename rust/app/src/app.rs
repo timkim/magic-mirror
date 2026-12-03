@@ -292,6 +292,7 @@ impl MirrorApp {
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply(render);
+        crate::folds::seed(&cc.egui_ctx, &app.prefs.prefs.sections);
         match path {
             Some(p) => app.open(PathBuf::from(p)),
             // No file given: an empty scene to build in, rather than a blank view.
@@ -413,6 +414,9 @@ impl MirrorApp {
                 }
                 // The view toolbar's switches are the app's, not the scene's.
                 self.prefs.prefs.apply_view_options(&mut s);
+                // So are the sampling settings (bounces, MIS, TR-Shadow): what was last set
+                // stays, whatever the file says.
+                self.prefs.prefs.apply_sampling(&mut s);
                 self.settings = s;
                 self.untitled = untitled;
                 if !untitled {

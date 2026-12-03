@@ -636,6 +636,8 @@ fn schema_defaults_match_the_renderer_fallbacks() {
             }
         }
         match defaults.0.get(&r.key) {
+            // The app's own sampling preferences start differently on purpose (see below).
+            Some(d) if app_sampling_defaults().iter().any(|(k, v)| *k == r.key && same(d, v)) => {}
             Some(d) if !same(d, fallback) => problems.push(format!("{}: app default {} but renderer fallback {} ({})", r.key, d, fallback, r.place)),
             Some(_) => {}
             None if RENDERER_ONLY.contains(&r.key.as_str()) => {}
@@ -648,6 +650,19 @@ fn schema_defaults_match_the_renderer_fallbacks() {
         }
     }
     assert!(problems.is_empty(), "setting defaults disagree:\n  {}", problems.join("\n  "));
+}
+
+/// Exempt from the guard above, on purpose (0.14.1): the bounce counts and the MIS-Reflect,
+/// MIS-Scatter and TR-Shadow switches are app preferences (prefs.rs), remembered between runs
+/// and kept across files, and a fresh install starts with what Tim always renders with rather
+/// than MagicaVoxel's. The renderer crate keeps MagicaVoxel's fallbacks (`prism render` and
+/// tools/match-score.py pass their own settings), and the app always sends all of these
+/// explicitly to the renderer, the exports and the farm, so the two never mix. Only these exact
+/// values are exempt: any other difference still fails. (rt.energy, the seventh preference, is
+/// 3 on both sides.)
+fn app_sampling_defaults() -> [(&'static str, serde_json::Value); 6] {
+    use serde_json::json;
+    [("rt.diffuse", json!(10.0)), ("rt.specular", json!(10.0)), ("rt.scatter", json!(10.0)), ("rt.misReflect", json!(true)), ("rt.misScatter", json!(true)), ("rt.trShadow", json!(true))]
 }
 
 /// The app's own code reads settings with fallbacks too; where the schema has the key, a
