@@ -308,6 +308,10 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// H.264 in yuv420p needs even sizes: an odd side gets one black pixel added (a no-op for even
+/// sizes), so any output size makes a video. The PNG frames stay exact.
+const EVEN_SIZE: [&str; 2] = ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"];
+
 fn has_ffmpeg() -> bool {
     quiet_command("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
@@ -322,6 +326,7 @@ pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32) -> Result<Pat
     let ok = quiet_command("ffmpeg")
         .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
         .arg(dir.join(format!("{name}_%04d.png")))
+        .args(EVEN_SIZE)
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])
         .arg(&video)
         .status()
@@ -345,6 +350,7 @@ fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
     let ok = quiet_command("ffmpeg")
         .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
         .arg(dir.join(format!("{name}_%04d.png")))
+        .args(EVEN_SIZE)
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])
         .arg(dir.join(&video))
         .status()
@@ -569,6 +575,25 @@ mod tests {
             hdr: None,
         });
         id
+    }
+
+    /// Any output size makes a video: odd sides are padded to even for H.264 (skipped without
+    /// ffmpeg).
+    #[test]
+    fn stitches_odd_sized_frames() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("prism-stitch-odd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in 0..3u8 {
+            let px: Vec<u8> = (0..17 * 9).flat_map(|i| [f * 80, (i % 255) as u8, 40, 255]).collect();
+            std::fs::write(dir.join(format!("odd_{f:04}.png")), crate::renderer::encode_png(17, 9, &px).unwrap()).unwrap();
+        }
+        let video = stitch_frames(&dir, "odd", 30.0, 0).unwrap();
+        assert!(std::fs::metadata(&video).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

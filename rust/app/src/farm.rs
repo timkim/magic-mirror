@@ -33,7 +33,6 @@ pub struct Farm {
     first: i32,
     last: i32,
     samples: u32,
-    scale: f64,
     worker: Option<Worker>,
     log: Arc<Mutex<VecDeque<String>>>,
     status: Arc<Mutex<Result<Value, String>>>,
@@ -77,7 +76,6 @@ impl Farm {
             first: 0,
             last: 0,
             samples: 256,
-            scale: 1.0,
             worker: None,
             log: Default::default(),
             status: Arc::new(Mutex::new(Err("not checked yet".into()))),
@@ -148,11 +146,11 @@ impl Farm {
 
     /// Send a job (for the assistant).
     #[allow(clippy::too_many_arguments)]
-    pub fn send_job(&mut self, name: &str, vox: &[u8], settings: &Snapshot, first: i32, last: i32, samples: u32, scale: f64, hdr: Option<Vec<u8>>) {
-        let (f, l, sm, sc) = (self.first, self.last, self.samples, self.scale);
-        (self.first, self.last, self.samples, self.scale) = (first, last.max(first), samples.max(1), scale);
+    pub fn send_job(&mut self, name: &str, vox: &[u8], settings: &Snapshot, first: i32, last: i32, samples: u32, hdr: Option<Vec<u8>>) {
+        let (f, l, sm) = (self.first, self.last, self.samples);
+        (self.first, self.last, self.samples) = (first, last.max(first), samples.max(1));
         self.send(&JobScene { name, vox, settings, last_frame: last, hdr: hdr.as_deref() });
-        (self.first, self.last, self.samples, self.scale) = (f, l, sm, sc);
+        (self.first, self.last, self.samples) = (f, l, sm);
     }
 
     fn send(&mut self, scene: &JobScene) {
@@ -162,7 +160,8 @@ impl Farm {
             "firstFrame": self.first,
             "lastFrame": self.last.max(self.first),
             "samples": self.samples,
-            "scale": self.scale,
+            // Always the full output size (out.resolution in the settings).
+            "scale": 1.0,
             "settings": Value::Object(scene.settings.0.clone()),
             "hasHdr": scene.hdr.is_some(),
         });
@@ -324,13 +323,13 @@ impl Farm {
             ui.label(theme::dim("Samples"));
             ui.add(egui::DragValue::new(&mut self.samples).range(1..=100_000));
             ui.end_row();
-            ui.label(theme::dim("Size"));
-            egui::ComboBox::from_id_salt("farm-scale").selected_text(format!("{:.0}%", self.scale * 100.0)).show_ui(ui, |ui| {
-                for k in [0.25, 0.5, 1.0, 2.0] {
-                    ui.selectable_value(&mut self.scale, k, format!("{:.0}%", k * 100.0));
-                }
-            });
-            ui.end_row();
+            if let Some(sc) = &scene {
+                // As output_size reads it at full size (its fallback for text that isn't a size).
+                let (w, h) = crate::units::parse_size(&sc.settings.string("out.resolution", "1080x1920")).unwrap_or((1920, 1080));
+                ui.label(theme::dim("Size"));
+                ui.label(theme::dim(format!("{w} × {h} (the output size)")));
+                ui.end_row();
+            }
         });
         let ready = scene.is_some() && self.sending.is_none();
         if ui.add_enabled(ready, egui::Button::new("Send to farm")).clicked() {

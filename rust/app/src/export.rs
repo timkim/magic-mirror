@@ -35,11 +35,12 @@ pub struct Export {
 pub type Finished = Result<(String, PathBuf), String>;
 
 impl Export {
-    pub fn start(vox: Vec<u8>, mut settings: Snapshot, hdr: Option<Vec<u8>>, target: Target, samples: u32, scale: f64) -> Export {
+    /// Render at the full output size (`out.resolution`), whatever the preview scale.
+    pub fn start(vox: Vec<u8>, mut settings: Snapshot, hdr: Option<Vec<u8>>, target: Target, samples: u32) -> Export {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let c = cancel.clone();
-        settings.set("out.previewScale", json!(scale));
+        settings.set("out.previewScale", json!(1.0));
         std::thread::spawn(move || {
             let run = || -> Result<Option<(String, PathBuf)>, String> {
                 let (first, last) = match &target {
@@ -141,15 +142,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = crate::schema::defaults();
+        // A small custom size of odd sides (exports are always at the full output size, and
+        // the preview scale doesn't shrink them).
+        s.set("out.resolution", json!("107x191"));
+        s.set("out.previewScale", json!(0.25));
         // Camera keys make the frames differ.
         s.set("cam.keys", json!(json!([{ "frame": 0, "target": [0, 0, 0], "yaw": 0, "pitch": 30, "distance": 90, "fov": 45, "orthoSize": 100 }, { "frame": 2, "target": [0, 0, 0], "yaw": 90, "pitch": 30, "distance": 90, "fov": 45, "orthoSize": 100 }]).to_string()));
-        let r = wait(Export::start(vox.clone(), Snapshot(s.0.clone()), None, Target::Animation { dir: dir.clone(), name: "t".into(), first: 0, last: 2 }, 4, 0.1));
+        let r = wait(Export::start(vox.clone(), Snapshot(s.0.clone()), None, Target::Animation { dir: dir.clone(), name: "t".into(), first: 0, last: 2 }, 4));
         assert!(r.is_ok(), "{r:?}");
         let a = std::fs::read(dir.join("t_0000.png")).unwrap();
         let b = std::fs::read(dir.join("t_0002.png")).unwrap();
         assert!(a != b, "camera keys should change the frames");
+        // PNG width and height (IHDR) are the output size.
+        assert_eq!((u32::from_be_bytes(a[16..20].try_into().unwrap()), u32::from_be_bytes(a[20..24].try_into().unwrap())), (107, 191));
         let still = dir.join("still.png");
-        assert!(wait(Export::start(vox, Snapshot(s.0), None, Target::Image(still.clone()), 4, 0.1)).is_ok());
+        assert!(wait(Export::start(vox, Snapshot(s.0), None, Target::Image(still.clone()), 4)).is_ok());
         assert!(std::fs::metadata(still).unwrap().len() > 1000);
     }
 }

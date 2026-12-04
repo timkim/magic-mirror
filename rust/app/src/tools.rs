@@ -19,7 +19,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
 - To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (the lowest z of the scene; 0 in a new scene). To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
-- Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
+- Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
 - Every scene change is one undoable step. Keep replies short: say what you changed.
 
@@ -38,7 +38,7 @@ fn int(d: &str) -> Value {
 
 pub fn defs() -> Value {
     json!([
-        { "name": "get_app_log", "description": "For debugging: the app's state right now (version, GPU, file, view, frame, camera live and keyed, camera slots, selection, editing, Model and Render view sizes, output final/preview/export sizes, export state) and the last lines of its log (files opened and saved, exports with the camera they used, messages, errors; with verbose on also frame changes, camera moves, key edits and tool calls). Use it first when the user reports something wrong.", "inputSchema": { "type": "object", "properties": { "lines": { "type": "integer", "description": "How many log lines (default 150)" }, "verbose": { "type": "boolean", "description": "Turn verbose logging on or off from now on" } } } },
+        { "name": "get_app_log", "description": "For debugging: the app's state right now (version, GPU, file, view, frame, camera live and keyed, camera slots, selection, editing, Model and Render view sizes, output final and preview sizes, export state) and the last lines of its log (files opened and saved, exports with the camera they used, messages, errors; with verbose on also frame changes, camera moves, key edits and tool calls). Use it first when the user reports something wrong.", "inputSchema": { "type": "object", "properties": { "lines": { "type": "integer", "description": "How many log lines (default 150)" }, "verbose": { "type": "boolean", "description": "Turn verbose logging on or off from now on" } } } },
         { "name": "report_bug", "description": "File a bug report: writes a Markdown report with the title, what happened, what was expected and the steps, plus the app's state, the last log lines and a picture of the view, into the bug folder, and adds it to the bug list. Use the user's words for what happened and expected; put your own reading of the state and log in notes, marked as a guess where it is one. Returns the report's path.", "inputSchema": { "type": "object", "properties": { "title": { "type": "string", "description": "Short: what's wrong, e.g. 'Camera ignores keys after orbiting'" }, "what_happened": { "type": "string" }, "expected": { "type": "string" }, "steps": { "type": "array", "items": { "type": "string" }, "description": "Steps to make it happen again, one per item" }, "notes": { "type": "string", "description": "What the state and log show, and your guesses (marked)" }, "log_lines": { "type": "integer", "description": "Log lines to include (default 300)" }, "picture": { "type": "boolean", "description": "Include a picture of the view (default true)" } }, "required": ["title", "what_happened"] } },
         { "name": "list_bugs", "description": "The bug reports filed so far (the bug list: one line each with date, version, who filed it, title and whether it's ticked off as fixed) and the folder they're in.", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "get_scene", "description": "Short summary of the open scene: counts, bounds, ground height, animation, layers, the top-level objects and groups, palette colours in use, unused palette slots, camera and current frame. Big scenes have thousands of objects: page through them with list_objects.", "inputSchema": { "type": "object", "properties": {} } },
@@ -64,7 +64,7 @@ pub fn defs() -> Value {
         { "name": "set_palette", "description": "Set palette colours: [{index (1-255), hex \"#rrggbb\"}].", "inputSchema": { "type": "object", "properties": { "colors": { "type": "array", "items": { "type": "object", "properties": { "index": { "type": "integer" }, "hex": { "type": "string" } }, "required": ["index", "hex"] } } }, "required": ["colors"] } },
         { "name": "set_material", "description": "Set a palette index's material. type: diffuse, metal, glass, emit, blend, media. properties (0-1 unless noted): metal: metal, rough, sp (specular); glass: trans, rough, ri (refractive index 1-3), d (absorption); emit: emit, flux (0-4); blend: trans, rough, metal, ri, d; media: d (density), g.", "inputSchema": { "type": "object", "properties": { "index": int("Palette index 1-255"), "type": { "type": "string", "enum": ["diffuse", "metal", "glass", "emit", "blend", "media"] }, "properties": { "type": "object", "additionalProperties": { "type": "number" } } }, "required": ["index", "type"] } },
         { "name": "list_settings", "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range. Optional group filter, e.g. \"cam\".", "inputSchema": { "type": "object", "properties": { "group": { "type": "string" } } } },
-        { "name": "set_settings", "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1.", "inputSchema": { "type": "object", "properties": { "values": { "type": "object" } }, "required": ["values"] } },
+        { "name": "set_settings", "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1. post.exposure is MagicaVoxel's exposure (1 = as rendered, 2 = twice as bright). out.resolution is a preset or any \"WIDTHxHEIGHT\", e.g. \"1500x1000\".", "inputSchema": { "type": "object", "properties": { "values": { "type": "object" } }, "required": ["values"] } },
         { "name": "set_lights", "description": "Replace the scene's lights (Magic Mirror's Lights layer; saved next to the .vox, not inside it). They have no body and only show in the Render view. Each light: name, kind (point, sphere, spot, directional, area), on, position [x,y,z] (world voxels), yaw / pitch / roll in degrees (pitch 90 = shining straight down; roll only matters for area lights), color [r,g,b] 0-1, intensity (point/sphere/spot: brightness on a surface 30 voxels away; area: the same for a 10 x 10 light; directional: like the sun's), radius (sphere radius, or a directional light's size in degrees), cone (spot's full angle) and softness (0-1, how much of the cone fades), size [w,h] (area). Leave out what you don't need. aim_at [x,y,z] on a light points it there. keys animates properties: {property: [{frame, value: [numbers], ease?}]} where property is on [0 or 1], position [x,y,z], rotation [yaw,pitch,roll], intensity [v], color [r,g,b], radius [v], cone [deg], softness [v] or size [w,h]; ease is linear (default), smooth, in, out or hold. A keyed property ignores its plain field. layer_on switches the whole layer. Returns the lights as stored.", "inputSchema": { "type": "object", "properties": { "lights": { "type": "array", "items": { "type": "object" } }, "layer_on": { "type": "boolean" } } } },
         { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (how it moves from this key to the next: \"smooth\" default, \"linear\", \"in\", \"out\" or \"hold\"). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the last frame of the timeline.",
           "inputSchema": { "type": "object", "properties": { "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "target": vec3("Point the camera orbits and looks at"), "yaw": { "type": "number" }, "pitch": { "type": "number" }, "roll": { "type": "number", "description": "Tilt in degrees, positive counter-clockwise (as MagicaVoxel)" }, "distance": { "type": "number" }, "fov": { "type": "number" }, "ortho_size": { "type": "number" }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["frame"] } }, "replace": { "type": "boolean" }, "end_frame": { "type": "integer" } }, "required": ["keyframes"] } },
@@ -76,7 +76,7 @@ pub fn defs() -> Value {
         { "name": "undo", "description": "Undo the last steps (default 1).", "inputSchema": { "type": "object", "properties": { "steps": { "type": "integer" } } } },
         { "name": "save_vox", "description": "Save the scene to its .vox file (like Ctrl+S in the app).", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "farm_status", "description": "Progress of Magic Prism render farm jobs (frames done, frames rendering, average time per frame, video ready) and which worker PCs are online.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation, 256 samples, full output size. The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" }, "scale": { "type": "number" } } } }
+        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation, 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" } } } }
     ])
 }
 
@@ -499,8 +499,11 @@ impl MirrorApp {
                             schema::Kind::Bool => json!("true/false"),
                             schema::Kind::Color => json!("[r, g, b] 0-1"),
                             schema::Kind::Vec3 { .. } => json!("[x, y, z]"),
+                            schema::Kind::Size(o) => json!({ "presets": o.iter().map(|x| x.0).collect::<Vec<_>>(), "custom": format!("any \"WIDTHxHEIGHT\", {} to {} pixels a side", crate::units::MIN_SIDE, crate::units::max_side()) }),
                         };
-                        out.push(json!({ "key": f.key, "label": f.label, "group": g.title, "value": self.settings.0.get(f.key).cloned().unwrap_or((f.default)()), "range": range, "help": f.help }));
+                        // In the user's terms (exposure as MagicaVoxel's multiplier).
+                        let value = crate::units::shown(f.key, &self.settings.0.get(f.key).cloned().unwrap_or((f.default)()));
+                        out.push(json!({ "key": f.key, "label": f.label, "group": g.title, "value": value, "range": range, "help": f.help }));
                     }
                 }
                 Ok(text(Value::Array(out)))
@@ -629,7 +632,7 @@ impl MirrorApp {
                 let first = a["first_frame"].as_i64().unwrap_or(0) as i32;
                 let last = a["last_frame"].as_i64().map(|v| v as i32).unwrap_or(end);
                 let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
-                self.farm.send_job(&s.name, &s.bytes, &self.settings, first, last, a["samples"].as_u64().unwrap_or(256) as u32, a["scale"].as_f64().unwrap_or(1.0), hdr);
+                self.farm.send_job(&s.name, &s.bytes, &self.settings, first, last, a["samples"].as_u64().unwrap_or(256) as u32, hdr);
                 Ok(text(format!("Sending frames {first}-{last} to {}; check farm_status", self.farm.url())))
             }
             _ => Err(format!("Unknown tool {name}")),
@@ -776,9 +779,8 @@ impl MirrorApp {
             "output": {
                 "final_size": size_at(1.0),
                 "preview_size": size_at(st.num("out.previewScale", 0.5)),
-                "export_size": size_at(self.export_scale),
-                "resolution_setting": st.string("out.resolution", ""), "preview_scale": st.num("out.previewScale", 0.5), "export_scale": self.export_scale, "export_samples": st.num("anim.exportSamples", 256.0),
-                "note": "final_size is the image's full size; the Render view shows preview_size; Save image and Render animation write export_size.",
+                "resolution_setting": st.string("out.resolution", ""), "preview_scale": st.num("out.previewScale", 0.5), "export_samples": st.num("anim.exportSamples", 256.0),
+                "note": "final_size is the image's full size; the Render view shows preview_size; Save image, Render animation and the farm write final_size.",
             },
             "exporting": self.export.is_some(),
             "last_export": self.exported.as_ref().map(|p| p.display().to_string()),
@@ -1085,15 +1087,24 @@ impl SceneTools<'_> {
                 Ok(text(format!("Set {n} colours")))
             }
             "set_settings" => {
-                let values = a["values"].as_object().ok_or("values needed")?;
+                let given = a["values"].as_object().ok_or("values needed")?;
+                // In the user's terms (exposure as MagicaVoxel's multiplier, sizes as text):
+                // all checked before any is set.
+                let mut values = serde_json::Map::new();
+                let mut notes = vec![];
+                for (k, v) in given {
+                    let (v, note) = crate::units::from_user(k, v)?;
+                    values.insert(k.clone(), v);
+                    notes.extend(note);
+                }
                 let before: crate::edit::SettingValues = values.keys().map(|k| (k.clone(), self.settings.0.get(k).cloned())).collect();
-                for (k, v) in values {
+                for (k, v) in &values {
                     self.settings.set(k, v.clone());
                 }
                 self.editor.push_settings(before, values.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect());
                 fx.changed = true;
                 fx.image = true;
-                Ok(text(format!("Set {} settings", values.len())))
+                Ok(text(format!("Set {} settings{}", values.len(), notes.iter().map(|n| format!(". {n}")).collect::<String>())))
             }
             "set_camera_keyframes" => {
                 let replace = a["replace"].as_bool().unwrap_or(true);
@@ -1521,5 +1532,23 @@ mod tests {
         assert_eq!(frames[0].translation, [0, 0, 0]);
         assert_eq!(crate::edit::name_of(&b.baker.file, 2), "seed");
         assert_eq!(b.baker.file.models.len(), 1);
+    }
+
+    /// set_settings takes exposure in MagicaVoxel's numbers and any output size, and keeps the
+    /// setting in stops; a value it can't use sets nothing.
+    #[test]
+    fn set_settings_takes_magicavoxels_exposure_and_any_size() {
+        let mut b = Bench::new();
+        b.ok("set_settings", json!({ "values": { "post.exposure": 2, "out.resolution": "1500 x 1000" } }));
+        assert_eq!(b.settings.num("post.exposure", 9.0), 1.0, "MagicaVoxel's 2 is +1 EV");
+        assert_eq!(b.settings.string("out.resolution", ""), "1500x1000");
+        let said = b.ok("set_settings", json!({ "values": { "out.resolution": "4x4" } }));
+        assert!(said.to_string().contains("too small"), "{said}");
+        assert_eq!(b.settings.string("out.resolution", ""), "16x16");
+        let yaw = b.settings.num("cam.yaw", 0.0);
+        assert!(b.run("set_settings", json!({ "values": { "cam.yaw": yaw + 40.0, "post.exposure": 0 } })).is_err());
+        assert!(b.run("set_settings", json!({ "values": { "out.resolution": "big" } })).is_err());
+        assert_eq!(b.settings.num("cam.yaw", 0.0), yaw);
+        assert_eq!(b.editor.undo_len(), 2);
     }
 }

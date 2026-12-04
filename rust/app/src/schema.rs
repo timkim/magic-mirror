@@ -13,6 +13,8 @@ pub enum Kind {
     Select(&'static [(&'static str, &'static str)]),
     Color,
     Vec3 { step: f64 },
+    /// An output size, "WxH": the presets as quick picks, or any width and height (units.rs).
+    Size(&'static [(&'static str, &'static str)]),
 }
 
 pub struct Field {
@@ -161,7 +163,7 @@ pub static OUTPUT: Group = Group {
         Field {
             key: "out.resolution",
             label: "Size",
-            kind: Kind::Select(&[("1080x1920", "1080 × 1920 portrait"), ("1920x1080", "1920 × 1080"), ("1080x1080", "1080 × 1080"), ("1080x1350", "1080 × 1350"), ("2160x3840", "2160 × 3840 portrait"), ("3840x2160", "3840 × 2160")]),
+            kind: Kind::Size(&[("1080x1920", "1080 × 1920 portrait"), ("1920x1080", "1920 × 1080"), ("1080x1080", "1080 × 1080"), ("1080x1350", "1080 × 1350"), ("2160x3840", "2160 × 3840 portrait"), ("3840x2160", "3840 × 2160")]),
             default: || json!("1080x1920"),
             help: "",
             resets: true,
@@ -178,7 +180,9 @@ pub static POST: Group = Group {
     fields: &[
         // Exposure and tone curve restart the render: glowing voxels with _ldr and a background
         // colour are traced to show as fixed colours through them.
-        num("post.exposure", "Exposure", || json!(0.0), -6.0, 6.0, 0.05, "EV"),
+        // Kept in EV stops (0 here), shown as MagicaVoxel's multiplier (1): the range is in
+        // MagicaVoxel's numbers (units.rs).
+        num("post.exposure", "Exposure", || json!(0.0), crate::units::EXPOSURE_MIN, crate::units::EXPOSURE_MAX, 0.01, "As in MagicaVoxel: 1 = as rendered, 2 = twice as bright"),
         Field { key: "post.tonemap", label: "Tone mapping", kind: Kind::Select(&[("aces", "ACES"), ("reinhard", "Reinhard"), ("none", "None")]), default: || json!("aces"), help: "", resets: true, when: None },
         post(num("post.gamma", "Gamma", || json!(2.2), 1.0, 3.0, 0.01, "")),
         post(num("post.vignette", "Vignette", || json!(0.0), 0.0, 1.0, 0.01, "")),
@@ -267,6 +271,16 @@ pub fn wrap_angle(v: f64, min: f64) -> f64 {
 pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
     let default = (f.default)();
     match &f.kind {
+        Kind::Num { min, max, step } if f.key == crate::units::EXPOSURE => {
+            // MagicaVoxel's multiplier on screen, stops in the setting. A file's value past the
+            // range is shown as it is (not clamped until it's changed).
+            let mut v = crate::units::exposure_shown(s.num(f.key, default.as_f64().unwrap_or(0.0)));
+            let r = ui.add(egui::DragValue::new(&mut v).range(*min..=*max).clamp_existing_to_range(false).speed(*step).max_decimals(2).update_while_editing(false));
+            if r.changed() {
+                s.set(f.key, json!(crate::units::exposure_setting(v)));
+            }
+            r.changed()
+        }
         Kind::Num { min, max, step } => {
             let mut v = s.num(f.key, default.as_f64().unwrap_or(0.0));
             let decimals = if *step >= 1.0 { 0 } else if *step >= 0.1 { 1 } else { 2 };
@@ -333,5 +347,69 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
             }
             changed
         }
+        Kind::Size(options) => size_field(ui, s, f.key, options, default.as_str().unwrap_or("1080x1920")),
     }
+}
+
+/// The output size: a preset from the list, or "Custom…" for a width and a height of its own.
+fn size_field(ui: &mut egui::Ui, s: &mut Snapshot, key: &str, options: &[(&str, &str)], default: &str) -> bool {
+    use crate::units;
+    let cur = s.string(key, default);
+    let preset = options.iter().find(|o| o.0 == cur);
+    // "Custom…" stays open (even on a preset's size) until a preset is picked.
+    let id = egui::Id::unique(("size-field-custom", key));
+    let note_id = id.with("note");
+    let mut custom = preset.is_none() || ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (cw, ch) = units::parse_size(&cur).unwrap_or((1080, 1920));
+    let mut changed = false;
+    ui.vertical(|ui| {
+        let text = if custom { format!("Custom {cw} × {ch}") } else { preset.map(|o| o.1.to_string()).unwrap_or_default() };
+        egui::ComboBox::from_id_salt(key).selected_text(text).show_ui(ui, |ui| {
+            for (v, label) in options.iter() {
+                if ui.selectable_label(!custom && cur == *v, *label).clicked() {
+                    if cur != *v {
+                        s.set(key, json!(v));
+                        changed = true;
+                    }
+                    custom = false;
+                }
+            }
+            if ui.selectable_label(custom, "Custom…").clicked() {
+                custom = true;
+            }
+        });
+        if custom {
+            let (mut w, mut h) = (cw, ch);
+            // No range on the fields: fit_size brings a size into range and says why.
+            let tip = format!("{} to {} pixels", units::MIN_SIDE, units::max_side());
+            let r = ui.horizontal(|ui| {
+                let a = ui.add(egui::DragValue::new(&mut w).speed(1.0).update_while_editing(false)).on_hover_text(format!("Width: {tip}"));
+                ui.label("×");
+                let b = ui.add(egui::DragValue::new(&mut h).speed(1.0).update_while_editing(false)).on_hover_text(format!("Height: {tip}"));
+                a.changed() || b.changed()
+            });
+            if r.inner && (w, h) != (cw, ch) {
+                let (w, h, clamped) = units::fit_size(w, h);
+                s.set(key, json!(units::size_text(w, h)));
+                ui.data_mut(|d| d.insert_temp(note_id, clamped.unwrap_or_default()));
+                changed = true;
+            }
+            let (w, h) = units::parse_size(&s.string(key, default)).unwrap_or((cw, ch));
+            let clamped = ui.data(|d| d.get_temp::<String>(note_id)).unwrap_or_default();
+            let notes: Vec<String> = [Some(clamped).filter(|n| !n.is_empty()), units::size_note(w, h)].into_iter().flatten().collect();
+            if !notes.is_empty() {
+                // A fixed width, so a long note wraps instead of widening the panel.
+                ui.scope(|ui| {
+                    ui.set_max_width(200.0);
+                    for note in notes {
+                        ui.add(egui::Label::new(theme::dim(note)).wrap());
+                    }
+                });
+            }
+        } else {
+            ui.data_mut(|d| d.remove::<String>(note_id));
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, custom));
+    changed
 }

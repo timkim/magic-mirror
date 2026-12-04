@@ -1,6 +1,5 @@
 //! What Magic Mirror remembers between runs, in `preferences.json` in its data folder (next to
-//! library-folder.txt): which columns are folded, Model or Render view, the view toolbar's
-//! switches, the farm's addresses and folder, the window's size and place, the folders the file
+//! library-folder.txt): which columns are folded, the view toolbar's switches, the farm's addresses and folder, the window's size and place, the folders the file
 //! dialogs were last used in and the files opened lately, which sections of the columns are
 //! open (folds.rs), the sampling settings (bounces and the MIS / TR-Shadow switches) and the
 //! export sample count, which are the app's and not each scene's.
@@ -12,7 +11,7 @@
 //! saving leaves the old file whole. It's saved shortly after something changes and when the
 //! app closes, never every frame.
 
-use crate::app::{MirrorApp, View};
+use crate::app::MirrorApp;
 use eframe::egui;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -88,8 +87,6 @@ pub struct FarmPrefs {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
-    /// The Render view (else Model).
-    pub render_view: bool,
     /// Folded columns, in the order of `FOLDS`.
     pub folded: [bool; 6],
     /// The view toolbar's switches, in the order of `VIEW_OPTIONS`.
@@ -116,7 +113,6 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
-            render_view: false,
             folded: [false; 6],
             view_options: VIEW_OPTIONS.map(|o| o.2),
             farm: FarmPrefs { url: "http://localhost:8080".into(), worker: String::new(), port: 8080, out: String::new() },
@@ -132,6 +128,8 @@ impl Default for Prefs {
     }
 }
 
+// "view" (Model or Render, remembered by 0.14.0-0.14.3) is known so that it is read and dropped:
+// the app always starts in the Model view.
 const KNOWN: [&str; 11] = ["version", "view", "folded", "viewOptions", "farm", "window", "folders", "recent", "sections", "sampling", "output"];
 
 fn pair(v: &Value) -> Option<[f32; 2]> {
@@ -145,11 +143,6 @@ impl Prefs {
     pub fn parse(text: &str, defaults: Prefs) -> Prefs {
         let mut p = defaults;
         let Ok(Value::Object(root)) = serde_json::from_str::<Value>(text) else { return p };
-        match root.get("view").and_then(Value::as_str) {
-            Some("render") => p.render_view = true,
-            Some("model") => p.render_view = false,
-            _ => {}
-        }
         for (i, name) in FOLDS.iter().enumerate() {
             if let Some(b) = root.get("folded").and_then(|f| f.get(name)).and_then(Value::as_bool) {
                 p.folded[i] = b;
@@ -234,7 +227,6 @@ impl Prefs {
     pub fn to_json(&self) -> Value {
         let mut root = self.other.clone();
         root.insert("version".into(), json!(1));
-        root.insert("view".into(), json!(if self.render_view { "render" } else { "model" }));
         root.insert("folded".into(), Value::Object(FOLDS.iter().enumerate().map(|(i, n)| (n.to_string(), json!(self.folded[i]))).collect()));
         root.insert("viewOptions".into(), Value::Object(VIEW_OPTIONS.iter().enumerate().map(|(i, o)| (o.0.to_string(), json!(self.view_options[i]))).collect()));
         root.insert("farm".into(), json!({ "url": self.farm.url, "worker": self.farm.worker, "port": self.farm.port, "out": self.farm.out }));
@@ -490,20 +482,16 @@ impl MirrorApp {
         let (url, worker, port, out) = self.farm.remembered();
         let f = &self.folded;
         Prefs {
-            render_view: self.view == View::Render,
             folded: [f.assistant, f.left, f.tools, f.right, f.rail, f.timeline],
             farm: FarmPrefs { url: url.to_string(), worker: worker.to_string(), port, out: out.to_string_lossy().into_owned() },
             ..Default::default()
         }
     }
 
-    /// Put the loaded preferences to work (once, when the app starts). `keep_view`: the view was
-    /// asked for on the command line.
-    pub fn prefs_apply(&mut self, keep_view: bool) {
+    /// Put the loaded preferences to work (once, when the app starts). The view isn't one of
+    /// them: the app starts in the Model view (or the Render view with --render).
+    pub fn prefs_apply(&mut self) {
         let p = &self.prefs.prefs;
-        if !keep_view {
-            self.view = if p.render_view { View::Render } else { View::Model };
-        }
         let [assistant, left, tools, right, rail, timeline] = p.folded;
         self.folded = crate::app::Folded { assistant, left, tools, right, rail, timeline };
         p.apply_view_options(&mut self.settings);
@@ -517,9 +505,8 @@ impl MirrorApp {
     pub fn prefs_sync(&mut self, ctx: &egui::Context) {
         self.place_window(ctx);
         let p = &mut self.prefs.prefs;
-        let mut changed = put(&mut p.render_view, self.view == View::Render);
         let f = &self.folded;
-        changed |= put(&mut p.folded, [f.assistant, f.left, f.tools, f.right, f.rail, f.timeline]);
+        let mut changed = put(&mut p.folded, [f.assistant, f.left, f.tools, f.right, f.rail, f.timeline]);
         for (i, (_, key, default)) in VIEW_OPTIONS.iter().enumerate() {
             changed |= put(&mut p.view_options[i], self.settings.boolean(key, *default));
         }
@@ -624,7 +611,6 @@ mod tests {
 
     fn sample() -> Prefs {
         let mut p = Prefs {
-            render_view: true,
             folded: [true, false, true, false, true, false],
             view_options: [false, true, false, true, true, true],
             farm: FarmPrefs { url: "http://192.168.1.20:9000".into(), worker: "attic".into(), port: 9000, out: "D:\\farm out".into() },
@@ -691,7 +677,6 @@ mod tests {
         }"#;
         let d = Prefs { farm: FarmPrefs { url: "http://localhost:8080".into(), worker: "this-pc".into(), port: 8080, out: "/farm".into() }, ..Default::default() };
         let p = Prefs::parse(text, d.clone());
-        assert!(!p.render_view);
         assert_eq!(p.folded, [false, true, false, false, false, false]);
         assert_eq!(p.view_options, [false, true, true, true, false, true]);
         assert_eq!(p.farm, FarmPrefs { url: "http://farm:8080".into(), worker: "this-pc".into(), port: 8080, out: "/farm".into() });
@@ -702,7 +687,7 @@ mod tests {
         assert_eq!(p.recent, vec!["/a.vox", "/b.vox"]);
         // A whole section of the wrong kind.
         let p = Prefs::parse(r#"{ "folded": 3, "viewOptions": [], "farm": "x", "window": false, "folders": [], "recent": {}, "view": "render" }"#, d.clone());
-        assert_eq!(p, Prefs { render_view: true, ..d });
+        assert_eq!(p, d);
     }
 
     /// A file from an older version (fewer keys) or a newer one (more): what's known is read,
@@ -712,10 +697,11 @@ mod tests {
         let old = Prefs::parse(r#"{ "folded": { "left": true } }"#, Prefs::default());
         assert_eq!(old, Prefs { folded: [false, true, false, false, false, false], ..Default::default() });
         let new = Prefs::parse(r#"{ "version": 9, "view": "render", "theme": { "accent": "teal" }, "folded": { "left": true, "inspector": true } }"#, Prefs::default());
-        assert!(new.render_view && new.folded[1]);
+        assert!(new.folded[1]);
         let out = new.to_json();
         assert_eq!(out["theme"]["accent"], "teal");
-        assert_eq!(out["view"], "render");
+        // The view isn't remembered any more: read without error, and dropped.
+        assert!(out.get("view").is_none());
         assert_eq!(Prefs::parse(&out.to_string(), Prefs::default()), new);
     }
 
@@ -730,7 +716,7 @@ mod tests {
         // A crash half-way through an earlier save left this behind.
         std::fs::write(dir.join("preferences.json.tmp"), "{ \"view\": \"mod").unwrap();
         let mut second = first.clone();
-        second.render_view = false;
+        second.folded[0] = false;
         second.add_recent("/a/three.vox");
         second.save_to(&file).unwrap();
         assert_eq!(Prefs::load_from(&file, Prefs::default()), second);
@@ -940,12 +926,23 @@ mod tests {
     fn export_samples_fall_back_on_their_own() {
         // A file from 0.14.1 has no "output": 256, and the rest is read as before.
         let p = Prefs::parse(r#"{ "view": "render", "sampling": { "diffuse": 6 } }"#, Prefs::default());
-        assert_eq!((p.export_samples, p.render_view, p.sampling_numbers[0]), (256.0, true, 6.0));
+        assert_eq!((p.export_samples, p.sampling_numbers[0]), (256.0, 6.0));
         assert!(p.other.is_empty());
         // Wrong kinds and silly numbers keep the default.
         for text in [r#"{ "output": 5 }"#, r#"{ "output": { "exportSamples": "lots" } }"#, r#"{ "output": { "exportSamples": 0 } }"#, r#"{ "output": { "exportSamples": 1e9 } }"#, r#"{ "output": { "exportSamples": null } }"#] {
             assert_eq!(Prefs::parse(text, Prefs::default()).export_samples, 256.0, "{text}");
         }
         assert_eq!(Prefs::parse(r#"{ "output": { "exportSamples": 64 } }"#, Prefs::default()).export_samples, 64.0);
+    }
+
+    /// The view (Model or Render) is no longer remembered: a file that says "render" reads
+    /// as the defaults, without error, and the key is not written back.
+    #[test]
+    fn the_view_is_not_remembered() {
+        for text in [r#"{ "view": "render" }"#, r#"{ "view": "model" }"#, r#"{ "view": 7 }"#] {
+            let p = Prefs::parse(text, Prefs::default());
+            assert_eq!(p, Prefs::default(), "{text}");
+            assert!(p.to_json().get("view").is_none(), "{text}");
+        }
     }
 }

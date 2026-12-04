@@ -1038,7 +1038,7 @@ impl MirrorApp {
                 let mut c = Changed::default();
                 // A floating panel rather than a menu or popup: its dropdowns are popups of
                 // their own, which a menu would close on and a popup can't hold.
-                let b = ui.add(egui::Button::new(format!("{} Output  {w} × {h}", icons::SLIDERS_HORIZONTAL)).selected(self.output_open)).on_hover_text("Output: image size, preview size, samples, export size and frames");
+                let b = ui.add(egui::Button::new(format!("{} Output  {w} × {h}", icons::SLIDERS_HORIZONTAL)).selected(self.output_open)).on_hover_text("Output: image size, preview size, samples and frames");
                 if b.clicked() {
                     self.output_open = !self.output_open;
                 }
@@ -1074,10 +1074,10 @@ impl MirrorApp {
     }
 
     /// Save image: in the Model view, the view as it's drawn; in the Render view, the
-    /// path-traced frame at the export size.
+    /// path-traced frame at the output size.
     fn save_image_button(&mut self, ui: &mut egui::Ui) {
         let can = self.scene.is_some() && self.export.is_none();
-        let tip = if self.view == View::Model { "Save image: the Model view as it is now, at its size on screen, as a PNG" } else { "Save image: render this frame through the camera at the export size (Output) and save a PNG" };
+        let tip = if self.view == View::Model { "Save image: the Model view as it is now, at its size on screen, as a PNG" } else { "Save image: render this frame through the camera at the output size (Output) and save a PNG" };
         if ui.add_enabled(can, egui::Button::new(RichText::new(icons::CAMERA).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text(tip).clicked() {
             self.save_image();
         }
@@ -1085,13 +1085,6 @@ impl MirrorApp {
 
     fn export_ui(&mut self, ui: &mut egui::Ui) {
         egui::Grid::new("export").num_columns(2).spacing([12.0, 6.0]).min_col_width(92.0).show(ui, |ui| {
-            ui.label(theme::dim("Export size"));
-            egui::ComboBox::from_id_salt("export-scale").selected_text(format!("{:.0}%", self.export_scale * 100.0)).show_ui(ui, |ui| {
-                for k in [0.25, 0.5, 1.0, 2.0] {
-                    ui.selectable_value(&mut self.export_scale, k, format!("{:.0}%", k * 100.0));
-                }
-            });
-            ui.end_row();
             let end = self.timeline_end();
             if end > 0 {
                 ui.label(theme::dim("Frames"));
@@ -1107,10 +1100,10 @@ impl MirrorApp {
         });
         let (w, h) = magic_prism::settings::output_size(&{
             let mut s = magic_prism::settings::Snapshot(self.settings.0.clone());
-            s.set("out.previewScale", json!(self.export_scale));
+            s.set("out.previewScale", json!(1.0));
             s
         });
-        ui.label(theme::dim(format!("{w} × {h} pixels")));
+        ui.label(theme::dim(format!("Exports are {w} × {h} pixels")));
         if let Some(e) = &self.export {
             ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_height(18.0));
         } else if let Some(p) = self.exported.clone() {
