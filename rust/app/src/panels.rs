@@ -590,7 +590,7 @@ impl MirrorApp {
             for &(key, label, min, max, def) in material_fields(&now).iter().chain(extra) {
                 ui.label(theme::dim(label));
                 let mut v: f64 = mat.get(key).and_then(|x| x.parse().ok()).unwrap_or(def);
-                let r = ui.add(egui::Slider::new(&mut v, min..=max).max_decimals(2));
+                let r = ui.add(crate::fields::ranged_slider(&mut v, min..=max).max_decimals(2));
                 if r.changed() {
                     mat.insert(key.into(), format!("{}", (v * 1000.0).round() / 1000.0));
                     changed = true;
@@ -1286,7 +1286,7 @@ impl MirrorApp {
             let (lo, hi) = (*range.start(), *range.end());
             let angle = (hi - lo - 360.0).abs() < 1e-9;
             let dv = egui::DragValue::new(&mut v).speed(speed).max_decimals(1);
-            let c = ui.add(if angle { dv } else { dv.range(range) }).on_hover_text(tip).changed();
+            let c = ui.add(if angle { dv } else { dv.range(range).clamp_existing_to_range(false) }).on_hover_text(tip).changed();
             if c {
                 s.set(key, json!(if angle { schema::wrap_angle(v, lo) } else { v }));
             }
@@ -1779,7 +1779,7 @@ impl MirrorApp {
                     }
                     ui.end_row();
                     ui.label(theme::dim("Pitch")).on_hover_text("Tilts it down (90 = straight down, -90 = straight up)");
-                    changed |= ui.add(egui::DragValue::new(&mut l.pitch).speed(0.5).range(-90.0..=90.0).max_decimals(1).suffix("°")).changed();
+                    changed |= ui.add(crate::fields::ranged_drag(&mut l.pitch, -90.0..=90.0).speed(0.5).max_decimals(1).suffix("°")).changed();
                     ui.end_row();
                     if l.kind == Kind::Area {
                         ui.label(theme::dim("Roll")).on_hover_text("Spins the rectangle about the way it shines");
@@ -1798,32 +1798,32 @@ impl MirrorApp {
                 }
                 ui.end_row();
                 ui.label(theme::dim("Intensity")).on_hover_text(if l.kind == Kind::Directional { "Like the sun's intensity" } else { "How bright a surface 30 voxels away gets (for an area light: a 10 × 10 one); it falls off with distance" });
-                changed |= ui.add(egui::DragValue::new(&mut l.intensity).speed(0.01).range(0.0..=1000.0).max_decimals(2)).changed();
+                changed |= ui.add(crate::fields::ranged_drag(&mut l.intensity, 0.0..=1000.0).speed(0.01).max_decimals(2)).changed();
                 ui.end_row();
                 match l.kind {
                     Kind::Sphere => {
                         ui.label(theme::dim("Radius")).on_hover_text("Bigger = softer shadows");
-                        changed |= ui.add(egui::DragValue::new(&mut l.radius).speed(0.1).range(0.1..=200.0).max_decimals(1)).changed();
+                        changed |= ui.add(crate::fields::ranged_drag(&mut l.radius, 0.1..=200.0).speed(0.1).max_decimals(1)).changed();
                         ui.end_row();
                     }
                     Kind::Directional => {
                         ui.label(theme::dim("Softness")).on_hover_text("The source's size in degrees: bigger = softer shadows");
-                        changed |= ui.add(egui::DragValue::new(&mut l.radius).speed(0.1).range(0.0..=30.0).max_decimals(1).suffix("°")).changed();
+                        changed |= ui.add(crate::fields::ranged_drag(&mut l.radius, 0.0..=30.0).speed(0.1).max_decimals(1).suffix("°")).changed();
                         ui.end_row();
                     }
                     Kind::Spot => {
                         ui.label(theme::dim("Cone")).on_hover_text("The cone's full angle");
-                        changed |= ui.add(egui::DragValue::new(&mut l.cone).speed(0.5).range(1.0..=179.0).max_decimals(1).suffix("°")).changed();
+                        changed |= ui.add(crate::fields::ranged_drag(&mut l.cone, 1.0..=179.0).speed(0.5).max_decimals(1).suffix("°")).changed();
                         ui.end_row();
                         ui.label(theme::dim("Edge")).on_hover_text("How much of the cone fades out: 0 = a hard edge");
-                        changed |= ui.add(egui::Slider::new(&mut l.softness, 0.0..=1.0)).changed();
+                        changed |= ui.add(crate::fields::ranged_slider(&mut l.softness, 0.0..=1.0)).changed();
                         ui.end_row();
                     }
                     Kind::Area => {
                         ui.label(theme::dim("Size"));
                         ui.horizontal(|ui| {
                             for v in l.size.iter_mut() {
-                                changed |= ui.add(egui::DragValue::new(v).speed(0.2).range(0.5..=500.0).max_decimals(1)).changed();
+                                changed |= ui.add(crate::fields::ranged_drag(v, 0.5..=500.0).speed(0.2).max_decimals(1)).changed();
                             }
                         });
                         ui.end_row();

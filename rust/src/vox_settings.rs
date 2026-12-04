@@ -344,6 +344,17 @@ pub fn settings_fingerprint(s: &crate::settings::Snapshot) -> String {
     out
 }
 
+/// The settings whose part of two fingerprints differs (for the log: what made a scene unsaved).
+pub fn fingerprint_changes(before: &str, now: &str) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = vec![];
+    for (slot, _) in SLOTS.iter().zip(before.split('|').zip(now.split('|'))).filter(|(_, (a, b))| a != b) {
+        if !out.contains(&slot.setting) {
+            out.push(slot.setting);
+        }
+    }
+    out
+}
+
 /// The slots whose text for `s` isn't the text for what the file holds. A key the file lacks (or
 /// that can't be read) counts as holding the default, and the comparison is of the text that
 /// would be written, so a scene that was only opened never differs and nothing in it is
@@ -829,6 +840,17 @@ mod tests {
     /// The bounce counts, energy and the MIS and TR-Shadow switches are app preferences: the
     /// app shows the user's values over the file's, so they are never a change to save and the
     /// file's `_bounce` stays as it is.
+    #[test]
+    fn fingerprint_changes_name_the_settings() {
+        let (_, file) = atm_file(&ATM);
+        let mut s = opened(&file);
+        let before = super::settings_fingerprint(&s);
+        assert!(super::fingerprint_changes(&before, &before).is_empty());
+        s.set("sun.size", serde_json::json!(12.5));
+        s.set("post.tonemap", serde_json::json!("reinhard"));
+        assert_eq!(super::fingerprint_changes(&before, &super::settings_fingerprint(&s)), vec!["sun.size", "post.tonemap"]);
+    }
+
     #[test]
     fn sampling_preferences_are_not_saved() {
         let (_, bytes) = references().remove(0);

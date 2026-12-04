@@ -70,6 +70,10 @@ struct Loading {
 pub struct Shown {
     pub id: Option<TextureId>,
     pub size: (u32, u32),
+    /// The texture `id` points at. The renderer can make a new one of the same size (the
+    /// assistant's render_preview draws at its own size, then goes back), so the size alone
+    /// can't tell that egui must be pointed at the new one.
+    pub texture: Option<eframe::wgpu::Texture>,
 }
 
 #[derive(Default)]
@@ -195,6 +199,8 @@ pub struct MirrorApp {
     /// The render settings that are saved in the .vox, as they were when the scene was opened or
     /// last saved (`vox_settings::settings_fingerprint`): different now means unsaved.
     saved_look: String,
+    /// The scene was unsaved last frame (to log what first made it so).
+    was_unsaved: bool,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -297,6 +303,7 @@ impl MirrorApp {
             prefs: crate::prefs::Store::at(PathBuf::new(), Default::default()),
             press_at: None,
             saved_look: String::new(),
+            was_unsaved: false,
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply();
@@ -317,6 +324,29 @@ impl MirrorApp {
 
     pub fn unsaved(&self) -> bool {
         !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || (self.scene.is_some() && vox_settings::settings_fingerprint(&self.settings) != self.saved_look)
+    }
+
+    /// What `unsaved` sees, in words (for the log when a scene becomes unsaved).
+    pub fn unsaved_reasons(&self) -> Vec<String> {
+        let mut out: Vec<String> = [
+            (!self.editor.changed_models.is_empty(), "models"),
+            (self.editor.changed_graph, "objects"),
+            (self.palette_dirty, "palette"),
+            (self.materials_dirty, "materials"),
+            (self.cameras_dirty, "camera slots"),
+            (self.layers_dirty, "layers"),
+            (self.keys_dirty, "camera keys or end frame"),
+            (self.lights_dirty, "lights"),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, what)| what.to_string())
+        .collect();
+        if self.scene.is_some() {
+            let now = vox_settings::settings_fingerprint(&self.settings);
+            out.extend(vox_settings::fingerprint_changes(&self.saved_look, &now).into_iter().map(String::from));
+        }
+        out
     }
 
     /// Ask what to do with unsaved edits. False = cancel.
@@ -484,6 +514,7 @@ impl MirrorApp {
                 }
                 // The render settings as opened: a change from here is something to save.
                 self.saved_look = vox_settings::settings_fingerprint(&self.settings);
+                self.was_unsaved = false;
                 self.changed();
             }
         }
@@ -1754,8 +1785,16 @@ impl MirrorApp {
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
+        let unsaved = self.unsaved();
+        // Say in the log what first made the scene unsaved (an open that shows the mark at once
+        // can be told from a real edit).
+        if unsaved && !self.was_unsaved {
+            let name = self.scene.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+            self.log.add("edit", format!("{name} has unsaved changes: {}", self.unsaved_reasons().join(", ")));
+        }
+        self.was_unsaved = unsaved;
         let name = self.scene.as_ref().map(|s| s.name.as_str()).unwrap_or("");
-        let t = if name.is_empty() { "Magic Mirror".to_string() } else { format!("{}{name} · Magic Mirror", if self.unsaved() { "• " } else { "" }) };
+        let t = if name.is_empty() { "Magic Mirror".to_string() } else { format!("{}{name} · Magic Mirror", if unsaved { "• " } else { "" }) };
         if t != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
             self.title = t;

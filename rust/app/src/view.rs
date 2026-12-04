@@ -186,18 +186,29 @@ fn click_pos(click: bool, press_at: Option<Pos2>, hover: Option<Pos2>, interact:
     press_at.filter(|_| click).or(hover).or(interact)
 }
 
+impl crate::app::Shown {
+    /// Whether egui has to be pointed at `texture` (of `size`) again: the first time, and
+    /// whenever the renderer made a new texture, also one of the same size as before. (Going by
+    /// the size alone left the Render view showing an old picture for good once render_preview
+    /// had made a new output texture at the same size.)
+    pub fn stale(&self, texture: &eframe::wgpu::Texture, size: (u32, u32)) -> bool {
+        self.id.is_none() || self.size != size || self.texture.as_ref() != Some(texture)
+    }
+}
+
 impl MirrorApp {
     /// Point egui at a renderer texture, re-registering it when it was recreated.
     fn show_texture(frame: &eframe::Frame, shown: &mut crate::app::Shown, view: Option<eframe::wgpu::TextureView>, size: (u32, u32), filter: eframe::wgpu::FilterMode) -> Option<egui::TextureId> {
         let view = view?;
         let rs = frame.wgpu_render_state()?;
-        if shown.id.is_none() || shown.size != size {
+        if shown.stale(view.texture(), size) {
             let mut r = rs.renderer.write();
             match shown.id {
                 Some(id) => r.update_egui_texture_from_wgpu_texture(&rs.device, &view, filter, id),
                 None => shown.id = Some(r.register_native_texture(&rs.device, &view, filter)),
             }
             shown.size = size;
+            shown.texture = Some(view.texture().clone());
         }
         shown.id
     }
@@ -1372,5 +1383,86 @@ mod click_tests {
         seen = None;
         frame(vec![button(120.0, 80.0, PointerButton::Primary, true), button(120.0, 80.0, PointerButton::Primary, false), egui::Event::PointerMoved(Pos2::new(700.0, 500.0))], &mut seen);
         assert_eq!(seen, Some((true, Some(Pos2::new(120.0, 80.0)))));
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use magic_prism::materials::build_material_table;
+    use magic_prism::renderer::Renderer;
+    use magic_prism::scene::SceneBaker;
+    use magic_prism::settings::{self, Snapshot};
+    use serde_json::json;
+
+    /// A scene on the renderer, as `finish_loading` does it; its ground height.
+    fn load(r: &mut Renderer, bytes: &[u8]) -> f64 {
+        let baker = SceneBaker::new(magic_prism::vox::parse(bytes).unwrap(), 0).unwrap();
+        r.set_scene(&baker.grid, &build_material_table(&baker.file)).unwrap();
+        r.samples = 0;
+        baker.grid.origin[2] as f64
+    }
+
+    /// One Render view frame as `viewport` draws it: size, trace, present, and whether egui has
+    /// to be pointed at the output texture again.
+    fn render_view_frame(r: &mut Renderer, s: &Snapshot, ground: f64, shown: &mut crate::app::Shown) -> bool {
+        let (w, h) = settings::output_size(s);
+        r.resize(w, h);
+        r.trace(&settings::frame(s, ground), 4);
+        r.present(&settings::post(s));
+        r.wait();
+        let view = r.output_view().unwrap();
+        let stale = shown.stale(view.texture(), (w, h));
+        if stale {
+            shown.id.get_or_insert(eframe::egui::TextureId::User(1));
+            shown.size = (w, h);
+            shown.texture = Some(view.texture().clone());
+        }
+        stale
+    }
+
+    /// Tim's sequence (0.14.4): a scene in the Render view, an animation export, Ctrl+N, the
+    /// assistant's render_preview, back to the Render view. The view kept showing the old
+    /// picture: render_preview had left a new output texture of the same size, and the view only
+    /// pointed egui at a new texture when the size changed.
+    /// Needs a GPU (or a software one): cargo test -p magic-mirror -- --ignored
+    #[test]
+    #[ignore]
+    fn the_render_view_shows_the_new_scene_after_an_export_and_a_preview() {
+        let mut r = Renderer::new().unwrap();
+        let mut s = crate::schema::defaults();
+        s.set("out.resolution", json!("48x64"));
+        s.set("out.previewScale", json!(1.0));
+        let city = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let ground = load(&mut r, &city);
+        let mut shown = crate::app::Shown::default();
+        assert!(render_view_frame(&mut r, &s, ground, &mut shown), "the first frame registers the texture");
+        assert!(!render_view_frame(&mut r, &s, ground, &mut shown), "then it stays");
+        let first = r.read_pixels(&settings::post(&s));
+        // Render animation of two tiny frames (its own GPU device and thread).
+        let dir = std::env::temp_dir().join("mm-stall-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = crate::export::Export::start(city.clone(), Snapshot(s.0.clone()), None, crate::export::Target::Animation { dir: dir.clone(), name: "t".into(), first: 0, last: 1 }, 2);
+        let done = loop {
+            if let Some(d) = e.poll() {
+                break d;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(done.is_ok(), "{done:?}");
+        // Ctrl+N: a new scene, while in the Model view.
+        let ground = load(&mut r, &magic_prism::vox_write::new_scene());
+        crate::camera::frame_box(&mut s, [-20.0, -20.0, 0.0], [20.0, 20.0, 40.0], 0.75);
+        // The assistant's render_preview, at its own size and back.
+        let full = settings::output_size(&s);
+        let (pw, ph, px) = crate::tools::preview_pixels(&mut r, &settings::frame(&s, ground), &settings::post(&s), 4, full, 32, full);
+        assert_eq!((pw, ph, px.len()), (24, 32, 24 * 32 * 4));
+        // Back in the Render view: same size as before, but a new texture to show.
+        assert_eq!(shown.size, settings::output_size(&s));
+        assert!(render_view_frame(&mut r, &s, ground, &mut shown), "the Render view must show the renderer's new output texture");
+        assert!(r.samples > 0, "the render runs");
+        let now = r.read_pixels(&settings::post(&s));
+        assert!(now != first, "the new scene is drawn");
+        assert!(!render_view_frame(&mut r, &s, ground, &mut shown));
     }
 }
