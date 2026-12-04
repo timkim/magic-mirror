@@ -351,14 +351,20 @@ impl MirrorApp {
     }
 
     /// The first column, like MagicaVoxel's: the palette, as big as the space allows, with the
-    /// selected colour's material under it.
+    /// selected colour's material under it. The grid keeps one size whichever colour is
+    /// selected (palette_fit.rs): the room under it is the tallest editor's.
     pub fn left_column(&mut self, ui: &mut egui::Ui) {
         self.clips.hover(ui, crate::clip::Area::Palette);
-        egui::Panel::bottom("colour-editor").resizable(false).frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 8, ..Default::default() })).show(ui, |ui| {
+        if self.scene.is_none() {
+            ui.label(theme::dim("Open a scene to see its palette"));
+            return;
+        }
+        let fit = crate::palette_fit::fit_in(ui, self.pal.editor_fixed.unwrap_or_else(|| crate::palette_fit::fixed_estimate(ui)));
+        self.palette(ui, &fit);
+        crate::palette_fit::editor_area(ui, &fit, |ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
             self.material_editor(ui);
         });
-        self.palette(ui);
     }
 
     /// Light and sampling settings (the second column, in the Render view).
@@ -402,7 +408,7 @@ impl MirrorApp {
         });
     }
 
-    fn palette(&mut self, ui: &mut egui::Ui) {
+    fn palette(&mut self, ui: &mut egui::Ui, fit: &crate::palette_fit::Fit) {
         let Some(scene) = &mut self.scene else {
             ui.label(theme::dim("Open a scene to see its palette"));
             return;
@@ -412,18 +418,9 @@ impl MirrorApp {
             Some(e) if self.pal.mask => file.models[e.model].voxels.iter().map(|v| v[3]).collect(),
             _ => file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect(),
         };
-        // As many columns as make the biggest cells in the space (8 × 32 in a tall column, like
-        // MagicaVoxel).
-        let avail = ui.available_size() - egui::vec2(2.0, 4.0);
-        let (cols, size) = [4usize, 8, 16, 32]
-            .into_iter()
-            .map(|c| (c, (avail.x / c as f32).min(avail.y / 255usize.div_ceil(c) as f32).floor()))
-            // Ties go to 8 columns, MagicaVoxel's layout.
-            .max_by(|a, b| a.1.total_cmp(&b.1).then((b.0 as i32 - 8).abs().cmp(&(a.0 as i32 - 8).abs())))
-            .unwrap();
-        let size = size.max(6.0);
-        let rows = 255usize.div_ceil(cols);
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(size * cols as f32, size * rows as f32), Sense::click_and_drag());
+        // Its place and cell size (palette_fit.rs): the same whichever colour is selected.
+        let (cols, rows, size) = (fit.cols, fit.rows, fit.size);
+        let (rect, response) = (fit.grid, ui.allocate_rect(fit.grid, Sense::click_and_drag()));
         let painter = ui.painter_at(rect);
         let mut picked = None;
         let cell_at = |p: egui::Pos2| -> Option<usize> {
@@ -510,66 +507,15 @@ impl MirrorApp {
             (file.palette[i], file.materials.get(&(i as i32)).cloned().unwrap_or_default())
         };
         let n = self.palette_targets().len();
-        ui.label(theme::dim(if n > 1 { format!("Colour {i} ({n} selected: the menu's paste and sort act on all)") } else { format!("Colour {i}") }));
+        let top = ui.cursor().top();
+        // One line (the full text on hover), so this part is the same height for every colour.
+        ui.add(egui::Label::new(theme::dim(if n > 1 { format!("Colour {i} ({n} selected: the menu's paste and sort act on all)") } else { format!("Colour {i}") })).truncate());
         let mut changed = self.colour_editor(ui, &mut color);
         ui.add_space(4.0);
-        let ty = mat.get("_type").cloned().unwrap_or_else(|| "_diffuse".into());
-        let mut done = false;
-        egui::Grid::new("material").num_columns(2).spacing([10.0, 6.0]).min_col_width(56.0).show(ui, |ui| {
-            ui.label(theme::dim("Material"));
-            let mut pick = ty.clone();
-            let types = [("_diffuse", "Diffuse"), ("_metal", "Metal"), ("_glass", "Glass"), ("_emit", "Emit"), ("_blend", "Blend"), ("_media", "Cloud / media")];
-            let shown = types.iter().find(|t| t.0 == ty || (ty == "_cloud" && t.0 == "_media")).map(|t| t.1).unwrap_or("Diffuse");
-            egui::ComboBox::from_id_salt("mat-type").selected_text(shown).show_ui(ui, |ui| {
-                for (v, l) in types {
-                    ui.selectable_value(&mut pick, v.to_string(), l);
-                }
-            });
-            ui.end_row();
-            if pick != ty {
-                mat.insert("_type".into(), pick.clone());
-                for &(k, _, _, _, d) in material_fields(&pick) {
-                    mat.entry(k.to_string()).or_insert_with(|| d.to_string());
-                }
-                changed = true;
-                done = true;
-            }
-            // Glass, blend and cloud: what fills the voxel (MagicaVoxel's Media), and for media
-            // that scatter, which way light tends to go (Phase).
-            let now = mat.get("_type").cloned().unwrap_or_else(|| "_diffuse".into());
-            let tyn = match now.as_str() { "_glass" => 2, "_blend" => 4, "_media" | "_cloud" => 5, _ => 0 };
-            if tyn != 0 {
-                let kind = magic_prism::materials::media_kind(Some(&mat), tyn);
-                let kinds = [("_absorb", "Absorb", "Tints the light passing through by the colour"), ("_scatter", "Scatter", "Light bounces around inside: clouds, smoke, fog"), ("_emit", "Emissive", "The volume glows with the colour"), ("_sss", "Subsurface", "Light enters and spreads under the surface: wax, skin, marble")];
-                ui.label(theme::dim("Media"));
-                let mut pick = kind;
-                egui::ComboBox::from_id_salt("mat-media").selected_text(kinds[kind as usize].1).show_ui(ui, |ui| {
-                    for (k, (_, l, tip)) in kinds.iter().enumerate() {
-                        ui.selectable_value(&mut pick, k as u32, *l).on_hover_text(*tip);
-                    }
-                });
-                ui.end_row();
-                if pick != kind {
-                    mat.insert("_media_type".into(), kinds[pick as usize].0.into());
-                    mat.insert("_media".into(), pick.to_string());
-                    changed = true;
-                    done = true;
-                }
-            }
-            let scatters = tyn != 0 && matches!(magic_prism::materials::media_kind(Some(&mat), tyn), 1 | 3);
-            let extra: &[(&str, &str, f64, f64, f64)] = if scatters { &[("_g", "Phase", -0.9, 0.9, 0.0)] } else { &[] };
-            for &(key, label, min, max, def) in material_fields(&now).iter().chain(extra) {
-                ui.label(theme::dim(label));
-                let mut v: f64 = mat.get(key).and_then(|x| x.parse().ok()).unwrap_or(def);
-                let r = ui.add(crate::fields::ranged_slider(&mut v, min..=max).max_decimals(2));
-                if r.changed() {
-                    mat.insert(key.into(), format!("{}", (v * 1000.0).round() / 1000.0));
-                    changed = true;
-                }
-                done |= r.drag_stopped() || r.lost_focus();
-                ui.end_row();
-            }
-        });
+        // How tall this part is, so the column keeps room for it and the longest material.
+        self.pal.editor_fixed = Some(ui.cursor().top() - top);
+        let (c, done) = crate::palette_fit::material_grid(ui, &mut mat);
+        changed |= c;
         if changed {
             let material = if mat.get("_type").is_none_or(|t| t == "_diffuse") && mat.len() <= 1 { None } else { Some(mat) };
             self.editor.set_palette(&mut self.scene.as_mut().unwrap().baker.file, i, color, material);
