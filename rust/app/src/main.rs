@@ -41,6 +41,7 @@ mod view;
 mod folds;
 mod brush;
 mod selection;
+mod fields;
 mod markdown;
 #[cfg(test)]
 mod ported_tests;

@@ -315,7 +315,7 @@ impl MirrorApp {
         ui.horizontal(|ui| {
             ui.label(theme::dim("New model")).on_hover_text("The size of the next new model, in voxels (1 to 256 per side)");
             for (v, axis) in self.sel_ui.new_size.iter_mut().zip(["X", "Y", "Z"]) {
-                ui.add(egui::DragValue::new(v).range(1..=256).speed(0.2)).on_hover_text(format!("{axis} size"));
+                ui.add(egui::DragValue::new(v).range(1..=256).speed(0.2).update_while_editing(false)).on_hover_text(format!("{axis} size"));
             }
             add = ui.add_enabled(self.editor.editing.is_none(), egui::Button::new("Add")).on_hover_text("Add an empty model of this size at the camera's target").clicked();
         });
@@ -352,12 +352,13 @@ impl MirrorApp {
             let hint = if several { "(several)".to_string() } else { fallback.clone() };
             let tip = if several { "Select one object to rename it" } else { "The object's name. Enter or clicking away sets it; Esc leaves it as it was" };
             let r = ui.add_enabled(!several, egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(150.0)).on_hover_text(tip).on_disabled_hover_text(tip);
-            if several {
-                // (Nothing to rename.)
-            } else if r.has_focus() {
-                self.sel_ui.name = Some((node, text.clone()));
-            } else if was_typing && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                *rename = Some((node, text.clone()));
+            if !several {
+                match crate::fields::text_edit(r.has_focus(), was_typing, ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+                    crate::fields::Edit::Typing => self.sel_ui.name = Some((node, text.clone())),
+                    crate::fields::Edit::Commit => *rename = Some((node, text.clone())),
+                    // Esc: the typed name is dropped; next frame the field shows the old one.
+                    crate::fields::Edit::Cancel | crate::fields::Edit::Idle => {}
+                }
             }
             ui.end_row();
             ui.label(theme::dim("Kind"));
@@ -441,7 +442,7 @@ impl MirrorApp {
         ui.horizontal(|ui| {
             ui.label(theme::dim("Resize")).on_hover_text("The model's own box, in voxels (1 to 256 per side). Set the new size, choose where the voxels stay, then Apply");
             for (v, axis) in size.iter_mut().zip(["X", "Y", "Z"]) {
-                ui.add(egui::DragValue::new(v).range(1..=256).speed(0.2)).on_hover_text(format!("{axis} size"));
+                ui.add(egui::DragValue::new(v).range(1..=256).speed(0.2).update_while_editing(false)).on_hover_text(format!("{axis} size"));
             }
         });
         ui.horizontal(|ui| {
