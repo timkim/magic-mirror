@@ -174,7 +174,6 @@ pub struct MirrorApp {
     pub newer: std::sync::Arc<std::sync::Mutex<Option<crate::update::Newer>>>,
     /// The last export's file or folder, for "Show".
     pub exported: Option<PathBuf>,
-    pub export_scale: f64,
     pub export_range: (i32, i32),
     /// A Select-mode drag: where it started and the selection before it.
     /// A rectangle being dragged out to select with (view.rs).
@@ -225,6 +224,9 @@ impl MirrorApp {
         let rs = cc.wgpu_render_state.as_ref().ok_or("Magic Mirror needs the wgpu renderer")?;
         let info = rs.adapter.get_info();
         let mut renderer = Renderer::with_device(rs.device.clone(), rs.queue.clone(), format!("{} ({:?})", info.name, info.backend));
+        // The largest output size this GPU can render (the Output panel's custom size).
+        let limits = rs.device.limits();
+        crate::units::set_gpu_limits(limits.max_texture_dimension_2d, (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size));
         let settings = schema::defaults();
         let (w, h) = settings::output_size(&settings);
         renderer.resize(w, h);
@@ -284,7 +286,6 @@ impl MirrorApp {
             clips: Default::default(),
             newer: crate::update::check(),
             exported: None,
-            export_scale: 1.0,
             export_range: (0, -1),
             marquee: None,
             sel_shown: None,
@@ -298,7 +299,7 @@ impl MirrorApp {
             saved_look: String::new(),
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
-        app.prefs_apply(render);
+        app.prefs_apply();
         crate::folds::seed(&cc.egui_ctx, &app.prefs.prefs.sections);
         match path {
             Some(p) => app.open(PathBuf::from(p)),
@@ -1287,22 +1288,22 @@ impl MirrorApp {
             }
             _ => "the live camera".to_string(),
         };
+        // Exports are always at the full output size.
         let (w, h) = settings::output_size(&{
             let mut s = Snapshot(settings.0.clone());
-            s.set("out.previewScale", serde_json::json!(self.export_scale));
+            s.set("out.previewScale", serde_json::json!(1.0));
             s
         });
         self.log.add(
             "export",
             format!(
-                "Start {} at {}x{} (export size {:.0}%), {} samples, frame {}, using {camera}; camera yaw {:.1} pitch {:.1} distance {:.1} {}",
+                "Start {} at {}x{}, {} samples, frame {}, using {camera}; camera yaw {:.1} pitch {:.1} distance {:.1} {}",
                 match &target {
                     crate::export::Target::Image(p) => format!("image {}", p.display()),
                     crate::export::Target::Animation { dir, first, last, .. } => format!("frames {first}-{last} to {}", dir.display()),
                 },
                 w,
                 h,
-                self.export_scale * 100.0,
                 self.settings.num("anim.exportSamples", 256.0),
                 self.time,
                 self.settings.num("cam.yaw", 0.0),
@@ -1313,7 +1314,7 @@ impl MirrorApp {
         );
         let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
         let samples = self.settings.num("anim.exportSamples", 256.0).max(1.0) as u32;
-        self.export = Some(crate::export::Export::start(vox, settings, hdr, target, samples, self.export_scale));
+        self.export = Some(crate::export::Export::start(vox, settings, hdr, target, samples));
     }
 
     /// Render the current frame at full size and save it as a PNG.
@@ -1322,7 +1323,7 @@ impl MirrorApp {
         let stem = s.name.trim_end_matches(".vox").to_string();
         let name = if self.timeline_end() > 0 { format!("{stem}_{:04}.png", self.time) } else { format!("{stem}.png") };
         // The Model view saves what it shows (at its size on screen, without the UI drawn over
-        // it); the Render view renders the frame at the export size.
+        // it); the Render view renders the frame at the output size.
         if self.view == View::Model {
             let name = name.replace(".png", "_model.png");
             let Some((w, h, px)) = self.renderer.read_model_pixels() else { return self.say("The Model view hasn't been drawn yet") };
