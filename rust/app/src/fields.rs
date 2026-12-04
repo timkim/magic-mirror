@@ -76,6 +76,19 @@ pub fn text_edit(has_focus: bool, was_typing: bool, esc: bool) -> Edit {
     }
 }
 
+/// A number field limited to `range` for what is typed or dragged, that shows a value already
+/// outside it (from a file: MagicaVoxel stores values past our ranges) as it is. egui's own
+/// default clamps such a value as soon as the field is drawn and reports that as a change, so
+/// just opening a scene changed it and marked it unsaved.
+pub fn ranged_drag<'a, N: egui::emath::Numeric>(v: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::DragValue<'a> {
+    egui::DragValue::new(v).range(range).clamp_existing_to_range(false)
+}
+
+/// A slider that, like `ranged_drag`, leaves a value outside its range alone until it's used.
+pub fn ranged_slider<'a, N: egui::emath::Numeric>(v: &'a mut N, range: std::ops::RangeInclusive<N>) -> egui::Slider<'a> {
+    egui::Slider::new(v, range).clamping(egui::SliderClamping::Edits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +230,39 @@ mod tests {
         frame(&ctx, vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }, egui::Event::Text("64".into())], &mut name, &mut v, None);
         frame(&ctx, vec![key(egui::Key::Enter)], &mut name, &mut v, None);
         assert_eq!(v, 64);
+    }
+
+    /// The Colour panel's material sliders (panels.rs `material_editor`) draw the selected
+    /// colour's material values with two decimals. egui's default slider stores a value rounded
+    /// to those decimals (and clamped to its range) as soon as it is drawn and reports that as
+    /// a change: a material MagicaVoxel saved as `_d 0.080279` or `_rough 0.237` became 0.08 or
+    /// 0.24, a palette edit, and the scene was unsaved right after opening. Now a value is shown
+    /// as it is, and changes only when the slider is used. The same for numbers past a range.
+    #[test]
+    fn a_material_value_is_shown_as_it_is() {
+        let ctx = egui::Context::default();
+        for ty in ["_metal", "_glass", "_emit", "_blend", "_media"] {
+            for &(key, _, min, max, _) in crate::panels::material_fields(ty) {
+                let fine = min + (max - min) * 0.123457;
+                for start in [fine, min - 0.5, max + 1.5] {
+                    let (mut a, mut b) = (start, start);
+                    let mut changed = false;
+                    for _ in 0..2 {
+                        ctx.run_ui(input(vec![]), |ui| {
+                            changed |= ui.add(ranged_slider(&mut a, min..=max).max_decimals(2)).changed();
+                            changed |= ui.add(ranged_drag(&mut b, min..=max).max_decimals(2)).changed();
+                        })
+                        .textures_delta
+                        .clear();
+                    }
+                    assert!(!changed && a == start && b == start, "{ty} {key} {start}: {a} {b}");
+                }
+                // What it was: drawing alone rounds the value and calls it a change.
+                let mut c = fine;
+                let mut plain = false;
+                ctx.run_ui(input(vec![]), |ui| plain = ui.add(egui::Slider::new(&mut c, min..=max).max_decimals(2)).changed()).textures_delta.clear();
+                assert!(plain && c != fine, "{ty} {key}: egui's default slider no longer changes a value by drawing it");
+            }
+        }
     }
 }

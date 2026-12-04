@@ -275,7 +275,7 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
             // MagicaVoxel's multiplier on screen, stops in the setting. A file's value past the
             // range is shown as it is (not clamped until it's changed).
             let mut v = crate::units::exposure_shown(s.num(f.key, default.as_f64().unwrap_or(0.0)));
-            let r = ui.add(egui::DragValue::new(&mut v).range(*min..=*max).clamp_existing_to_range(false).speed(*step).max_decimals(2).update_while_editing(false));
+            let r = ui.add(crate::fields::ranged_drag(&mut v, *min..=*max).speed(*step).max_decimals(2).update_while_editing(false));
             if r.changed() {
                 s.set(f.key, json!(crate::units::exposure_setting(v)));
             }
@@ -287,7 +287,7 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
             // A full turn (yaw, roll, rotation): keep going round instead of stopping at the end.
             let angle = (*max - *min - 360.0).abs() < 1e-9;
             // A typed number is set on Enter or a click elsewhere; Esc leaves the old one (fields.rs).
-            let r = if angle { ui.add(egui::DragValue::new(&mut v).speed(*step).max_decimals(decimals).update_while_editing(false)) } else { ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(*step).max_decimals(decimals).update_while_editing(false)) };
+            let r = if angle { ui.add(egui::DragValue::new(&mut v).speed(*step).max_decimals(decimals).update_while_editing(false)) } else { ui.add(crate::fields::ranged_drag(&mut v, *min..=*max).speed(*step).max_decimals(decimals).update_while_editing(false)) };
             if r.changed() {
                 if angle {
                     v = wrap_angle(v, *min);
@@ -412,4 +412,101 @@ fn size_field(ui: &mut egui::Ui, s: &mut Snapshot, key: &str, options: &[(&str, 
     });
     ui.data_mut(|d| d.insert_temp(id, custom));
     changed
+}
+
+/// Opening a scene must not make it unsaved: nothing the settings columns draw may change a
+/// value the file holds (egui's number fields used to clamp one outside their range as soon as
+/// they were drawn, which counted as an edit).
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+    use magic_prism::vox_settings::{settings_fingerprint, settings_from_vox};
+
+    /// The settings as `finish_loading` makes them: defaults, the file's, then the app's own.
+    fn opened(bytes: &[u8]) -> Snapshot {
+        let file = magic_prism::vox::parse(bytes).unwrap();
+        let mut s = defaults();
+        for (k, v) in settings_from_vox(&file) {
+            s.set(&k, v);
+        }
+        let p = crate::prefs::Prefs::default();
+        p.apply_view_options(&mut s);
+        p.apply_sampling(&mut s);
+        p.apply_output(&mut s);
+        s
+    }
+
+    /// Two frames of every settings group, all sections open, as the Render view's settings
+    /// column, the Camera section, the Output panel and the timeline's menu draw them.
+    fn draw_all(s: &mut Snapshot) -> bool {
+        let ctx = egui::Context::default();
+        let mut changed = false;
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 2000.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                for g in ALL {
+                    let c = show(ui, s, g);
+                    changed |= c.render || c.image;
+                }
+            })
+            .textures_delta
+            .clear();
+        }
+        changed
+    }
+
+    fn assert_untouched(name: &str, bytes: &[u8]) {
+        let mut s = opened(bytes);
+        let (before, look) = (s.0.clone(), settings_fingerprint(&s));
+        let changed = draw_all(&mut s);
+        let moved: Vec<&String> = s.0.iter().filter(|(k, v)| before.get(*k) != Some(*v)).map(|(k, _)| k).collect();
+        assert!(!changed && moved.is_empty(), "{name}: drawing the settings changed {moved:?}");
+        assert_eq!(settings_fingerprint(&s), look, "{name}: unsaved after opening");
+    }
+
+    #[test]
+    fn the_test_scenes_open_unchanged() {
+        let mut n = 0;
+        for dir in ["../../test-scenes", "../../test-scenes/match"] {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.extension().is_some_and(|x| x == "vox") {
+                    assert_untouched(&p.display().to_string(), &std::fs::read(&p).unwrap());
+                    n += 1;
+                }
+            }
+        }
+        assert!(n >= 20, "{n} scenes");
+    }
+
+    /// Values MagicaVoxel can store that are outside the ranges of our fields (and some with six
+    /// decimals, more than the fields show), under each sky (each shows its own fields), with
+    /// bloom on (its fields show only then) and camera slots past the camera fields' ranges.
+    #[test]
+    fn values_outside_the_field_ranges_open_unchanged() {
+        use magic_prism::vox_write::{write_new, NewObject, NewScene};
+        let kv = |p: &[(&str, &str)]| p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        for mode in ["0", "1", "2"] {
+            for expo in ["1.74", "20", "0.001"] {
+                let render_objects = vec![
+                    kv(&[("_type", "_env"), ("_mode", mode)]),
+                    kv(&[("_type", "_inf"), ("_i", "15"), ("_k", "255 240 200"), ("_angle", "95 400"), ("_area", "1.5"), ("_disk", "1")]),
+                    kv(&[("_type", "_uni"), ("_i", "0.737519"), ("_k", "255 255 255")]),
+                    kv(&[("_type", "_ibl"), ("_path", "sky.hdr"), ("_i", "1.234567"), ("_angle", "400 0")]),
+                    kv(&[("_type", "_atm"), ("_ray_d", "3"), ("_ray_k", "45 104 255"), ("_mie_d", "2.5"), ("_mie_k", "255 255 255"), ("_mie_g", "1"), ("_o3_d", "0"), ("_o3_k", "105 255 110")]),
+                    kv(&[("_type", "_fog_uni"), ("_d", "1.5"), ("_k", "255 255 255"), ("_g", "0.95")]),
+                    kv(&[("_type", "_lens"), ("_proj", "0"), ("_fov", "150"), ("_aperture", "12"), ("_blade_n", "0"), ("_blade_r", "0")]),
+                    kv(&[("_type", "_film"), ("_expo", expo), ("_vig", "1.5"), ("_aces", "1"), ("_gam", "4")]),
+                    kv(&[("_type", "_bloom"), ("_mix", "1.5"), ("_scale", "2"), ("_aspect", "3"), ("_threshold", "6")]),
+                    kv(&[("_type", "_ground"), ("_color", "120 90 60"), ("_hor", "3")]),
+                    kv(&[("_type", "_bg"), ("_color", "10 20 30")]),
+                    kv(&[("_type", "_setting"), ("_ground", "1"), ("_grid", "0"), ("_edge", "0"), ("_bg_c", "0"), ("_bg_a", "0"), ("_scale", "1 1 1"), ("_cell", "1")]),
+                    kv(&[("_type", "_magic_mirror"), ("_dn_strength", "5"), ("_focus", "6000"), ("_atm_i", "12"), ("_end", "30")]),
+                ];
+                let cameras = (0..10).map(|i| (i, kv(&[("_mode", "pers"), ("_focus", "0 0 0"), ("_angle", "-95 30 0"), ("_radius", "60000"), ("_frustum", "0.4"), ("_fov", "150")]))).collect();
+                let bytes = write_new(&NewScene { objects: vec![NewObject { name: "a".into(), size: [2, 2, 2], voxels: vec![[0, 0, 0, 1]], translation: None, rotation: None }], render_objects, cameras, ..Default::default() });
+                assert_untouched(&format!("sky {mode}, exposure {expo}"), &bytes);
+            }
+        }
+    }
 }
