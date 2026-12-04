@@ -12,6 +12,7 @@ pub mod scene;
 pub mod scenes;
 pub mod setting_defs;
 pub mod settings;
+pub mod version;
 pub mod vox;
 pub mod vox_settings;
 pub mod vox_write;

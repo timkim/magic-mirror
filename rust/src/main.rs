@@ -3,8 +3,10 @@
 //!   prism http://192.168.1.20:8080 [--name office-pc] [--once]
 //!       Join a render farm: take frames from the coordinator, render, send PNGs back.
 //!
-//!   prism coordinator [--port 8080] [--out farm-output] [--lease 600]
+//!   prism coordinator [--port 8080] [--out farm-output] [--lease 600] [--allow-unversioned]
 //!       Run the farm: hand frames to workers, save their PNGs, stitch a video (with ffmpeg).
+//!       Only workers on the same build (same render fingerprint) get frames; with
+//!       --allow-unversioned, workers that don't say their version (older ones, web app) do too.
 //!
 //!   prism render scene.vox out.png [--settings snapshot.json] [--frame N | --frames A-B]
 //!             [--samples N] [--hdr sky.hdr] [--set key=value ...] [--dump-settings out.json]
@@ -130,7 +132,12 @@ fn coordinator_cmd(args: &[String]) -> Result<(), String> {
     let port = get("--port").map(|p| p.parse().map_err(|_| "bad --port")).transpose()?.unwrap_or(8080);
     let lease = get("--lease").map(|p| p.parse().map_err(|_| "bad --lease")).transpose()?.unwrap_or(600);
     let out = std::path::PathBuf::from(get("--out").unwrap_or_else(|| "farm-output".into()));
-    let _c = magic_prism::coordinator::Coordinator::start(port, out, lease, std::sync::Arc::new(|l| println!("{l}")))?;
+    let allow = args.iter().any(|a| a == "--allow-unversioned");
+    let c = magic_prism::coordinator::Coordinator::start(port, out, lease, std::sync::Arc::new(|l| println!("{l}")))?;
+    if allow {
+        c.queue.lock().unwrap().allow_unversioned = true;
+        println!("[prism] workers that don't say their version get frames too (--allow-unversioned)");
+    }
     if let Some(ip) = magic_prism::coordinator::lan_address() {
         println!("[prism] other PCs: prism http://{ip}:{port}");
     }
@@ -147,7 +154,7 @@ fn main() {
         Some("inspect") => inspect_cmd(&args[1..]),
         Some("scenes") => scenes_cmd(&args[1..]),
         Some(url) if url.starts_with("http://") || url.starts_with("https://") => farm::run(url, &args[1..]),
-        _ => Err("usage:\n  prism <coordinator-url> [--name NAME] [--once]\n  prism coordinator [--port 8080] [--out farm-output] [--lease 600]\n  prism render <scene.vox> <out.png> [--settings snapshot.json] [--set key=value] [options]\n  prism inspect <scene.vox>\n  prism scenes <dir>".into()),
+        _ => Err("usage:\n  prism <coordinator-url> [--name NAME] [--once]\n  prism coordinator [--port 8080] [--out farm-output] [--lease 600] [--allow-unversioned]\n  prism render <scene.vox> <out.png> [--settings snapshot.json] [--set key=value] [options]\n  prism inspect <scene.vox>\n  prism scenes <dir>".into()),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");
