@@ -45,6 +45,7 @@ mod fields;
 mod markdown;
 mod units;
 mod cursor;
+mod swatches;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
