@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.8
+
+- Fixed: dragging a material slider (Phase, Density...) or showing a longer value no longer
+  widens the palette column; only dragging a column's edge resizes it. The same holds for the
+  Render settings, right and assistant columns (the Camera Target's numbers no longer widen the
+  right column).
+- Changed: the palette stays 8 columns wide like MagicaVoxel; it only switches to 16 x 16 when
+  the column is made much wider than 8 columns can use, and switches back once it is clearly
+  narrower again.
+- Changed: material and RGB/HSV rows keep their label, slider and number in fixed places; long
+  names such as "Cloud / media" are shortened to fit.
+
 ## 0.14.7
 
 - Palette: the swatches keep one size whichever colour or material is selected (the room under
