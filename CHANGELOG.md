@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.5
+
+- Editing a model starts with the Box brush in Attach mode. Whatever you pick is kept for the
+  rest of the session.
+- The editing cursor is MagicaVoxel's: a red square on the face under the pointer (or on the
+  floor cell of an empty model) instead of a wire cube around the voxel. Bigger Voxel brushes
+  and Pattern still show their footprint.
+- Fixed: the Render view could stay on an old picture until a restart after the assistant
+  rendered a preview.
+- Fixed: opening some scenes marked them unsaved at once and asked to save on closing. The
+  Colour panel rounded the selected colour's material values to two decimals just by showing
+  them, and settings fields clamped file values outside their ranges. Values from a file are
+  now shown as they are and change only when you edit them.
+- The Log says what first made a scene unsaved.
+
 ## 0.14.4
 
 - The app always starts in the Model view (the last view is no longer remembered; other
