@@ -572,7 +572,7 @@ impl Editor {
             also: vec![],
             editing: None,
             tool: Tool::Attach,
-            brush: Brush::Voxel,
+            brush: Brush::Box,
             mirror: [false; 3],
             color: 1,
             undo: vec![],
@@ -2464,8 +2464,28 @@ mod brush_tests {
     }
 
     #[test]
+    fn box_attach_is_the_starting_tool_and_a_pick_is_kept() {
+        // A fresh start edits with the Box brush in Attach mode.
+        let ed = Editor::new();
+        assert_eq!((ed.brush, ed.tool), (Brush::Box, Tool::Attach));
+        // What was picked during the run stays through a new or opened scene (reset).
+        let mut ed = Editor::new();
+        (ed.brush, ed.tool) = (Brush::Voxel, Tool::Paint);
+        ed.reset();
+        assert_eq!((ed.brush, ed.tool), (Brush::Voxel, Tool::Paint));
+        // ... and from one model to the next.
+        let (b, mut ed, _) = setup();
+        (ed.brush, ed.tool) = (Brush::Face, Tool::Erase);
+        let node = ed.editing.as_ref().unwrap().node;
+        ed.exit();
+        ed.enter(&b, node);
+        assert_eq!((ed.brush, ed.tool), (Brush::Face, Tool::Erase));
+    }
+
+    #[test]
     fn voxel_brush_sizes() {
         let (mut b, mut ed, off) = setup();
+        ed.brush = Brush::Voxel;
         ed.opts.size = 3;
         ed.opts.round = false;
         ed.opts.solid = true;
@@ -2543,6 +2563,7 @@ mod brush_tests {
     #[test]
     fn region_select_connected_or_colour() {
         let (mut b, mut ed, off) = setup();
+        ed.brush = Brush::Voxel;
         // Two separate dots of the same colour.
         ed.press(&mut b, floor(1, 1), down(off, 1.5, 1.5), Mods::default());
         ed.release();
@@ -2716,6 +2737,7 @@ mod brush_extras_tests {
         // "surface mode only touches the outside layer": a 5³ cube in a 7³ model, hit on its
         // top at (2, 2, 4), web size 3 = 5 across here.
         let (mut b, mut ed, off) = setup([7, 7, 7], &cube5());
+        ed.brush = Brush::Voxel;
         (ed.opts.size, ed.opts.round, ed.opts.surface) = (5, true, true);
         // (Surface reaches like a ball whatever 2D / 3D says.)
         ed.opts.solid = false;
@@ -2909,6 +2931,7 @@ mod brush_extras_tests {
     fn shift_swaps_attach_and_erase_for_one_stroke() {
         let (mut b, mut ed, off) = setup([8, 8, 8], &[([2, 2, 0], 1), ([3, 2, 0], 1)]);
         let swap = Mods { swap: true, ..Default::default() };
+        ed.brush = Brush::Voxel;
         assert_eq!(ed.tool, Tool::Attach);
         ed.press(&mut b, top(2, 2, 0), down(off, 2.5, 2.5), swap);
         assert_eq!(ed.tool, Tool::Erase);

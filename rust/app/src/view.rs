@@ -69,6 +69,16 @@ impl Lens {
     fn cells(&self, painter: &egui::Painter, lo: [i32; 3], hi: [i32; 3], stroke: Stroke) {
         self.cube(painter, lo.map(|v| v as f64), hi.map(|v| v as f64 + 1.0), stroke);
     }
+
+    /// The editing cursor: a red outline on one face (four world corners, in order), over a thin
+    /// dark edge so it shows on any voxel colour.
+    fn face_mark(&self, painter: &egui::Painter, quad: [[f64; 3]; 4]) {
+        let pts: Option<Vec<Pos2>> = quad.iter().map(|c| self.project(*c)).collect();
+        let Some(pts) = pts else { return };
+        let [r, g, b] = crate::cursor::RED;
+        painter.add(egui::Shape::closed_line(pts.clone(), Stroke::new(3.5, Color32::from_black_alpha(150))));
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.75, Color32::from_rgb(r, g, b))));
+    }
 }
 
 /// The move arrows' length on screen, in points.
@@ -1064,7 +1074,10 @@ impl MirrorApp {
             if let Some(p) = response.hover_pos() {
                 let (o, d) = lens.ray(p);
                 if let (Some(t), Some(pl)) = (self.editor.target(&scene.baker, o, d), self.editor.edit_placement(&scene.baker)) {
-                    if self.editor.brush == edit::Brush::Pattern && self.editor.tool.draws() {
+                    // (Shift swaps Attach and Erase for the stroke; during it the tool already is.)
+                    let tool = self.editor.tool_with(!self.editor.dragging() && ui.input(|i| i.modifiers.shift && !i.modifiers.alt));
+                    let brush = self.editor.brush;
+                    if brush == edit::Brush::Pattern && tool.draws() {
                         // Outline where the pattern would land.
                         let cells = self.editor.brush_cells(file, t);
                         if !cells.is_empty() {
@@ -1074,31 +1087,29 @@ impl MirrorApp {
                             lens.cells(&painter, lo, hi, Stroke::new(3.5, Color32::from_black_alpha(170)));
                             lens.cells(&painter, lo, hi, Stroke::new(1.5, theme::LIVE));
                         }
-                    } else {
-                        // (Shift swaps Attach and Erase for the stroke; during it the tool already is.)
-                        let tool = self.editor.tool_with(!self.editor.dragging() && ui.input(|i| i.modifiers.shift && !i.modifiers.alt));
+                    } else if tool.draws() && brush == edit::Brush::Voxel && self.editor.opts.size > 1 {
+                        // A bigger Voxel brush also shows its whole footprint, in the tool's colour.
                         let local = if tool == edit::Tool::Attach { t.above() } else { t.hit };
-                        let color = match tool {
-                            edit::Tool::Erase | edit::Tool::RegionRemove => Color32::from_rgb(0xf0, 0x60, 0x50),
-                            edit::Tool::Attach | edit::Tool::Paint | edit::Tool::RegionReplace => theme::LIVE,
-                            _ => Color32::WHITE,
-                        };
-                        // The Voxel brush shows its whole footprint; the rest show the one cell.
-                        let (lo, hi) = if tool.draws() && self.editor.brush == edit::Brush::Voxel && self.editor.opts.size > 1 {
-                            let axis = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
-                            // Surface: the box round the layer it would change (small brushes;
-                            // big ones show the whole reach, as the other shapes do).
-                            let surface = if self.editor.opts.surface && self.editor.opts.size <= 24 { self.editor.voxel_cells(file, local, axis, tool == edit::Tool::Attach) } else { vec![] };
-                            let cells = if surface.is_empty() { self.editor.voxel_shape(local, axis) } else { surface };
-                            let ws: Vec<[i32; 3]> = cells.iter().map(|c| transform_voxel(file, &pl, c[0], c[1], c[2])).collect();
-                            ([0, 1, 2].map(|i| ws.iter().map(|p| p[i]).min().unwrap()), [0, 1, 2].map(|i| ws.iter().map(|p| p[i]).max().unwrap()))
-                        } else {
-                            let w = transform_voxel(file, &pl, local[0], local[1], local[2]);
-                            (w, w)
-                        };
+                        let color = if tool == edit::Tool::Erase { Color32::from_rgb(0xf0, 0x60, 0x50) } else { theme::LIVE };
+                        let axis = (0..3).find(|&i| t.normal[i] != 0).unwrap_or(2);
+                        // Surface: the box round the layer it would change (small brushes;
+                        // big ones show the whole reach, as the other shapes do).
+                        let surface = if self.editor.opts.surface && self.editor.opts.size <= 24 { self.editor.voxel_cells(file, local, axis, tool == edit::Tool::Attach) } else { vec![] };
+                        let cells = if surface.is_empty() { self.editor.voxel_shape(local, axis) } else { surface };
+                        let ws: Vec<[i32; 3]> = cells.iter().map(|c| transform_voxel(file, &pl, c[0], c[1], c[2])).collect();
+                        let lo = [0, 1, 2].map(|i| ws.iter().map(|p| p[i]).min().unwrap());
+                        let hi = [0, 1, 2].map(|i| ws.iter().map(|p| p[i]).max().unwrap());
                         // A dark edge under the colour keeps it visible on any palette colour.
-                        lens.cells(&painter, lo, hi, Stroke::new(3.5, Color32::from_black_alpha(170)));
-                        lens.cells(&painter, lo, hi, Stroke::new(1.5, color));
+                        lens.cells(&painter, lo, hi, Stroke::new(3.0, Color32::from_black_alpha(150)));
+                        lens.cells(&painter, lo, hi, Stroke::new(1.0, color));
+                    }
+                    // The cursor itself: MagicaVoxel's red mark on the face under the pointer (the
+                    // floor cell on an empty model). Not while a Box, Face or Geometry stroke or a
+                    // transform is dragged out (the voxels being reshaped are the preview then), nor
+                    // under a rectangle select.
+                    let reshaping = (self.editor.dragging() && !(tool.draws() && brush == edit::Brush::Voxel)) || self.marquee.is_some();
+                    if !reshaping {
+                        lens.face_mark(&painter, crate::cursor::face_quad(&pl, file.models[pl.model].size, t.hit, t.normal));
                     }
                 }
             }
