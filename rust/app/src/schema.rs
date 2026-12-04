@@ -351,6 +351,25 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
     }
 }
 
+/// A floating panel (the Output panel) is clicked away from: a click outside it and its button.
+/// Not a click that belongs to a dropdown that was open as the frame began (`dropdown_was_open`,
+/// read before the panel is drawn): a choice in its list, which hangs outside the panel, or
+/// the click that closes it. By the time the panel is drawn that dropdown has already closed
+/// on the click, so the check after it can't see it.
+pub fn clicked_away(ctx: &egui::Context, panel: egui::Rect, button: egui::Rect, dropdown_was_open: bool) -> bool {
+    let outside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| !panel.contains(p) && !button.contains(p)));
+    outside && !dropdown_was_open && !egui::Popup::is_any_open(ctx)
+}
+
+/// How tall a dropdown's list must be to show `n` entries without scrolling (egui's default,
+/// `combo_height`, holds six of this theme's rows).
+pub fn list_height(ui: &egui::Ui, n: usize) -> f32 {
+    let sp = ui.spacing();
+    let row = sp.interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * sp.button_padding.y);
+    // A point a row spare for rounding to pixels.
+    (n as f32 * (row + 1.0) + n.saturating_sub(1) as f32 * sp.item_spacing.y).max(sp.combo_height)
+}
+
 /// The output size: a preset from the list, or "Custom…" for a width and a height of its own.
 fn size_field(ui: &mut egui::Ui, s: &mut Snapshot, key: &str, options: &[(&str, &str)], default: &str) -> bool {
     use crate::units;
@@ -362,9 +381,12 @@ fn size_field(ui: &mut egui::Ui, s: &mut Snapshot, key: &str, options: &[(&str, 
     let mut custom = preset.is_none() || ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let (cw, ch) = units::parse_size(&cur).unwrap_or((1080, 1920));
     let mut changed = false;
+    let mut focus_width = false;
     ui.vertical(|ui| {
         let text = if custom { format!("Custom {cw} × {ch}") } else { preset.map(|o| o.1.to_string()).unwrap_or_default() };
-        egui::ComboBox::from_id_salt(key).selected_text(text).show_ui(ui, |ui| {
+        // Tall enough for every preset and "Custom…" without scrolling the list.
+        let list_h = list_height(ui, options.len() + 1);
+        egui::ComboBox::from_id_salt(key).selected_text(text).height(list_h).show_ui(ui, |ui| {
             for (v, label) in options.iter() {
                 if ui.selectable_label(!custom && cur == *v, *label).clicked() {
                     if cur != *v {
@@ -376,6 +398,8 @@ fn size_field(ui: &mut egui::Ui, s: &mut Snapshot, key: &str, options: &[(&str, 
             }
             if ui.selectable_label(custom, "Custom…").clicked() {
                 custom = true;
+                // Straight into typing the width.
+                focus_width = true;
             }
         });
         if custom {
@@ -384,6 +408,9 @@ fn size_field(ui: &mut egui::Ui, s: &mut Snapshot, key: &str, options: &[(&str, 
             let tip = format!("{} to {} pixels", units::MIN_SIDE, units::max_side());
             let r = ui.horizontal(|ui| {
                 let a = ui.add(egui::DragValue::new(&mut w).speed(1.0).update_while_editing(false)).on_hover_text(format!("Width: {tip}"));
+                if focus_width {
+                    a.request_focus();
+                }
                 ui.label("×");
                 let b = ui.add(egui::DragValue::new(&mut h).speed(1.0).update_while_editing(false)).on_hover_text(format!("Height: {tip}"));
                 a.changed() || b.changed()
@@ -508,5 +535,120 @@ mod open_tests {
                 assert_untouched(&format!("sky {mode}, exposure {expo}"), &bytes);
             }
         }
+    }
+}
+
+/// The Output panel's Size dropdown, through egui with no window and in the app's theme: the
+/// list shows every entry unscrolled, and choosing one (Custom… included) leaves the panel
+/// open, with the width field ready to type in after Custom….
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use egui::{Pos2, Rect};
+
+    struct Panel {
+        ctx: egui::Context,
+        s: Snapshot,
+        open: bool,
+    }
+
+    impl Panel {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            Panel { ctx, s: defaults(), open: true }
+        }
+
+        /// One frame of the panel as panels.rs draws it, with `events`; the text shapes drawn
+        /// (text, where, clipped to).
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect, Rect)> {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 900.0))), events, ..Default::default() };
+            let (s, open) = (&mut self.s, &mut self.open);
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                let button = Rect::from_min_size(Pos2::new(600.0, 0.0), egui::vec2(60.0, 20.0));
+                let was_open = egui::Popup::is_any_open(&ctx);
+                let area = egui::Area::new(egui::Id::new("output-panel")).order(egui::Order::Foreground).fixed_pos(Pos2::new(10.0, 30.0)).show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(300.0);
+                        show(ui, s, &OUTPUT);
+                    });
+                });
+                if clicked_away(&ctx, area.response.rect, button, was_open) {
+                    *open = false;
+                }
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect)) } else { None })
+                .collect()
+        }
+
+        fn click(&mut self, p: Pos2) -> Vec<(String, Rect, Rect)> {
+            let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(p), button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(vec![]);
+            self.frame(vec![])
+        }
+    }
+
+    fn find<'a>(texts: &'a [(String, Rect, Rect)], what: &str) -> Option<&'a (String, Rect, Rect)> {
+        texts.iter().find(|t| t.0 == what)
+    }
+
+    #[test]
+    fn the_size_list_shows_custom_unscrolled() {
+        let n = OUTPUT.fields.iter().find_map(|f| if let Kind::Size(o) = f.kind { Some(o.len()) } else { None }).unwrap();
+        assert_eq!(n, 6);
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut h = 0.0;
+        ctx.run_ui(Default::default(), |ui| h = list_height(ui, n + 1)).textures_delta.clear();
+        // More than egui's default list, which this theme's rows overflow at seven.
+        assert!(h > 200.0, "{h}");
+    }
+
+    #[test]
+    fn choosing_custom_keeps_the_panel_open_with_the_width_field_focused() {
+        let mut p = Panel::new();
+        p.frame(vec![]);
+        let texts = p.frame(vec![]);
+        // The Size dropdown shows the default preset; open it.
+        let (_, combo, _) = find(&texts, "1080 × 1920 portrait").expect("the Size dropdown").clone();
+        let texts = p.click(combo.center());
+        assert!(egui::Popup::is_any_open(&p.ctx), "the list opened");
+        // All seven entries are drawn whole inside the list's clip: nothing to scroll to.
+        for label in ["1080 × 1920 portrait", "3840 × 2160", "Custom…"] {
+            let all: Vec<_> = texts.iter().filter(|t| t.0 == label).collect();
+            assert!(all.iter().any(|(_, r, clip)| clip.contains_rect(*r)), "{label}: {all:?}");
+        }
+        let (_, custom, _) = find(&texts, "Custom…").unwrap().clone();
+        let texts = p.click(custom.center());
+        // The list closed, the panel stayed open, and the width × height fields are there with
+        // the width field focused (a focused number field is a text field: typing replaces it).
+        assert!(!egui::Popup::is_any_open(&p.ctx));
+        assert!(p.open, "the Output panel closed on Custom…");
+        assert!(find(&texts, "×").is_some(), "no width × height fields");
+        assert!(p.ctx.memory(|m| m.focused()).is_some(), "the width field isn't focused");
+        assert!(find(&texts, "Custom 1080 × 1920").is_some());
+    }
+
+    #[test]
+    fn choosing_a_preview_size_keeps_the_panel_open() {
+        let mut p = Panel::new();
+        p.frame(vec![]);
+        let texts = p.frame(vec![]);
+        let (_, combo, _) = find(&texts, "50%").expect("the Preview dropdown").clone();
+        let texts = p.click(combo.center());
+        // The list's entry (the one not on the button): 100%, below the panel's Preview row.
+        let (_, full, _) = find(&texts, "100%").expect("the list").clone();
+        p.click(full.center());
+        assert!(p.open, "the Output panel closed on a Preview choice");
+        assert_eq!(p.s.0.get("out.previewScale").and_then(|v| v.as_f64()), Some(1.0));
+        // A click away still closes it (with no dropdown open).
+        p.click(Pos2::new(700.0, 850.0));
+        assert!(!p.open);
     }
 }
