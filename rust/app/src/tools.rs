@@ -852,23 +852,10 @@ impl MirrorApp {
             s.set("out.previewScale", json!(1.0));
             magic_prism::settings::output_size(&s)
         };
-        let k = (max as f64 / full.0.max(full.1) as f64).min(1.0);
-        let (pw, ph) = (((full.0 as f64 * k).round() as u32).max(1), ((full.1 as f64 * k).round() as u32).max(1));
         let f = magic_prism::settings::frame(&self.settings, self.ground());
         self.sync_lights();
-        self.renderer.resize(pw, ph);
-        self.renderer.samples = 0;
-        let mut done = 0;
-        while done < samples {
-            let n = (samples - done).min(8);
-            self.renderer.trace(&f, n);
-            self.renderer.wait();
-            done += n;
-        }
-        let px = self.renderer.read_pixels(&magic_prism::settings::post(&self.settings));
+        let (pw, ph, px) = preview_pixels(&mut self.renderer, &f, &magic_prism::settings::post(&self.settings), samples, full, max, (w, h));
         let png = magic_prism::renderer::encode_png(pw, ph, &px)?;
-        // Back to the Render view's size (it starts over).
-        self.renderer.resize(w, h);
         self.changed();
         // The assistant column shows it under the tool call.
         self.assistant.shot = Some((pw, ph, px));
@@ -878,6 +865,28 @@ impl MirrorApp {
             { "type": "text", "text": format!("{pw}×{ph}, {samples} samples, frame {}", self.time) }
         ] }))
     }
+}
+
+/// render_preview's picture: `samples` of the frame at the full output size `full` brought
+/// down to `max` pixels on its longer side, as (width, height, RGBA). The renderer is left at
+/// the Render view's size `view` again, with a new output texture (the Render view points egui
+/// at it: see `Shown::stale`).
+pub fn preview_pixels(renderer: &mut magic_prism::renderer::Renderer, f: &magic_prism::settings::Frame, post: &magic_prism::settings::Post, samples: u32, full: (u32, u32), max: u32, view: (u32, u32)) -> (u32, u32, Vec<u8>) {
+    let k = (max as f64 / full.0.max(full.1) as f64).min(1.0);
+    let (pw, ph) = (((full.0 as f64 * k).round() as u32).max(1), ((full.1 as f64 * k).round() as u32).max(1));
+    renderer.resize(pw, ph);
+    renderer.samples = 0;
+    let mut done = 0;
+    while done < samples {
+        let n = (samples - done).min(8);
+        renderer.trace(f, n);
+        renderer.wait();
+        done += n;
+    }
+    let px = renderer.read_pixels(post);
+    // Back to the Render view's size (it starts over).
+    renderer.resize(view.0, view.1);
+    (pw, ph, px)
 }
 
 /// What a scene tool changed, for the app to show (`MirrorApp::apply_effects`).
