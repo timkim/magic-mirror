@@ -1445,7 +1445,8 @@ impl MirrorApp {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        let typing = ctx.memory(|m| m.focused().is_some());
+        // (Also on the frame Esc leaves a field: that Esc only cancels the field's edit.)
+        let typing = crate::fields::typing(ctx);
         let k = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
         // Ctrl (Cmd): held now, or held for a key pressed this frame (a quick Ctrl+key can land
         // in one frame, with the modifier state not caught up yet).
@@ -1835,6 +1836,7 @@ impl eframe::App for MirrorApp {
         if let Some(t) = self.clips.outgoing.take() {
             ctx.copy_text(t);
         }
+        crate::fields::end_frame(&ctx);
     }
 
     fn on_exit(&mut self) {

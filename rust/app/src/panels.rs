@@ -129,7 +129,7 @@ mod row_tests {
 /// The brush size, fitted to the narrow tool column.
 fn size_slider(ui: &mut egui::Ui, size: &mut i32) {
     ui.spacing_mut().slider_width = (ui.available_width() - 52.0).max(40.0);
-    ui.add(egui::Slider::new(size, 1..=64)).on_hover_text("Brush size: how many voxels across (- and +)");
+    ui.add(egui::Slider::new(size, 1..=64).update_while_editing(false)).on_hover_text("Brush size: how many voxels across (- and +)");
 }
 
 fn section(ui: &mut egui::Ui, title: &str, open: bool, body: impl FnOnce(&mut egui::Ui)) {
@@ -1053,7 +1053,7 @@ impl MirrorApp {
                     });
                     // Close on Escape, or a click outside it (not in one of its dropdowns).
                     let outside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !b.rect.contains(p)));
-                    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (outside && !egui::Popup::is_any_open(&ctx)) {
+                    if crate::fields::app_esc(&ctx) || (outside && !egui::Popup::is_any_open(&ctx)) {
                         self.output_open = false;
                     }
                 }

@@ -272,7 +272,8 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
             let decimals = if *step >= 1.0 { 0 } else if *step >= 0.1 { 1 } else { 2 };
             // A full turn (yaw, roll, rotation): keep going round instead of stopping at the end.
             let angle = (*max - *min - 360.0).abs() < 1e-9;
-            let r = if angle { ui.add(egui::DragValue::new(&mut v).speed(*step).max_decimals(decimals)) } else { ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(*step).max_decimals(decimals)) };
+            // A typed number is set on Enter or a click elsewhere; Esc leaves the old one (fields.rs).
+            let r = if angle { ui.add(egui::DragValue::new(&mut v).speed(*step).max_decimals(decimals).update_while_editing(false)) } else { ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(*step).max_decimals(decimals).update_while_editing(false)) };
             if r.changed() {
                 if angle {
                     v = wrap_angle(v, *min);
@@ -324,7 +325,7 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
             let mut changed = false;
             ui.horizontal(|ui| {
                 for c in v.iter_mut() {
-                    changed |= ui.add(egui::DragValue::new(c).speed(*step).max_decimals(1)).changed();
+                    changed |= ui.add(egui::DragValue::new(c).speed(*step).max_decimals(1).update_while_editing(false)).changed();
                 }
             });
             if changed {
