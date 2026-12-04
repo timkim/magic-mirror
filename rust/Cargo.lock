@@ -1807,7 +1807,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "magic-mirror"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "arboard",
  "base64",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "magic-prism"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "bytemuck",
  "half",
