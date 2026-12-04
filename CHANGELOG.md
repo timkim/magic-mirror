@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.7
+
+- Palette: the swatches keep one size whichever colour or material is selected (the room under
+  the grid is always the longest material's). In a short window the colour editor scrolls under
+  the grid instead.
+- Output: the Size list shows all presets and Custom... without scrolling. Choosing Custom...
+  keeps the Output panel open with the width field ready to type, and choosing a Preview size
+  no longer closes the panel.
+
 ## 0.14.6
 
 - The selected palette colour is much easier to see: it is drawn slightly raised in a thick
