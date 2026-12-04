@@ -70,6 +70,10 @@ struct Loading {
 pub struct Shown {
     pub id: Option<TextureId>,
     pub size: (u32, u32),
+    /// The texture `id` points at. The renderer can make a new one of the same size (the
+    /// assistant's render_preview draws at its own size, then goes back), so the size alone
+    /// can't tell that egui must be pointed at the new one.
+    pub texture: Option<eframe::wgpu::Texture>,
 }
 
 #[derive(Default)]
