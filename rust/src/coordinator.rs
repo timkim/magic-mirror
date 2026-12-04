@@ -88,6 +88,52 @@ pub struct WorkerInfo {
     pub last_seen: u64,
     pub frames_done: u32,
     pub current: Option<(String, i32)>,
+    /// The worker's Magic Prism version and render fingerprint (None: it didn't say: an older
+    /// prism, or a web app / Node worker).
+    pub prism: Option<String>,
+    pub render: Option<String>,
+    /// Turned away for its version, and already logged as such (logged once, not every poll).
+    pub turned_away: bool,
+}
+
+/// How a worker's build compares with the controller's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Same render fingerprint: renders the same pixels.
+    Same,
+    /// A different render fingerprint.
+    Different,
+    /// The worker didn't send its version.
+    Unknown,
+}
+
+impl Fit {
+    pub fn of(controller_render: &str, worker_render: Option<&str>) -> Fit {
+        match worker_render {
+            None | Some("") => Fit::Unknown,
+            Some(r) if r == controller_render => Fit::Same,
+            Some(_) => Fit::Different,
+        }
+    }
+
+    /// As the status JSON shows it ("version" of each worker).
+    pub fn label(self) -> &'static str {
+        match self {
+            Fit::Same => "same",
+            Fit::Different => "different",
+            Fit::Unknown => "unknown",
+        }
+    }
+}
+
+/// What a worker gets when it asks for work.
+#[derive(Debug)]
+pub enum Ask {
+    Work(Work),
+    /// Nothing to do right now.
+    Idle,
+    /// Not on the controller's build: no frames. `first` is true the first time in a row (log it).
+    TurnedAway { fit: Fit, first: bool },
 }
 
 /// The frame queue (src/farm/queue.ts).
@@ -95,8 +141,14 @@ pub struct Queue {
     pub jobs: Vec<Job>,
     pub workers: Vec<WorkerInfo>,
     pub lease_ms: u64,
+    /// The controller's own version and render fingerprint (this build's, version.rs).
+    pub prism: String,
+    pub render: String,
+    /// Give frames to workers that don't say which version they are.
+    pub allow_unversioned: bool,
 }
 
+#[derive(Debug)]
 pub struct Work {
     pub job: String,
     pub frame: i32,
@@ -106,7 +158,52 @@ pub struct Work {
 
 impl Queue {
     pub fn new(lease_ms: u64) -> Self {
-        Queue { jobs: vec![], workers: vec![], lease_ms }
+        let id = crate::version::build_id();
+        Queue { jobs: vec![], workers: vec![], lease_ms, prism: id.prism, render: id.render, allow_unversioned: false }
+    }
+
+    /// How a worker with render fingerprint `render` compares with this controller.
+    pub fn fit(&self, render: Option<&str>) -> Fit {
+        Fit::of(&self.render, render)
+    }
+
+    /// Whether a worker of this fit gets frames.
+    pub fn allowed(&self, fit: Fit) -> bool {
+        fit == Fit::Same || (fit == Fit::Unknown && self.allow_unversioned)
+    }
+
+    /// A worker asks for work, saying which build it is (None for workers that don't): the next
+    /// frame, nothing, or no frames because it isn't on this controller's build.
+    pub fn ask(&mut self, worker: &str, name: &str, prism: Option<&str>, render: Option<&str>, now: u64) -> Ask {
+        let fit = self.fit(render);
+        let allowed = self.allowed(fit);
+        let w = self.seen(worker, name, now);
+        w.prism = prism.filter(|p| !p.is_empty()).map(str::to_string);
+        w.render = render.filter(|r| !r.is_empty()).map(str::to_string);
+        if !allowed {
+            w.current = None;
+            let first = !w.turned_away;
+            w.turned_away = true;
+            return Ask::TurnedAway { fit, first };
+        }
+        w.turned_away = false;
+        match self.next_work(worker, name, now) {
+            Some(work) => Ask::Work(work),
+            None => Ask::Idle,
+        }
+    }
+
+    /// The reply body for a worker turned away for its version. Sent with HTTP 202 (see
+    /// TURNED_AWAY_STATUS), which every older worker reads as "nothing to do".
+    pub fn turned_away_reply(&self, fit: Fit) -> Value {
+        let message = match fit {
+            Fit::Unknown => format!(
+                "This worker didn't say which version it is. The controller runs prism {} (render {}): run the same build on this PC.",
+                self.prism, self.render
+            ),
+            _ => format!("This worker is out of date: the controller runs prism {} (render {}). This PC needs the same build as the controller.", self.prism, self.render),
+        };
+        json!({ "outOfDate": true, "version": fit.label(), "prism": self.prism, "render": self.render, "message": message })
     }
 
     fn job(&mut self, id: &str) -> Option<&mut Job> {
@@ -117,7 +214,7 @@ impl Queue {
         let i = match self.workers.iter().position(|w| w.id == id) {
             Some(i) => i,
             None => {
-                self.workers.push(WorkerInfo { id: id.into(), name: name.into(), last_seen: now, frames_done: 0, current: None });
+                self.workers.push(WorkerInfo { id: id.into(), name: name.into(), last_seen: now, frames_done: 0, current: None, prism: None, render: None, turned_away: false });
                 self.workers.len() - 1
             }
         };
@@ -207,12 +304,23 @@ impl Queue {
                     "id": w.id, "name": w.name, "lastSeen": w.last_seen, "framesDone": w.frames_done,
                     "current": w.current.as_ref().map(|c| json!({"jobId": c.0, "frame": c.1})),
                     "online": now - w.last_seen < 30_000,
+                    "prism": w.prism, "render": w.render,
+                    "version": self.fit(w.render.as_deref()).label(),
+                    "allowed": self.allowed(self.fit(w.render.as_deref())),
                 })
             })
             .collect();
-        json!({ "jobs": jobs, "workers": workers })
+        json!({
+            "jobs": jobs, "workers": workers,
+            "controller": { "prism": self.prism, "render": self.render, "allowUnversioned": self.allow_unversioned },
+        })
     }
 }
+
+/// The HTTP status of the reply to a worker turned away for its version: a 2xx that isn't 200,
+/// so older workers (prism, tools/worker.ts, the web app) take it as "no work" and idle, rather
+/// than an error they would log as "can't reach the coordinator".
+pub const TURNED_AWAY_STATUS: u16 = 202;
 
 pub type Log = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -244,7 +352,7 @@ impl Coordinator {
                 }
             }
         });
-        log(format!("[prism] coordinator on port {port}; output in {}", out.display()));
+        log(format!("[prism] coordinator on port {port} (prism {}, render {}); output in {}", crate::version::PRISM, crate::version::render(), out.display()));
         Ok(Coordinator { port, out, queue, server, stopped })
     }
 
@@ -365,6 +473,19 @@ fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
     }
 }
 
+/// The controller's log line for a worker it turns away (once per worker).
+fn turned_away_line(q: &Queue, worker: &str, fit: Fit) -> String {
+    let w = q.workers.iter().find(|w| w.id == worker);
+    let name = w.map(|w| w.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(worker);
+    let theirs = match (fit, w) {
+        (Fit::Unknown, _) => "no version (an older prism, or a web app or Node worker)".to_string(),
+        (_, Some(w)) => format!("prism {} (render {})", w.prism.as_deref().unwrap_or("?"), w.render.as_deref().unwrap_or("?")),
+        _ => "?".into(),
+    };
+    let hint = if fit == Fit::Unknown { "; `prism coordinator --allow-unversioned` lets such workers render" } else { "; it needs the same build as the controller" };
+    format!("[prism] worker {name} gets no frames: it has {theirs}, the controller has prism {} (render {}){hint}", q.prism, q.render)
+}
+
 fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, log: &Log) {
     let method = req.method().as_str().to_string();
     let url = req.url().to_string();
@@ -379,6 +500,12 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
     }
     let now = now_ms();
     match (method.as_str(), &parts[1..]) {
+        ("GET", ["version"]) => {
+            let q = queue.lock().unwrap();
+            let v = json!({ "prism": q.prism, "render": q.render });
+            drop(q);
+            json_reply(req, 200, v)
+        }
         ("GET", ["status"]) => {
             let s = queue.lock().unwrap().status(now);
             json_reply(req, 200, s)
@@ -425,10 +552,28 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
         ("POST", ["work"]) => {
             let v: Value = body(&mut req, 64 << 10).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
             let Some(worker) = v["worker"].as_str() else { return json_reply(req, 400, json!({ "error": "worker id required" })) };
-            let work = queue.lock().unwrap().next_work(worker, v["name"].as_str().unwrap_or(""), now);
-            match work {
-                Some(w) => json_reply(req, 200, json!({ "jobId": w.job, "frame": w.frame, "samples": w.samples, "scale": w.scale })),
-                None => respond(req, 204, vec![], "text/plain"),
+            let name = v["name"].as_str().unwrap_or("");
+            let (ask, refusal) = {
+                let mut q = queue.lock().unwrap();
+                let ask = q.ask(worker, name, v["prism"].as_str(), v["render"].as_str(), now);
+                let refusal = match &ask {
+                    Ask::TurnedAway { fit, first } => {
+                        let line = first.then(|| turned_away_line(&q, worker, *fit));
+                        Some((q.turned_away_reply(*fit), line))
+                    }
+                    _ => None,
+                };
+                (ask, refusal)
+            };
+            if let Some((reply, line)) = refusal {
+                if let Some(l) = line {
+                    log(l);
+                }
+                return json_reply(req, TURNED_AWAY_STATUS, reply);
+            }
+            match ask {
+                Ask::Work(w) => json_reply(req, 200, json!({ "jobId": w.job, "frame": w.frame, "samples": w.samples, "scale": w.scale })),
+                _ => respond(req, 204, vec![], "text/plain"),
             }
         }
         (m, ["jobs", id, rest @ ..]) => {
@@ -622,6 +767,107 @@ mod tests {
         let older = job(&mut q, 0, 0, 10);
         assert_eq!(q.next_work("w", "", 100).unwrap().job, older);
         assert_eq!(q.next_work("w", "", 100).unwrap().job, newer);
+    }
+
+    // The version check: only workers on the controller's build (render fingerprint) get frames.
+
+    #[test]
+    fn a_worker_on_the_same_build_gets_frames() {
+        let mut q = Queue::new(1000);
+        job(&mut q, 0, 1, 0);
+        let r = q.render.clone();
+        assert!(matches!(q.ask("a", "pc-a", Some("9.9.9"), Some(&r), 1), Ask::Work(Work { frame: 0, .. })));
+        let st = q.status(1);
+        assert_eq!(st["workers"][0]["version"], "same");
+        assert_eq!(st["workers"][0]["prism"], "9.9.9");
+        assert_eq!(st["workers"][0]["allowed"], true);
+        assert_eq!(st["controller"]["render"], json!(r));
+    }
+
+    #[test]
+    fn a_worker_on_another_build_gets_none_and_is_flagged() {
+        let mut q = Queue::new(1000);
+        job(&mut q, 0, 1, 0);
+        assert!(matches!(q.ask("b", "pc-b", Some("0.0.1"), Some("000000000000"), 1), Ask::TurnedAway { fit: Fit::Different, first: true }));
+        // Logged once, not on every poll.
+        assert!(matches!(q.ask("b", "pc-b", Some("0.0.1"), Some("000000000000"), 2), Ask::TurnedAway { first: false, .. }));
+        assert!(q.jobs[0].frames.values().all(|f| *f == FrameState::Todo));
+        let st = q.status(2);
+        let w = &st["workers"][0];
+        assert_eq!((w["name"].as_str(), w["version"].as_str(), w["prism"].as_str(), w["allowed"].as_bool()), (Some("pc-b"), Some("different"), Some("0.0.1"), Some(false)));
+        let reply = q.turned_away_reply(Fit::Different);
+        assert_eq!(reply["outOfDate"], true);
+        assert_eq!(reply["render"], json!(q.render));
+        // Once on the right build (its new process asks again), it renders.
+        let r = q.render.clone();
+        assert!(matches!(q.ask("b", "pc-b", Some("0.2.0"), Some(&r), 3), Ask::Work(_)));
+    }
+
+    #[test]
+    fn unversioned_workers_get_frames_only_when_allowed() {
+        let mut q = Queue::new(1000);
+        job(&mut q, 0, 1, 0);
+        assert!(matches!(q.ask("old", "old-pc", None, None, 1), Ask::TurnedAway { fit: Fit::Unknown, first: true }));
+        assert_eq!(q.status(1)["workers"][0]["version"], "unknown");
+        assert_eq!(q.status(1)["workers"][0]["prism"], Value::Null);
+        q.allow_unversioned = true;
+        assert!(matches!(q.ask("old", "old-pc", None, None, 2), Ask::Work(Work { frame: 0, .. })));
+        assert_eq!(q.status(2)["workers"][0]["allowed"], true);
+        // Allowing unversioned workers doesn't let a different build in.
+        assert!(matches!(q.ask("x", "x", Some("0.0.1"), Some("abc"), 3), Ask::TurnedAway { fit: Fit::Different, .. }));
+    }
+
+    /// The reply to a turned-away worker is a 2xx other than 200, so the worker code from before
+    /// the check (`Ok(r) if r.status() == 200 => work, Ok(_) => none`; tools/worker.ts and the
+    /// web app: `status === 200 ? work : null`) idles instead of failing; this build reads it as
+    /// out of date.
+    #[test]
+    fn a_turned_away_reply_is_no_work_to_older_workers() {
+        let s = TURNED_AWAY_STATUS;
+        assert!((201..300).contains(&s));
+        let q = Queue::new(1000);
+        let body = q.turned_away_reply(Fit::Different);
+        let old_worker_gets_work = s == 200;
+        assert!(!old_worker_gets_work);
+        assert!(body.get("jobId").is_none());
+        assert!(matches!(crate::farm::read_reply(s, Some(body)), crate::farm::Reply::OutOfDate(c) if c.render == q.render));
+        assert_eq!(crate::farm::read_reply(204, None), crate::farm::Reply::Nothing);
+    }
+
+    /// A real coordinator on localhost: /api/version, and /api/work for each kind of worker.
+    #[test]
+    fn http_version_check() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let out = std::env::temp_dir().join(format!("prism-version-{}", std::process::id()));
+        let lines = Arc::new(Mutex::new(vec![]));
+        let l = lines.clone();
+        let c = Coordinator::start(port, out.clone(), 600, Arc::new(move |s| l.lock().unwrap().push(s))).unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        let v: Value = ureq::get(&format!("{base}/api/version")).call().unwrap().into_json().unwrap();
+        assert_eq!(v, json!({ "prism": crate::version::PRISM, "render": crate::version::render() }));
+        // An old worker: no version. ureq gives Ok (not an error), with a status that isn't 200.
+        let post = |body: Value| ureq::post(&format!("{base}/api/work")).send_json(body);
+        let r = post(json!({ "worker": "w-old", "name": "old" })).unwrap();
+        assert_eq!(r.status(), TURNED_AWAY_STATUS);
+        let r = post(json!({ "worker": "w-old", "name": "old" })).unwrap();
+        assert_eq!(r.status(), TURNED_AWAY_STATUS);
+        // Another build.
+        let r = post(json!({ "worker": "w-b", "name": "other", "prism": "0.0.1", "render": "000000000000" })).unwrap();
+        let st = r.status();
+        assert!(matches!(crate::farm::read_reply(st, r.into_json().ok()), crate::farm::Reply::OutOfDate(_)));
+        // This build: nothing to do yet.
+        let me = crate::version::build_id();
+        let r = post(json!({ "worker": "w-a", "name": "same", "prism": me.prism, "render": me.render })).unwrap();
+        assert_eq!(r.status(), 204);
+        let status: Value = ureq::get(&format!("{base}/api/status")).call().unwrap().into_json().unwrap();
+        let versions: Vec<&str> = status["workers"].as_array().unwrap().iter().map(|w| w["version"].as_str().unwrap()).collect();
+        assert_eq!(versions, ["unknown", "different", "same"]);
+        // One line per turned-away worker, however often it asks.
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.iter().filter(|l| l.contains("gets no frames")).count(), 2, "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("worker other gets no frames") && l.contains("prism 0.0.1")));
+        c.stop();
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]

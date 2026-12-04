@@ -15,6 +15,47 @@ use std::time::{Duration, Instant};
 struct Worker {
     stop: Arc<AtomicBool>,
     thread: std::thread::JoinHandle<()>,
+    /// The controller's build while this PC is on a different one (and so not rendering).
+    sync: Arc<Mutex<Option<magic_prism::farm::OutOfSync>>>,
+}
+
+/// Warnings in the farm panel: the colour of the assistant's warnings (assistant.rs).
+const WARN: egui::Color32 = egui::Color32::from_rgb(0xf0, 0x80, 0x70);
+
+/// One row of the farm panel's worker list, from the coordinator's status: its text, its hover
+/// text, and whether it's marked as a warning (a different build, or no version given).
+fn worker_row(w: &Value) -> (String, String, bool) {
+    let name = w["name"].as_str().filter(|n| !n.is_empty()).or(w["id"].as_str()).unwrap_or("worker");
+    let prism = w["prism"].as_str();
+    let offline = w["online"].as_bool() == Some(false);
+    let (mut text, hover, warn) = match (w["version"].as_str(), prism) {
+        (Some("same"), p) => (format!("{name} · prism {}", p.unwrap_or("?")), "On the farm's build".to_string(), false),
+        (Some("different"), p) => (
+            format!("{} {name} · prism {}, not the farm's build", crate::icons::WARNING, p.unwrap_or("?")),
+            format!("Gets no frames: render {} differs from the farm's. It needs the same build as the farm.", w["render"].as_str().unwrap_or("?")),
+            true,
+        ),
+        (Some(_), _) => (
+            format!("{} {name} · unknown version", crate::icons::WARNING),
+            if w["allowed"].as_bool() == Some(true) {
+                "Doesn't say which version it is (an older prism, or the web app); the farm lets it render anyway".to_string()
+            } else {
+                "Doesn't say which version it is (an older prism, or the web app), so it gets no frames".to_string()
+            },
+            true,
+        ),
+        // A coordinator from before the version check.
+        (None, _) => (name.to_string(), "The coordinator doesn't check versions".to_string(), false),
+    };
+    if offline {
+        text.push_str(" · offline");
+    }
+    (text, hover, warn && !offline)
+}
+
+/// The panel's line while this PC is working for a farm on a different build.
+fn out_of_sync_text(c: &magic_prism::farm::OutOfSync) -> String {
+    format!("{} Not rendering: the farm has prism {}, this PC {}. Both need the same build.", crate::icons::WARNING, c.prism, magic_prism::version::PRISM)
 }
 
 /// What the app hands over when sending a job.
@@ -196,6 +237,8 @@ impl Farm {
         }
         let (base, name, log, stop) = (self.base(), self.name.clone(), self.log.clone(), Arc::new(AtomicBool::new(false)));
         let s = stop.clone();
+        let sync = Arc::new(Mutex::new(None));
+        let sy = sync.clone();
         let thread = std::thread::spawn(move || {
             let push = |line: String| {
                 let mut l = log.lock().unwrap();
@@ -204,11 +247,11 @@ impl Farm {
                     l.pop_front();
                 }
             };
-            if let Err(e) = magic_prism::farm::work(&base, &name, false, &s, &push) {
+            if let Err(e) = magic_prism::farm::work_with(&base, &name, false, &s, &push, &sy) {
                 push(format!("worker stopped: {e}"));
             }
         });
-        self.worker = Some(Worker { stop, thread });
+        self.worker = Some(Worker { stop, thread, sync });
     }
 
     fn push_log(log: &Arc<Mutex<VecDeque<String>>>, line: String) {
@@ -303,7 +346,13 @@ impl Farm {
         match &status {
             Ok(v) => {
                 let workers = v["workers"].as_array().map(|w| w.len()).unwrap_or(0);
-                ui.label(theme::dim(format!("Connected · {workers} worker{}", if workers == 1 { "" } else { "s" })));
+                let build = v["controller"]["prism"].as_str().map(|p| format!(" · prism {p}")).unwrap_or_default();
+                ui.label(theme::dim(format!("Connected{build} · {workers} worker{}", if workers == 1 { "" } else { "s" })));
+                for w in v["workers"].as_array().into_iter().flatten().take(12) {
+                    let (text, hover, warn) = worker_row(w);
+                    let text = if warn { egui::RichText::new(text).small().color(WARN) } else { theme::dim(text) };
+                    ui.add(egui::Label::new(text).truncate()).on_hover_text(hover);
+                }
             }
             Err(e) => {
                 ui.label(theme::dim(format!("Not connected: {e}")));
@@ -367,6 +416,10 @@ impl Farm {
         if self.worker.is_some() && !self.working() {
             self.worker = None;
         }
+        if let Some(c) = self.worker.as_ref().and_then(|w| w.sync.lock().unwrap().clone()) {
+            let line = out_of_sync_text(&c);
+            ui.add(egui::Label::new(egui::RichText::new(line.clone()).small().color(WARN)).truncate()).on_hover_text(line);
+        }
         let log = self.log.lock().unwrap();
         if !log.is_empty() {
             egui::ScrollArea::vertical().max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
@@ -375,5 +428,28 @@ impl Farm {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_rows_mark_other_builds() {
+        let same = json!({ "name": "pc-a", "online": true, "prism": "0.2.10", "version": "same" });
+        assert_eq!(worker_row(&same).0, "pc-a · prism 0.2.10");
+        assert!(!worker_row(&same).2);
+        let other = json!({ "name": "pc-b", "online": true, "prism": "0.2.9", "render": "abc", "version": "different", "allowed": false });
+        let (text, hover, warn) = worker_row(&other);
+        assert!(warn && text.contains("pc-b · prism 0.2.9, not the farm's build") && hover.contains("abc"));
+        let old = json!({ "name": "pc-c", "online": true, "prism": null, "version": "unknown", "allowed": false });
+        assert!(worker_row(&old).2 && worker_row(&old).0.ends_with("pc-c · unknown version"));
+        // Offline workers aren't flagged; a coordinator without the check shows just the name.
+        let gone = json!({ "name": "pc-d", "online": false, "prism": "0.2.9", "version": "different" });
+        assert!(!worker_row(&gone).2 && worker_row(&gone).0.ends_with("· offline"));
+        assert_eq!(worker_row(&json!({ "name": "pc-e", "online": true })), ("pc-e".to_string(), "The coordinator doesn't check versions".to_string(), false));
+        let line = out_of_sync_text(&magic_prism::farm::OutOfSync { prism: "9.9.9".into(), render: "x".into() });
+        assert!(line.contains("the farm has prism 9.9.9") && line.contains(magic_prism::version::PRISM));
     }
 }
