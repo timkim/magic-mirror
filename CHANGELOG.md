@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.3
+
+- Fixed: the default view of a scene (a new scene, a file without a camera, Reset camera (5),
+  Frame the scene and Frame the selection) fits the whole scene inside the render's own shape,
+  with a small margin. A portrait 1080 x 1920 render no longer cuts the new 40-cube off at the
+  sides. In the Model view it fits the narrower of the render shape and the window. Files that
+  store a camera open exactly as before.
+- Fixed: Esc in a text or number field only cancels that field's edit. The Selection panel's Name
+  field keeps its old name and the object stays selected; Esc no longer also deselects, leaves
+  the model or closes the Output panel while you are typing.
+- Changed: numbers typed into Resize, New model size, brush size and the settings fields are set
+  on Enter or a click elsewhere, not on every keystroke; Esc puts back the old value. Dragging
+  still changes them live.
+- Fixed: the voxel selection grid is near-black on light voxels and off-white on dark ones, so a
+  selection shows on white voxels too.
+
 ## 0.14.2
 
 - A new scene (Ctrl+N, or starting without a file) starts with a solid 40 x 40 x 40 model in the
