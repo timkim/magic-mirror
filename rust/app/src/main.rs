@@ -47,6 +47,7 @@ mod units;
 mod cursor;
 mod swatches;
 mod palette_fit;
+mod column_fit;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]

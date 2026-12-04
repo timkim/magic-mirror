@@ -361,10 +361,8 @@ impl MirrorApp {
         }
         let fit = crate::palette_fit::fit_in(ui, self.pal.editor_fixed.unwrap_or_else(|| crate::palette_fit::fixed_estimate(ui)));
         self.palette(ui, &fit);
-        crate::palette_fit::editor_area(ui, &fit, |ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
-            self.material_editor(ui);
-        });
+        // Its rows lay themselves out in the column's width (column_fit.rs).
+        crate::palette_fit::editor_area(ui, &fit, |ui| self.material_editor(ui));
     }
 
     /// Light and sampling settings (the second column, in the Render view).

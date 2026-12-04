@@ -482,19 +482,15 @@ impl MirrorApp {
         let names = if self.pal.hsv { ["H", "S", "V"] } else { ["R", "G", "B"] };
         let mut moved = false;
         for (k, name) in names.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(theme::dim(*name));
-                ui.spacing_mut().slider_width = (ui.available_width() - 44.0).max(40.0);
-                let mut v = vals[k] as i32;
-                if ui.add(egui::Slider::new(&mut v, 0..=255).show_value(false)).changed() {
-                    vals[k] = v as u8;
-                    moved = true;
-                }
-                let text = if self.pal.hex { format!("{:02x}", vals[k]) } else { format!("{}", vals[k]) };
-                if ui.add(egui::Label::new(RichText::new(text).monospace().color(Color32::from_gray(220))).sense(egui::Sense::click())).on_hover_text("Click: show the numbers as 0-255 or hex").clicked() {
-                    self.pal.hex = !self.pal.hex;
-                }
-            });
+            let mut v = vals[k] as i32;
+            let (changed, clicked) = channel_row(ui, name, &mut v, self.pal.hex);
+            if changed {
+                vals[k] = v as u8;
+                moved = true;
+            }
+            if clicked {
+                self.pal.hex = !self.pal.hex;
+            }
         }
         if moved {
             let out = if self.pal.hsv { from_hsv(vals) } else { vals };
@@ -505,6 +501,27 @@ impl MirrorApp {
         }
         moved
     }
+}
+
+/// One R, G, B or H, S, V row: its letter, a slider and the number (0-255, or hex if `hex`;
+/// click it to switch), each in a fixed place inside the column's width (column_fit.rs), so no
+/// number can widen it.
+/// Returns (the slider moved, the number was clicked).
+pub fn channel_row(ui: &mut egui::Ui, name: &str, v: &mut i32, hex: bool) -> (bool, bool) {
+    let label_w = crate::column_fit::label_width(ui, ["R", "G", "B", "H", "S", "V"]);
+    let value_w = crate::column_fit::text_width(ui, "255", egui::TextStyle::Monospace).ceil();
+    let r = crate::column_fit::row(ui, ui.spacing().interact_size.y, label_w, value_w);
+    crate::column_fit::put(ui, r.label, |ui| ui.label(theme::dim(name)));
+    let moved = crate::column_fit::put(ui, r.control, |ui| {
+        ui.spacing_mut().slider_width = r.control.width();
+        ui.add(egui::Slider::new(v, 0..=255).show_value(false))
+    })
+    .changed();
+    let text = if hex { format!("{:02x}", *v) } else { format!("{}", *v) };
+    let clicked = crate::column_fit::put(ui, r.value, |ui| ui.add(egui::Label::new(RichText::new(text).monospace().color(Color32::from_gray(220))).sense(egui::Sense::click())))
+        .on_hover_text("Click: show the numbers as 0-255 or hex")
+        .clicked();
+    (moved, clicked)
 }
 
 #[cfg(test)]

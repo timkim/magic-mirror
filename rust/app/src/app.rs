@@ -1846,7 +1846,7 @@ impl eframe::App for MirrorApp {
         egui::Panel::top("toolbar").exact_size(44.0).frame(bar).show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").exact_size(30.0).frame(bar).show(ui, |ui| self.status_bar(ui));
         let mut open = !self.folded.left;
-        egui::Panel::left("palette").default_size(250.0).size_range(190.0..=460.0).frame(side).show_collapsible(ui, &mut open, |ui| self.left_column(ui));
+        egui::Panel::left("palette").default_size(250.0).size_range(190.0..=460.0).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.left_column(ui)));
         let mut open = !self.folded.tools;
         // Model view: a narrow column of tools, three to a row. Render view: the render settings,
         // which need room for their sliders (each keeps its own width).
@@ -1855,11 +1855,11 @@ impl eframe::App for MirrorApp {
         } else {
             egui::Panel::left("tool-column").default_size(156.0).size_range(140.0..=320.0)
         };
-        tools.resizable(true).frame(side).show_collapsible(ui, &mut open, |ui| self.tool_column(ui));
+        tools.resizable(true).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.tool_column(ui)));
         let mut open = !self.folded.right;
-        egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| self.right_column(ui));
+        egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.right_column(ui)));
         let mut open = !self.folded.assistant;
-        egui::Panel::right("assistant").default_size(340.0).size_range(260.0..=600.0).frame(side).show_collapsible(ui, &mut open, |ui| self.assistant.ui(ui));
+        egui::Panel::right("assistant").default_size(340.0).size_range(260.0..=600.0).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.assistant.ui(ui)));
         let mut open = !self.folded.timeline;
         let tl_frame = egui::Frame::new().fill(theme::BENCH).inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 4 }).stroke(egui::Stroke::new(1.0, theme::RULE));
         egui::Panel::bottom("timeline").default_size(230.0).size_range(90.0..=640.0).resizable(true).frame(tl_frame).show_collapsible(ui, &mut open, |ui| {

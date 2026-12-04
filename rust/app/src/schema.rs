@@ -337,11 +337,15 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
         Kind::Vec3 { step } => {
             let mut v = s.vec(f.key, [0.0; 3]);
             let mut changed = false;
-            ui.horizontal(|ui| {
-                for c in v.iter_mut() {
-                    changed |= ui.add(egui::DragValue::new(c).speed(*step).max_decimals(1).update_while_editing(false)).changed();
-                }
-            });
+            // Three equal fields in the width there is (column_fit.rs): a longer number can't
+            // widen the column.
+            let (sp, h) = (ui.spacing().item_spacing.x, ui.spacing().interact_size.y);
+            let w = ((ui.available_width() - 2.0 * sp) / 3.0).floor().max(24.0);
+            let (row, _) = ui.allocate_exact_size(egui::vec2(3.0 * w + 2.0 * sp, h), egui::Sense::hover());
+            for (i, c) in v.iter_mut().enumerate() {
+                let cell = egui::Rect::from_min_size(row.min + egui::vec2(i as f32 * (w + sp), 0.0), egui::vec2(w, h));
+                changed |= crate::column_fit::put(ui, cell, |ui| ui.add(egui::DragValue::new(c).speed(*step).max_decimals(1).update_while_editing(false).min_size(egui::vec2(w, h)))).changed();
+            }
             if changed {
                 s.set(f.key, json!(v));
             }
