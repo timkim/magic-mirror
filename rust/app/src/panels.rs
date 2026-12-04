@@ -961,6 +961,8 @@ impl MirrorApp {
                 }
                 if self.output_open {
                     let ctx = ui.ctx().clone();
+                    // Before drawing: a click on an open dropdown's list is a choice, not a click away.
+                    let dropdown_was_open = egui::Popup::is_any_open(&ctx);
                     let area = egui::Area::new(egui::Id::unique("output-panel")).order(egui::Order::Foreground).fixed_pos(b.rect.left_bottom() + egui::vec2(0.0, 4.0)).show(&ctx, |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
                             ui.set_min_width(300.0);
@@ -969,8 +971,7 @@ impl MirrorApp {
                         });
                     });
                     // Close on Escape, or a click outside it (not in one of its dropdowns).
-                    let outside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !b.rect.contains(p)));
-                    if crate::fields::app_esc(&ctx) || (outside && !egui::Popup::is_any_open(&ctx)) {
+                    if crate::fields::app_esc(&ctx) || schema::clicked_away(&ctx, area.response.rect, b.rect, dropdown_was_open) {
                         self.output_open = false;
                     }
                 }
