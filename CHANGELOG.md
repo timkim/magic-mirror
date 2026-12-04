@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.4
+
+- The app always starts in the Model view (the last view is no longer remembered; other
+  preferences still are).
+- Image > Exposure uses MagicaVoxel's numbers: 1 = as rendered, 2 = twice as bright, the same
+  value MagicaVoxel shows for the file. It was in stops, so 2 there was MagicaVoxel's 4. The
+  assistant uses the same numbers. `prism render --set post.exposure` is still in stops.
+- Output > Size: any size from 16 pixels up to what the graphics card allows, with "Custom..."
+  next to the presets. Odd sizes work for videos too (the MP4 gets a 1-pixel edge).
+- Exports (Save image, Render animation, the farm) are always at the full output size; the
+  Export size percentage and the farm's Size percentage are gone. Preview is unchanged.
+
 ## 0.14.3
 
 - Fixed: the default view of a scene (a new scene, a file without a camera, Reset camera (5),
