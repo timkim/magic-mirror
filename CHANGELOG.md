@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.9
+
+- New: the render farm checks that every PC is on the same build. The controller and each worker
+  compare their Magic Prism version and a fingerprint of the shaders when a worker starts and on
+  every request for work (prism 0.2.11).
+- A worker on a different build gets no frames. It says which build it has and which the
+  controller has, checks again every 30 seconds, and starts rendering by itself once they match.
+- The farm panel lists each worker with its version and marks the ones that are not on the farm's
+  build; "This PC" shows one line when it is the one out of sync.
+- Workers that send no version (older builds, and the web app's Node and browser workers) are
+  turned away unless the controller is started with `prism coordinator --allow-unversioned`.
+
 ## 0.14.8
 
 - Fixed: dragging a material slider (Phase, Density...) or showing a longer value no longer
