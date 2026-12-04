@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.2
+
+- A new scene (Ctrl+N, or starting without a file) starts with a solid 40 x 40 x 40 model in the
+  palette's first colour, ready to carve and paint, instead of an empty one.
+- Export samples is an app preference: it stays as you set it when you open another file and is
+  remembered between runs (preferences.json, "output").
+
 ## 0.14.1
 
 Fixes from the first test of 0.14.0 at the window, plus two things asked for: every render setting
