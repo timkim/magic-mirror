@@ -7,7 +7,7 @@ use crate::icons;
 use crate::outliner;
 use crate::schema::{self, Changed};
 use crate::theme;
-use eframe::egui::{self, Color32, RichText, Sense};
+use eframe::egui::{self, RichText, Sense};
 use serde_json::json;
 use std::time::Instant;
 
@@ -435,41 +435,12 @@ impl MirrorApp {
             let k = (rows - 1 - y as usize) * cols + x as usize;
             (k < 255).then_some(k + 1)
         };
-        #[allow(clippy::needless_range_loop)]
-        for i in 1..256usize {
-            let k = i - 1;
-            let cell = egui::Rect::from_min_size(rect.min + egui::vec2((k % cols) as f32 * size, (rows - 1 - k / cols) as f32 * size), egui::vec2(size, size));
-            let c = file.palette[i];
-            let mut fill = Color32::from_rgb(c[0], c[1], c[2]);
-            if self.pal.mask && !used.contains(&(i as u8)) {
-                fill = fill.gamma_multiply(0.15);
-            }
-            painter.rect_filled(cell.shrink(0.5), 1.0, fill);
-            // A corner mark for materials other than diffuse.
-            let ty = file.materials.get(&(i as i32)).and_then(|m| m.get("_type")).map(|t| t.as_str()).unwrap_or("_diffuse");
-            let mark = match ty {
-                "_metal" => Some(Color32::from_rgb(0xd8, 0xdc, 0xe4)),
-                "_glass" => Some(Color32::from_rgb(0x7f, 0xe3, 0xff)),
-                "_emit" => Some(Color32::from_rgb(0xff, 0xd4, 0x3b)),
-                "_blend" => Some(Color32::from_rgb(0xc3, 0x9b, 0xff)),
-                "_media" | "_cloud" => Some(Color32::from_rgb(0xff, 0xff, 0xff)),
-                _ => None,
-            };
-            if let Some(m) = mark {
-                let t = (size * 0.45).max(4.0);
-                let tr = cell.right_top() + egui::vec2(-0.5, 0.5);
-                painter.add(egui::Shape::convex_polygon(vec![tr, tr + egui::vec2(-t, 0.0), tr + egui::vec2(0.0, t)], m, egui::Stroke::new(0.5, Color32::from_black_alpha(160))));
-            }
-            if used.contains(&(i as u8)) && self.editor.color as usize != i {
-                painter.rect_filled(egui::Rect::from_min_size(cell.right_bottom() - egui::vec2(3.5, 3.5), egui::vec2(3.0, 3.0)), 0.0, Color32::from_black_alpha(150));
-            }
-            if self.editor.color as usize == i {
-                painter.rect_stroke(cell.shrink(0.5), 1.0, egui::Stroke::new(2.0, theme::INK), egui::StrokeKind::Inside);
-            } else if self.pal.sel.contains(&(i as u8)) {
-                // Other selected colours: a thinner outline.
-                painter.rect_stroke(cell.shrink(0.5), 1.0, egui::Stroke::new(1.2, theme::LIVE), egui::StrokeKind::Inside);
-            }
-        }
+        // The swatches, then the colour under the pointer and the brush colour marked on top
+        // (swatches.rs); the brush ring may reach a little past the grid, into the margin.
+        let over = ui.painter().with_clip_rect(rect.expand(crate::swatches::lift(size) + 4.0).intersect(ui.clip_rect()));
+        let hover = response.hover_pos().and_then(cell_at).map(|i| i as u8);
+        let look = crate::swatches::Look { palette: &file.palette, materials: &file.materials, used: &used, mask: self.pal.mask, brush: self.editor.color, sel: &self.pal.sel, hover };
+        crate::swatches::draw(&painter, &over, &crate::swatches::Grid { rect, cols, rows, size }, &look);
         // Click picks a colour (Shift: a run, Ctrl: add or take out); right click opens the menu
         // (on a colour not selected, it picks it first).
         let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
