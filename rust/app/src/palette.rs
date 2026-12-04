@@ -36,6 +36,9 @@ pub struct PaletteUi {
     pub material: Option<Option<Dict>>,
     /// A drag across the palette: the cell it started on, and the selection before it.
     pub drag: Option<(u8, BTreeSet<u8>)>,
+    /// The colour editor's fixed part's height (colour number to RGB/HSV sliders), as last
+    /// drawn: the left column keeps room for it under the grid (palette_fit.rs).
+    pub editor_fixed: Option<f32>,
 }
 
 pub fn code(c: [u8; 3]) -> String {
