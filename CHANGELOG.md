@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.6
+
+- The selected palette colour is much easier to see: it is drawn slightly raised in a thick
+  black-and-white ring that shows on any colour, including white and yellow, and on the
+  palette's edges.
+- Other selected palette colours get a lighter black-and-white ring (it was blue), and the
+  colour under the pointer a thin one.
+
 ## 0.14.5
 
 - Editing a model starts with the Box brush in Attach mode. Whatever you pick is kept for the
