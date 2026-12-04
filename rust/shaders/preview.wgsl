@@ -4,7 +4,7 @@
 // 2 ground, 4 edges), so 0 draws everything.
 struct Focus { lo: vec4f, hi: vec4f };
 @group(0) @binding(8) var<uniform> F: Focus;
-// Selected voxels, drawn white with a thin grid: [0..2] the world
+// Selected voxels, outlined by a light or dark grid: [0..2] the world
 // cell of the box's low corner, [3..5] its size, then one bit per cell, x fastest.
 @group(0) @binding(10) var<storage, read> sel: array<u32>;
 
@@ -115,13 +115,17 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     let pw = pixelWorld(h.t);
     let edge = select(gridLine(uv, pw) * (1.0 - smoothstep(0.12, 0.35, pw)), 0.0, (hide & 4u) != 0u);
     col *= 1.0 - 0.35 * edge;
-    // Selected voxels: their own colour, outlined by an off-white grid on every voxel (always, even
-    // with Edges off).
+    // Selected voxels: their own colour, outlined by a grid on every voxel (always, even with
+    // Edges off). The grid is off-white on dark voxels and near-black on light ones (as the ground
+    // grid picks its ink), so it shows on any colour, white included. Picked per face from the
+    // voxel's colour and face shading, so a face never mixes the two.
     if (selected(cell + vec3i(P.gridOrigin.xyz))) {
-      // Far away, where the lines would merge, a light tint shows the selection instead.
+      let lum = dot(m.color.rgb, vec3f(0.2126, 0.7152, 0.0722)) * select(face, 1.0, emit);
+      let ink = select(vec3f(0.82), vec3f(0.03), lum > 0.3);
+      // Far away, where the lines would merge, a tint of the same ink shows the selection instead.
       let far = smoothstep(0.2, 0.45, pw);
       let line = gridLine(uv, pw * 1.2);
-      col = mix(col, vec3f(0.82), 0.9 * line * (1.0 - far) + 0.3 * far);
+      col = mix(col, ink, 0.9 * line * (1.0 - far) + 0.3 * far);
     }
     if (F.hi.w > 0.5) {
       let wc = vec3f(cell) + P.gridOrigin.xyz;

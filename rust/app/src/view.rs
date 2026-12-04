@@ -1142,7 +1142,7 @@ impl MirrorApp {
         }
     }
 
-    /// Send the voxel selection to the Model view when it changed (it draws them whitened).
+    /// Send the voxel selection to the Model view when it changed (it outlines them in light or dark, whichever shows on the colour).
     fn update_selection_highlight(&mut self) {
         let Some(scene) = &self.scene else { return };
         let key = (self.editor.version, self.editor.editing.as_ref().map(|e| e.node), self.time);
