@@ -1543,7 +1543,8 @@ impl MirrorApp {
     pub fn reset_camera(&mut self) {
         // Back to the view a newly opened scene gets (camera.rs `reset`), the whole scene in it.
         let Some((lo, hi)) = self.scene_box() else { return };
-        crate::camera::reset(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64));
+        let aspect = self.frame_aspect();
+        crate::camera::reset(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64), aspect);
         self.slot = None;
         self.changed();
         self.say("Camera reset: the whole scene from the front left (yaw -135, pitch 30)");

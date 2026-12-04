@@ -720,9 +720,23 @@ impl MirrorApp {
         Some((g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1)))
     }
 
+    /// The shape (width / height) the camera frames a scene for: the render output's (the Render
+    /// view shows exactly that), and in the Model view the narrower of that and the viewport, so
+    /// the scene is whole in both views (they share the camera).
+    pub fn frame_aspect(&self) -> f64 {
+        let out = crate::camera::output_aspect(&self.settings);
+        let (w, h) = (self.renderer.model_width, self.renderer.model_height);
+        if matches!(self.view, View::Model) && w > 0 && h > 0 {
+            out.min(w as f64 / h as f64)
+        } else {
+            out
+        }
+    }
+
     pub fn frame_all(&mut self) {
         if let Some((lo, hi)) = self.scene_box() {
-            crate::camera::frame_box(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64));
+            let aspect = self.frame_aspect();
+            crate::camera::frame_box(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64), aspect);
             self.slot = None;
             self.changed();
         }
@@ -732,7 +746,8 @@ impl MirrorApp {
         let node = self.editor.editing.as_ref().map(|e| e.node).or(self.editor.selected);
         match node.and_then(|n| self.scene.as_ref()?.bounds.get(&n).copied()) {
             Some((lo, hi)) => {
-                crate::camera::frame_box(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64));
+                let aspect = self.frame_aspect();
+                crate::camera::frame_box(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64), aspect);
                 self.changed();
             }
             None => self.frame_all(),
