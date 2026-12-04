@@ -35,21 +35,51 @@ pub struct Fit {
     pub editor: Rect,
 }
 
+/// The grid goes 16 × 16 only when 8 columns would fill less than this share of the column's
+/// width (their cells held small by the column's height)...
+pub const WIDE_ENTER_SHARE: f32 = 0.6;
+/// ...and 16 columns make cells at least this much bigger.
+pub const WIDE_ENTER_GAIN: f32 = 1.5;
+/// Once 16 × 16, it goes back to 8 × 32 only when 8 columns would fill this share or more, or
+/// 16 columns no longer gain this much: the gap between the two keeps it from flipping back and
+/// forth while the column's edge is dragged.
+pub const WIDE_LEAVE_SHARE: f32 = 0.7;
+pub const WIDE_LEAVE_GAIN: f32 = 1.3;
+
 /// The layout of a column `column` whose editor can be up to `editor_max` tall.
+#[cfg(test)]
 pub fn fit(column: Rect, editor_max: f32) -> Fit {
+    fit_after(column, editor_max, None)
+}
+
+/// Cells for `cols` columns in `avail`.
+fn cell(avail: egui::Vec2, cols: usize) -> f32 {
+    (avail.x / cols as f32).min(avail.y / 255usize.div_ceil(cols) as f32).floor()
+}
+
+/// 8 or 16 columns for `avail`, the grid having had `prev` columns last frame. MagicaVoxel's
+/// palette (and Tim's files, organised in rows of 8) is 8 wide, so that's the layout unless the
+/// column is clearly made wide for more: 8 columns, capped by the height, would leave most of
+/// the width empty and 16 make clearly bigger cells.
+pub fn columns_for(avail: egui::Vec2, prev: Option<usize>) -> usize {
+    let (s8, s16) = (cell(avail, 8), cell(avail, 16));
+    if avail.x <= 0.0 || s8 <= 0.0 {
+        return 8;
+    }
+    let share = 8.0 * s8 / avail.x;
+    let gain = s16 / s8;
+    let (share_max, gain_min) = if prev == Some(16) { (WIDE_LEAVE_SHARE, WIDE_LEAVE_GAIN) } else { (WIDE_ENTER_SHARE, WIDE_ENTER_GAIN) };
+    if share < share_max && gain >= gain_min { 16 } else { 8 }
+}
+
+/// `fit`, the grid having had `prev` columns last frame (see `columns_for`).
+pub fn fit_after(column: Rect, editor_max: f32, prev: Option<usize>) -> Fit {
     let h = column.height().max(0.0);
     let budget = (h - editor_max - GAP).max(h * MIN_GRID_SHARE);
     // A point spare across (as the column has always had).
     let avail = egui::vec2((column.width() - 2.0).max(0.0), budget);
-    // As many columns as make the biggest cells (8 × 32 in a tall column, like MagicaVoxel; a
-    // short one may hold bigger cells as 16 × 16).
-    let (cols, size) = [4usize, 8, 16, 32]
-        .into_iter()
-        .map(|c| (c, (avail.x / c as f32).min(avail.y / 255usize.div_ceil(c) as f32).floor()))
-        // Ties go to 8 columns, MagicaVoxel's layout.
-        .max_by(|a, b| a.1.total_cmp(&b.1).then((b.0 as i32 - 8).abs().cmp(&(a.0 as i32 - 8).abs())))
-        .unwrap();
-    let size = size.max(MIN_CELL);
+    let cols = columns_for(avail, prev);
+    let size = cell(avail, cols).max(MIN_CELL);
     let rows = 255usize.div_ceil(cols);
     let grid = Rect::from_min_size(column.min, egui::vec2(size * cols as f32, size * rows as f32));
     let top = grid.bottom() + GAP;
@@ -101,14 +131,34 @@ pub fn fixed_estimate(ui: &egui::Ui) -> f32 {
 
 /// The layout for what's left of `ui`, the editor's fixed part being `fixed` tall.
 pub fn fit_in(ui: &egui::Ui, fixed: f32) -> Fit {
-    fit(ui.available_rect_before_wrap(), editor_max(fixed, row_height(ui)))
+    // Last frame's columns, for the gap between going 16 wide and coming back (`columns_for`).
+    let id = egui::Id::unique("palette-fit-columns");
+    let prev = ui.data(|d| d.get_temp::<usize>(id));
+    let f = fit_after(ui.available_rect_before_wrap(), editor_max(fixed, row_height(ui)), prev);
+    ui.data_mut(|d| d.insert_temp(id, f.cols));
+    f
 }
 
-/// Draw `editor` in its area under the grid, scrolling where it's taller than the area.
+/// Draw `editor` in its area under the grid, scrolling where it's taller than the area. The
+/// area is exactly the column's width: what the editor draws can't widen it (column_fit.rs).
 pub fn editor_area(ui: &mut egui::Ui, f: &Fit, editor: impl FnOnce(&mut egui::Ui)) {
-    ui.scope_builder(egui::UiBuilder::new().max_rect(f.editor), |ui| {
-        egui::ScrollArea::vertical().id_salt("colour-editor").auto_shrink([false, false]).show(ui, |ui| editor(ui));
-    });
+    ui.advance_cursor_after_rect(f.editor);
+    let mut area = ui.new_child(egui::UiBuilder::new().id_salt("colour-editor-area").max_rect(f.editor).layout(*ui.layout()));
+    egui::ScrollArea::vertical().id_salt("colour-editor").auto_shrink([false, false]).max_width(f.editor.width()).show(&mut area, |ui| editor(ui));
+}
+
+/// Every label the material rows show (the label column is as wide as the longest, so the
+/// rows don't shift when another material is picked).
+fn material_labels() -> impl Iterator<Item = &'static str> {
+    ["Material", "Media", "Phase"].into_iter().chain(MATERIAL_TYPES.iter().flat_map(|t| crate::panels::material_fields(t.0).iter().map(|f| f.1)))
+}
+
+/// What the material rows' value field must hold: any value in their ranges, two decimals
+/// ("-0.00" for Phase, each range's ends). A value from a file far past them (MagicaVoxel
+/// doesn't check) is cut off at the field's edge rather than widening the column.
+pub fn value_texts() -> Vec<String> {
+    let ranges = MATERIAL_TYPES.iter().flat_map(|t| crate::panels::material_fields(t.0).iter()).map(|f| (f.2, f.3)).chain([(-0.9, 0.9)]);
+    std::iter::once("-0.00".to_string()).chain(ranges.flat_map(|(a, b)| [format!("{a:.2}"), format!("{b:.2}")])).collect()
 }
 
 /// The material part of the editor: the Material dropdown, Media and Phase where the type has
@@ -118,16 +168,25 @@ pub fn material_grid(ui: &mut egui::Ui, mat: &mut Dict) -> (bool, bool) {
     let ty = mat.get("_type").cloned().unwrap_or_else(|| "_diffuse".into());
     let (mut changed, mut done) = (false, false);
     let row_h = row_height(ui);
-    egui::Grid::new("material").num_columns(2).spacing([10.0, ROW_GAP]).min_col_width(56.0).min_row_height(row_h).show(ui, |ui| {
-        ui.label(crate::theme::dim("Material"));
+    // Each row inside the column's width (column_fit.rs): the label column as wide as the
+    // longest label, the value field as wide as the widest value, the slider or dropdown what
+    // is left. A value's text can't change a row's width.
+    let label_w = crate::column_fit::label_width(ui, material_labels());
+    let value_w = crate::column_fit::value_width(ui, &value_texts());
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = ROW_GAP;
+        let label = |ui: &mut egui::Ui, rect: Rect, text: &str| crate::column_fit::put(ui, rect, |ui| ui.add(egui::Label::new(crate::theme::dim(text)).truncate()));
+        let r = crate::column_fit::row(ui, row_h, label_w, 0.0);
+        label(ui, r.label, "Material");
         let mut pick = ty.clone();
         let shown = MATERIAL_TYPES.iter().find(|t| t.0 == ty || (ty == "_cloud" && t.0 == "_media")).map(|t| t.1).unwrap_or("Diffuse");
-        egui::ComboBox::from_id_salt("mat-type").selected_text(shown).show_ui(ui, |ui| {
-            for (v, l) in MATERIAL_TYPES {
-                ui.selectable_value(&mut pick, v.to_string(), l);
-            }
+        crate::column_fit::put(ui, r.control, |ui| {
+            egui::ComboBox::from_id_salt("mat-type").selected_text(shown).width(r.control.width()).truncate().show_ui(ui, |ui| {
+                for (v, l) in MATERIAL_TYPES {
+                    ui.selectable_value(&mut pick, v.to_string(), l);
+                }
+            })
         });
-        ui.end_row();
         if pick != ty {
             mat.insert("_type".into(), pick.clone());
             for &(k, _, _, _, d) in crate::panels::material_fields(&pick) {
@@ -148,14 +207,16 @@ pub fn material_grid(ui: &mut egui::Ui, mat: &mut Dict) -> (bool, bool) {
         if tyn != 0 {
             let kind = magic_prism::materials::media_kind(Some(mat), tyn);
             let kinds = [("_absorb", "Absorb", "Tints the light passing through by the colour"), ("_scatter", "Scatter", "Light bounces around inside: clouds, smoke, fog"), ("_emit", "Emissive", "The volume glows with the colour"), ("_sss", "Subsurface", "Light enters and spreads under the surface: wax, skin, marble")];
-            ui.label(crate::theme::dim("Media"));
+            let r = crate::column_fit::row(ui, row_h, label_w, 0.0);
+            label(ui, r.label, "Media");
             let mut pick = kind;
-            egui::ComboBox::from_id_salt("mat-media").selected_text(kinds[kind as usize].1).show_ui(ui, |ui| {
-                for (k, (_, l, tip)) in kinds.iter().enumerate() {
-                    ui.selectable_value(&mut pick, k as u32, *l).on_hover_text(*tip);
-                }
+            crate::column_fit::put(ui, r.control, |ui| {
+                egui::ComboBox::from_id_salt("mat-media").selected_text(kinds[kind as usize].1).width(r.control.width()).truncate().show_ui(ui, |ui| {
+                    for (k, (_, l, tip)) in kinds.iter().enumerate() {
+                        ui.selectable_value(&mut pick, k as u32, *l).on_hover_text(*tip);
+                    }
+                })
             });
-            ui.end_row();
             if pick != kind {
                 mat.insert("_media_type".into(), kinds[pick as usize].0.into());
                 mat.insert("_media".into(), pick.to_string());
@@ -165,16 +226,24 @@ pub fn material_grid(ui: &mut egui::Ui, mat: &mut Dict) -> (bool, bool) {
         }
         let scatters = tyn != 0 && matches!(magic_prism::materials::media_kind(Some(mat), tyn), 1 | 3);
         let extra: &[(&str, &str, f64, f64, f64)] = if scatters { &[("_g", "Phase", -0.9, 0.9, 0.0)] } else { &[] };
-        for &(key, label, min, max, def) in crate::panels::material_fields(&now).iter().chain(extra) {
-            ui.label(crate::theme::dim(label));
+        for &(key, text, min, max, def) in crate::panels::material_fields(&now).iter().chain(extra) {
+            let r = crate::column_fit::row(ui, row_h, label_w, value_w);
+            label(ui, r.label, text);
             let mut v: f64 = mat.get(key).and_then(|x| x.parse().ok()).unwrap_or(def);
-            let r = ui.add(crate::fields::ranged_slider(&mut v, min..=max).max_decimals(2));
-            if r.changed() {
+            // The slider fills its part; its number is the field at the right, the same width
+            // whatever it shows.
+            let s = crate::column_fit::put(ui, r.control, |ui| {
+                ui.spacing_mut().slider_width = r.control.width();
+                ui.add(crate::fields::ranged_slider(&mut v, min..=max).show_value(false).max_decimals(2))
+            });
+            let d = crate::column_fit::put(ui, r.value, |ui| {
+                ui.add(crate::fields::ranged_drag(&mut v, min..=max).speed((max - min) / 200.0).max_decimals(2).min_size(egui::vec2(r.value.width(), ui.spacing().interact_size.y)))
+            });
+            if s.changed() || d.changed() {
                 mat.insert(key.into(), format!("{}", (v * 1000.0).round() / 1000.0));
                 changed = true;
             }
-            done |= r.drag_stopped() || r.lost_focus();
-            ui.end_row();
+            done |= s.drag_stopped() || d.drag_stopped() || d.lost_focus();
         }
     });
     (changed, done)
@@ -238,8 +307,7 @@ mod tests {
     #[test]
     fn tall_columns_fill_the_width_with_eight_columns() {
         for w in [190.0f32, 250.0, 460.0] {
-            // Just tall enough for width-filling cells and the editor (much taller and narrow,
-            // 4 columns make bigger cells, as before).
+            // Just tall enough for width-filling cells and the editor.
             let h = 32.0 * ((w - 2.0) / 8.0).floor() + editor_max(150.0, 24.0) + GAP + 1.0;
             let f = fit(column(w, h), editor_max(150.0, 24.0));
             assert_eq!((f.cols, f.rows), (8, 32));
@@ -262,6 +330,57 @@ mod tests {
         let f = fit(column(190.0, 10.0), em);
         assert_eq!(f.size, MIN_CELL);
         assert!(f.editor.height() >= 0.0);
+    }
+
+    /// The column at its default width (250 points, 14 of margin each side) and at the width
+    /// 0.14.7's bug left it at (about 262), in short and tall windows: 8 × 32 like MagicaVoxel.
+    /// 0.14.7 went 16 × 16 at 262 in a 900-point window.
+    #[test]
+    fn the_grid_stays_eight_wide_unless_the_column_is_made_much_wider() {
+        let em = editor_max(150.0, 24.0);
+        for panel in [190.0, 250.0, 262.0, 300.0] {
+            for h in [800.0, 826.0, 1100.0, 1400.0] {
+                let f = fit(column(panel - 28.0, h), em);
+                assert_eq!((f.cols, f.rows), (8, 32), "{panel} × {h}: {f:?}");
+            }
+        }
+        // A very short column (a window about 650 points tall): 8 columns would make 8-point
+        // cells, 16 make 13-point ones, so 16 × 16, as before.
+        let f = fit(column(222.0, 560.0), em);
+        assert_eq!((f.cols, f.size), (16, 13.0), "{f:?}");
+        // Made wide in a short window: 8 columns would fill a third of it with small cells.
+        let f = fit(column(460.0 - 28.0, 826.0), em);
+        assert_eq!((f.cols, f.rows), (16, 16), "{f:?}");
+        assert!(f.grid.right() <= column(432.0, 826.0).right());
+        // Wide but tall enough for 8 columns to fill it: still 8.
+        let f = fit(column(432.0, 2000.0), em);
+        assert_eq!(f.cols, 8, "{f:?}");
+    }
+
+    /// Dragging the column's edge out and back, a point at a time: 8 × 32 turns 16 × 16 once on
+    /// the way out and back once on the way in, at a narrower width, so it can't flicker
+    /// between the two around one width.
+    #[test]
+    fn dragging_the_edge_switches_once_each_way_with_a_gap() {
+        let em = editor_max(150.0, 24.0);
+        for h in [600.0, 826.0, 1000.0] {
+            let mut prev = None;
+            let mut cols = vec![];
+            let widths: Vec<f32> = (162..=432).chain((162..=432).rev()).map(|w| w as f32).collect();
+            for &w in &widths {
+                let c = column(w, h);
+                let f = fit_after(c, em, prev);
+                assert!(f.grid.right() <= c.right() + 1e-3 && f.grid.bottom() + GAP <= f.editor.top() + 1e-3, "{w} × {h}: {f:?}");
+                prev = Some(f.cols);
+                cols.push(f.cols);
+            }
+            let flips: Vec<(f32, usize)> = cols.windows(2).zip(&widths[1..]).filter(|(p, _)| p[0] != p[1]).map(|(p, w)| (*w, p[1])).collect();
+            match flips.as_slice() {
+                [] => assert!(cols.iter().all(|&c| c == 8), "{h}"),
+                [(out, 16), (back, 8)] => assert!(back + 16.0 <= *out, "{h}: out at {out}, back at {back}"),
+                f => panic!("{h}: {f:?}"),
+            }
+        }
     }
 
     #[test]
@@ -344,5 +463,179 @@ mod tests {
             }
             assert!(seen.windows(2).all(|p| p[0] == p[1]), "{screen_h}: {seen:?}");
         }
+    }
+}
+
+
+/// Tim on 0.14.7: dragging a Cloud colour's Phase slider to the left, and on past its end,
+/// widened the whole palette column (and the grid re-flowed from 8 to 16 columns). Through egui
+/// with no window, in the app's theme: the palette panel as app.rs makes it, holding the left
+/// column as `left_column` lays it out (the colour rows as palette.rs draws them, the real
+/// material rows).
+#[cfg(test)]
+mod panel_width {
+    use super::*;
+    use egui::{Event, PointerButton};
+
+    const SCREEN: egui::Vec2 = egui::vec2(1400.0, 900.0);
+
+    fn cloud(g: &str, d: &str) -> Dict {
+        [("_type", "_media"), ("_media_type", "_scatter"), ("_media", "1"), ("_d", d), ("_g", g)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// What one frame drew.
+    #[derive(Debug, Clone, Copy)]
+    struct Seen {
+        /// The palette panel's width.
+        panel: f32,
+        grid: Rect,
+        cols: usize,
+        /// The editor's area and the rect its rows took.
+        area: Rect,
+        content: Rect,
+        /// The last material row (Phase, for a scattering cloud).
+        last_row: Rect,
+    }
+
+    /// One frame of the app's palette panel with `mat` selected.
+    fn frame(ctx: &egui::Context, mat: &mut Dict, events: Vec<Event>) -> Seen {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)), events, ..Default::default() };
+        let mut seen = None;
+        ctx.run_ui(input, |ui| {
+            // app.rs's side frame and the palette panel's sizes.
+            let side = egui::Frame::new().fill(crate::theme::BENCH).inner_margin(egui::Margin::same(14)).stroke(egui::Stroke::new(1.0, crate::theme::RULE));
+            let mut open = true;
+            let mut inner = None;
+            let r = egui::Panel::left("palette").default_size(250.0).size_range(190.0..=460.0).frame(side).show_collapsible(ui, &mut open, |ui| {
+                crate::column_fit::within(ui, |ui| {
+                    let f = fit_in(ui, fixed_estimate(ui));
+                    ui.allocate_rect(f.grid, egui::Sense::click_and_drag());
+                    let mut content = Rect::NOTHING;
+                    let mut last_row = Rect::NOTHING;
+                    editor_area(ui, &f, |ui| {
+                        // material_editor: the colour's number (three selected), the colour
+                        // row, RGB / HSV, the channels, then the material rows.
+                        ui.add(egui::Label::new(crate::theme::dim("Colour 12 (3 selected: the menu's paste and sort act on all)")).truncate());
+                        ui.horizontal(|ui| {
+                            let _ = ui.add(egui::Button::new("").min_size(egui::vec2(40.0, 22.0)));
+                            let mut code = String::from("#ffffff");
+                            ui.add(egui::TextEdit::singleline(&mut code).desired_width(78.0).font(egui::TextStyle::Monospace));
+                        });
+                        ui.horizontal(|ui| {
+                            let _ = ui.selectable_label(true, "RGB");
+                            let _ = ui.selectable_label(false, "HSV");
+                        });
+                        for (name, mut v) in [("R", 255), ("G", 8), ("B", 100)] {
+                            crate::palette::channel_row(ui, name, &mut v, false);
+                        }
+                        ui.add_space(4.0);
+                        let rows = ui.scope(|ui| material_grid(ui, mat)).response.rect;
+                        last_row = Rect::from_min_max(Pos2::new(rows.left(), rows.bottom() - row_height(ui)), rows.max);
+                        content = ui.min_rect();
+                    });
+                    inner = Some((f, content, last_row));
+                });
+            });
+            let (f, content, last_row) = inner.unwrap();
+            seen = Some(Seen { panel: r.unwrap().response.rect.width(), grid: f.grid, cols: f.cols, area: f.editor, content, last_row });
+        })
+        .textures_delta
+        .clear();
+        seen.unwrap()
+    }
+
+    fn same(a: &Seen, b: &Seen, what: &str) {
+        assert_eq!(a.panel, b.panel, "{what}: the panel's width changed: {a:?} {b:?}");
+        assert_eq!((a.grid, a.cols), (b.grid, b.cols), "{what}: the grid changed: {a:?} {b:?}");
+        // Every row inside the column: nothing drawn past its edge.
+        assert!(b.content.right() <= b.area.right() + 0.5, "{what}: the editor's rows run past the column: {b:?}");
+    }
+
+    #[test]
+    fn a_material_value_never_widens_the_palette_column() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut mat = cloud("0", "0.02");
+        let mut first = None;
+        for _ in 0..3 {
+            first = Some(frame(&ctx, &mut mat, vec![]));
+        }
+        let first = first.unwrap();
+        assert_eq!(first.panel, 250.0, "{first:?}");
+        assert_eq!(first.cols, 8, "{first:?}");
+        // Tim's values, a value past the range, the widest value in one, and a long one from a
+        // file: each over several frames.
+        for (g, d) in [("-0.82", "0.02"), ("-1", "0.02"), ("-0.9", "100"), ("0.9", "1"), ("-0.82", "123456.789"), ("-123456", "0.02")] {
+            mat = cloud(g, d);
+            for k in 0..6 {
+                let seen = frame(&ctx, &mut mat, vec![]);
+                same(&first, &seen, &format!("Phase {g}, Density {d}, frame {k}"));
+            }
+            // Drawing alone doesn't change a value (fields.rs).
+            assert_eq!((mat["_g"].as_str(), mat["_d"].as_str()), (g, d));
+        }
+    }
+
+    #[test]
+    fn dragging_the_phase_slider_past_its_end_keeps_the_column_width() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut mat = cloud("0", "0.02");
+        let mut first = frame(&ctx, &mut mat, vec![]);
+        for _ in 0..2 {
+            first = frame(&ctx, &mut mat, vec![]);
+        }
+        // Press on the Phase slider (the middle of its row is on the slider), then drag far
+        // past the left end of the column and on, a little at a time.
+        let row = first.last_row;
+        let at = Pos2::new(row.center().x, row.center().y);
+        let press = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let seen = frame(&ctx, &mut mat, vec![Event::PointerMoved(at)]);
+        same(&first, &seen, "hover");
+        let seen = frame(&ctx, &mut mat, vec![press(at, true)]);
+        same(&first, &seen, "press");
+        let mut x = at.x;
+        for k in 0..40 {
+            x -= 25.0;
+            let seen = frame(&ctx, &mut mat, vec![Event::PointerMoved(Pos2::new(x, at.y + (k % 3) as f32))]);
+            same(&first, &seen, &format!("drag to {x}"));
+        }
+        // The value went to the slider's end, and no further.
+        assert_eq!(mat["_g"], "-0.9");
+        let seen = frame(&ctx, &mut mat, vec![press(Pos2::new(x, at.y), false)]);
+        same(&first, &seen, "release");
+        for _ in 0..3 {
+            let seen = frame(&ctx, &mut mat, vec![]);
+            same(&first, &seen, "after");
+        }
+    }
+
+    /// The Camera section's Target (three numbers in a row) in the right column, as app.rs
+    /// draws it: long numbers don't widen the column either.
+    #[test]
+    fn long_camera_numbers_never_widen_the_right_column() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let mut s = crate::schema::defaults();
+        let mut widths = vec![];
+        for (k, target) in [[0.0, 0.0, 0.0], [-12345.5, 99999.5, -0.5], [-1234567.5, -1234567.5, -1234567.5]].iter().enumerate() {
+            s.set("cam.target", serde_json::json!(target));
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)), ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    let side = egui::Frame::new().inner_margin(egui::Margin::same(14));
+                    let mut open = true;
+                    let r = egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| {
+                        crate::column_fit::within(ui, |ui| {
+                            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| crate::schema::show(ui, &mut s, &crate::schema::CAMERA));
+                        })
+                    });
+                    widths.push((k, r.unwrap().response.rect.width()));
+                })
+                .textures_delta
+                .clear();
+            }
+        }
+        assert!(widths.iter().all(|w| w.1 == 320.0), "{widths:?}");
     }
 }
