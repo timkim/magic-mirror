@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.1
+
+- Changed: a selected model's red, green and blue axes cross at the middle of its box and run
+  from face to face (they were along three edges). They are slightly see-through, turn solid
+  while hovered or dragged, and are still the move handles. The box is one colour again.
+- New: with Grid on, the world X axis (red) and Y axis (green) are drawn on the ground, a little
+  bolder than the grid, crossing at 0, 0.
+- Changed: the heavier every-16 grid lines count from world 0, 0, so the origin lines fall on them.
+
 ## 0.15.0
 
 - Changed: in world mode a click or double-click picks a model anywhere inside its box grown by
