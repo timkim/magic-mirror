@@ -35,9 +35,18 @@ fn hideBits() -> u32 { return u32(F.lo.w + 0.5); }
 // scene is looked (and lit) straight through.
 fn onlyFocus() -> bool { return (hideBits() & 16u) != 0u && F.hi.w > 0.5; }
 
-// Whether a grid cell's voxel is drawn: always, unless the background is off and it isn't one of
-// the edited model's voxels.
+// With Ground on, the ground's height in grid space: nothing below it is drawn (or casts
+// shadows, or darkens corners). Far below everything with Ground off. The ground's height is the
+// Model view's own, fixed when the scene opened (app.rs Scene::ground), in P.gridOrigin.w.
+fn groundCut() -> f32 {
+  if ((hideBits() & 2u) != 0u) { return -BIG; }
+  return P.gridOrigin.w - P.gridOrigin.z;
+}
+
+// Whether a grid cell's voxel is drawn: unless it is below the ground (with Ground on), or the
+// background is off and it isn't one of the edited model's voxels.
 fn shown(c: vec3i) -> bool {
+  if (f32(c.z) < groundCut()) { return false; }
   if (!onlyFocus()) { return true; }
   let wc = c + vec3i(P.gridOrigin.xyz);
   if (any(vec3f(wc) < F.lo.xyz) || any(vec3f(wc) > F.hi.xyz)) { return false; }
@@ -45,24 +54,46 @@ fn shown(c: vec3i) -> bool {
   return mask == 0u || inSet(mask, wc);
 }
 
-// traceGrid for the Model view (grid space, from air): with the background off, only within the
-// focus box, stepping past voxels that aren't shown. A restart from inside the grid that hits at
-// once gets the normal of the face it came in by.
+// traceGrid for the Model view (grid space, from air): only above the ground (with Ground on),
+// and with the background off only within the focus box, stepping past voxels that aren't shown.
+// A restart from inside the grid that hits at once gets the normal of the face it came in by.
 fn traceShown(ro: vec3f, rd: vec3f, tLimit: f32) -> Hit {
-  if (!onlyFocus()) { return traceGrid(ro, rd, tLimit, 0u); }
   var none: Hit; none.hit = false; none.t = tLimit;
+  // The part of the ray above the ground: [t, t1].
+  let gz = groundCut();
+  var t = 0.0;
+  var t1 = tLimit;
+  if (ro.z < gz) {
+    if (rd.z <= 0.0) { return none; }
+    t = (gz - ro.z) / rd.z;
+  } else if (rd.z < 0.0) {
+    t1 = min(t1, (gz - ro.z) / rd.z);
+  }
+  if (!onlyFocus() && t == 0.0) {
+    let h = traceGrid(ro, rd, t1, 0u);
+    // A voxel just below the ground is met only on its top, in the ground's plane: not drawn.
+    if (h.hit && floor(ro.z + rd.z * h.t - h.n.z * 0.5) < gz) { return none; }
+    return h;
+  }
   let inv = safeInv(rd);
-  let ta = (F.lo.xyz - P.gridOrigin.xyz - ro) * inv;
-  let tb = (F.hi.xyz + vec3f(1.0) - P.gridOrigin.xyz - ro) * inv;
-  let tmin3 = min(ta, tb);
-  let tmax3 = max(ta, tb);
-  let t1 = min(min(min(tmax3.x, tmax3.y), tmax3.z), tLimit);
-  var t = max(max(tmin3.x, tmin3.y), max(tmin3.z, 0.0));
-  if (t >= t1) { return none; }
   let back = -sign(rd);
+  // Coming up through the ground: in by a bottom face.
   var nIn = vec3f(0.0, 0.0, back.z);
-  if (tmin3.x >= tmin3.y && tmin3.x >= tmin3.z) { nIn = vec3f(back.x, 0.0, 0.0); }
-  else if (tmin3.y >= tmin3.z) { nIn = vec3f(0.0, back.y, 0.0); }
+  if (onlyFocus()) {
+    let ta = (F.lo.xyz - P.gridOrigin.xyz - ro) * inv;
+    let tb = (F.hi.xyz + vec3f(1.0) - P.gridOrigin.xyz - ro) * inv;
+    let tmin3 = min(ta, tb);
+    let tmax3 = max(ta, tb);
+    t1 = min(min(min(tmax3.x, tmax3.y), tmax3.z), t1);
+    let tf = max(max(tmin3.x, tmin3.y), max(tmin3.z, 0.0));
+    if (tf >= t) {
+      t = tf;
+      if (tmin3.x >= tmin3.y && tmin3.x >= tmin3.z) { nIn = vec3f(back.x, 0.0, 0.0); }
+      else if (tmin3.y >= tmin3.z) { nIn = vec3f(0.0, back.y, 0.0); }
+      else { nIn = vec3f(0.0, 0.0, back.z); }
+    }
+  }
+  if (t >= t1) { return none; }
   t += 1e-4;
   for (var i = 0; i < 64; i++) {
     if (t >= t1) { break; }

@@ -17,7 +17,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Coordinates are integers and Z is up. A scene has models (voxel volumes, each up to 256 per axis) placed by objects (transforms). Several objects can share one model.
 - Voxel edits use the model's own coordinates: 0..size-1 on each axis. Colours are palette indices 1-255; colour 0 erases.
 - Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
-- To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (the lowest z of the scene; 0 in a new scene). To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
+- To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (where the Model view's ground was when the scene was opened, 0 in a new scene; it doesn't move, and the user doesn't see what is below it). To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
 - Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
@@ -50,7 +50,7 @@ pub fn defs() -> Value {
           "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "shapes": { "type": "array", "items": { "type": "object", "properties": {
               "shape": { "type": "string", "enum": ["box", "sphere", "cylinder", "line"] }, "from": vec3("box/line start"), "to": vec3("box/line end"), "center": vec3("sphere centre, or cylinder bottom centre"),
               "radius": { "type": "number" }, "height": { "type": "integer" }, "color": int("Palette index 1-255 (ignored for erase)"), "mode": { "type": "string", "enum": ["set", "add", "paint", "erase"] }, "hollow": { "type": "boolean" } }, "required": ["shape"] } } }, "required": ["model_id", "shapes"] } },
-        { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the CENTRE of the model's box (not its base): the box fills z from position z - floor(size z / 2) to that plus size z - 1, and likewise in x and y. To stand it on the ground use position z = ground_height (from get_scene) + floor(size z / 2), e.g. size z 10 on ground 0: z = 5. Returns model_id, object_id, the box's world_bounds [[min], [max]], its bottom_z and the ground_height before it was added.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre of the model's box; for a model standing on the ground z = ground_height + floor(size z / 2)") }, "required": ["name", "size", "position"] } },
+        { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the CENTRE of the model's box (not its base): the box fills z from position z - floor(size z / 2) to that plus size z - 1, and likewise in x and y. To stand it on the ground use position z = ground_height (from get_scene) + floor(size z / 2), e.g. size z 10 on ground 0: z = 5. Returns model_id, object_id, the box's world_bounds [[min], [max]], its bottom_z and the ground_height.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre of the model's box; for a model standing on the ground z = ground_height + floor(size z / 2)") }, "required": ["name", "size", "position"] } },
         { "name": "move_object", "description": "Place an object at a position (relative to its parent; usually world). Removes its animation keyframes. rotation_z: 0, 90, 180 or 270 degrees.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id from get_scene"), "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["object_id", "position"] } },
         { "name": "set_object", "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15).", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "move_by": vec3("Voxels to move by"), "rotate": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" }, "layer": { "type": "integer" } }, "required": ["object_id"] } },
         { "name": "list_assets", "description": "The asset library open in the app's Library panel: the user's own folder of reusable .vox pieces, or the starter set when they have chosen it (SimCity-style pieces on a 16-voxel tile grid: terrain and road tiles 16×16, buildings on 16/32 lots, props such as trees, cars, street lights). Optional category or search text. Place pieces from it only when the user asks for them.", "inputSchema": { "type": "object", "properties": { "category": { "type": "string" }, "search": { "type": "string" } } } },
@@ -303,7 +303,7 @@ impl MirrorApp {
         let time = self.time;
         // The tools that only need the scene, the editor and the settings (SceneTools below).
         if let Some(s) = self.scene.as_mut() {
-            if let Some(r) = (SceneTools { baker: &mut s.baker, editor: &mut self.editor, settings: &mut self.settings, time }).run(name, a) {
+            if let Some(r) = (SceneTools { baker: &mut s.baker, editor: &mut self.editor, settings: &mut self.settings, time, ground: s.ground }).run(name, a) {
                 let (v, fx) = r?;
                 self.apply_effects(fx);
                 return Ok(v);
@@ -415,7 +415,7 @@ impl MirrorApp {
                 if p.len() < 2 {
                     return Err("position needed: [x, y] or [x, y, z]".into());
                 }
-                let z = p.get(2).map(|z| z.round() as i32).unwrap_or(self.ground() as i32);
+                let z = p.get(2).map(|z| z.round() as i32).unwrap_or(self.model_ground() as i32);
                 let (root, _) = self.place_entry(&e, [p[0].round() as i32, p[1].round() as i32, z], true, a["rotate"].as_i64().unwrap_or(0) as i32)?;
                 Ok(text(json!({ "object_id": root })))
             }
@@ -829,7 +829,7 @@ impl MirrorApp {
             "file": s.name, "voxels": g.voxel_count,
             "counts": { "objects": placed.len(), "groups": groups, "models": file.models.len(), "hidden": hidden, "top_level": top.len() },
             "world_bounds": [g.origin, hi],
-            "ground_height": g.origin[2],
+            "ground_height": s.ground,
             "animation": { "last_frame": self.timeline_end(), "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 30.0), "view_follows_camera_keys": self.tl.camera_follow },
             "camera_keyframes": if keys.len() <= 12 { json!(keys) } else { json!(format!("{} keys from frame {} to {}", keys.len(), keys[0]["frame"], keys[keys.len() - 1]["frame"])) },
             "layers": file.layers.iter().filter(|(id, d)| d.contains_key("_name") || file.hidden_layers.contains(id)).map(|(id, d)| json!({ "id": id, "name": d.get("_name"), "hidden": file.hidden_layers.contains(id) })).collect::<Vec<_>>(),
@@ -913,6 +913,8 @@ pub struct SceneTools<'a> {
     pub settings: &'a mut magic_prism::settings::Snapshot,
     /// The frame shown.
     pub time: i32,
+    /// The Model view's ground height (Scene::ground).
+    pub ground: i32,
 }
 
 /// Camera keyframes (the `cam.keys` setting), sorted by frame.
@@ -996,8 +998,8 @@ impl SceneTools<'_> {
                 let name = a["name"].as_str().unwrap_or("model").to_string();
                 // add_model stands the model on `at`; position is its centre.
                 let at = [pos[0], pos[1], pos[2] - size[2] / 2];
-                // Where the ground was before the model came (a model put below it moves it).
-                let ground = self.baker.grid.origin[2];
+                // The Model view's ground (fixed while the scene is open).
+                let ground = self.ground;
                 self.with_graph(fx, |f| {
                     let n = objects::add_model(f, &[], size, at, time)?;
                     objects::set_name(f, n, &name);
@@ -1229,13 +1231,16 @@ mod tests {
         editor: Editor,
         settings: Snapshot,
         time: i32,
+        ground: i32,
     }
 
     impl Bench {
         /// A scene with one small model ("seed", object 2, model 0, colour 3).
         fn new() -> Self {
             let bytes = support::write_vox(&support::SceneSpec { objects: vec![support::Obj { name: "seed", size: [2, 2, 2], voxels: vec![[0, 0, 0, 3]], ..Default::default() }], ..Default::default() });
-            Bench { baker: SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap(), editor: Editor::new(), settings: crate::schema::defaults(), time: 0 }
+            let baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+            let ground = crate::world::opening_ground(&baker, false);
+            Bench { baker, editor: Editor::new(), settings: crate::schema::defaults(), time: 0, ground }
         }
 
         /// What the app does after an object change (`MirrorApp::graph_changed`).
@@ -1248,7 +1253,7 @@ mod tests {
 
         /// Run a scene tool as `MirrorApp::tool` does.
         fn run(&mut self, name: &str, a: Value) -> Result<(Value, Effects), String> {
-            let r = (SceneTools { baker: &mut self.baker, editor: &mut self.editor, settings: &mut self.settings, time: self.time }).run(name, &a).unwrap_or_else(|| panic!("{name} isn't a scene tool"));
+            let r = (SceneTools { baker: &mut self.baker, editor: &mut self.editor, settings: &mut self.settings, time: self.time, ground: self.ground }).run(name, &a).unwrap_or_else(|| panic!("{name} isn't a scene tool"));
             if matches!(&r, Ok((_, fx)) if fx.graph) {
                 self.placed();
             }
@@ -1360,6 +1365,12 @@ mod tests {
         let object = low["object_id"].as_i64().unwrap() as i32;
         let bounds = magic_prism::scene::node_bounds(&b.baker.file, 0)[&object];
         assert_eq!(low["world_bounds"], json!([bounds.0, bounds.1]));
+        // The model below the ground grew the scene's grid down, but the ground stays where the
+        // scene opened with it (the Model view's), so the next model reports the same.
+        assert_eq!(b.baker.grid.origin[2], ground - 5);
+        let next = b.ok("add_model", json!({ "name": "next", "size": [4, 4, 4], "position": [80, 80, ground + 2] }));
+        assert_eq!((next["ground_height"].as_i64(), next["bottom_z"].as_i64()), (Some(ground as i64), Some(ground as i64)));
+        assert!(next.get("note").is_none());
     }
 
     /// The text Claude gets says what position means and where the ground is.
@@ -1518,7 +1529,7 @@ mod tests {
         assert!(b.run("move_object", json!({ "object_id": 99, "position": [0, 0, 0] })).is_err());
         assert!(b.run("draw_shapes", json!({ "model_id": 0, "shapes": [{ "shape": "blob" }] })).is_err());
         assert_eq!(b.editor.undo_len(), 0);
-        assert!((SceneTools { baker: &mut b.baker, editor: &mut b.editor, settings: &mut b.settings, time: 0 }).run("get_scene", &json!({})).is_none());
+        assert!((SceneTools { baker: &mut b.baker, editor: &mut b.editor, settings: &mut b.settings, time: 0, ground: b.ground }).run("get_scene", &json!({})).is_none());
 
         b.ok("move_object", json!({ "object_id": 2, "position": [5, 6, 7], "rotation_z": 90 }));
         let Some(Node::Transform { frames, .. }) = b.baker.file.nodes.get(&2) else { panic!() };

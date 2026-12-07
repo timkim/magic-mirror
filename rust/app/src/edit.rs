@@ -447,6 +447,9 @@ pub struct Editor {
     sel_depths: (usize, usize),
     /// Axis repeat: strokes repeat along the whole model on these axes (see `brush::axis_cells`).
     pub axis_repeat: [bool; 3],
+    /// With Ground on, the Model view's ground height (MirrorApp::ground_cut, set every frame):
+    /// voxels below it aren't drawn, so clicks don't find them either. None: Ground off.
+    pub ground_cut: Option<i32>,
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -591,6 +594,7 @@ impl Editor {
             sel_base: SelectionState::default(),
             sel_depths: (0, 0),
             axis_repeat: [false; 3],
+            ground_cut: None,
         }
     }
 
@@ -616,17 +620,20 @@ impl Editor {
         matches!(file.nodes.get(&top), Some(Node::Transform { layer, .. }) if self.locked_layers.contains(layer))
     }
 
-    /// The node a click lands on at the current level, from a world ray: by its voxels, or
-    /// anywhere in its box grown by a voxel (see world::pick). Objects on locked layers are
-    /// clicked through.
+    /// The node a click lands on at the current level, from a world ray: the object of the
+    /// first voxel the ray hits (what is drawn under the pointer), or, when it hits none,
+    /// the nearest box grown by a voxel (see world::pick). Objects on locked layers are clicked
+    /// through; with Ground on, voxels below the ground (not drawn) are too, and boxes count
+    /// only above it.
     pub fn pick_object(&self, baker: &SceneBaker, origin: [f64; 3], dir: [f64; 3]) -> Option<i32> {
         let g = &baker.grid;
         let lo = g.origin;
         let hi = [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1);
         let file = &baker.file;
         let places = placements(file, baker.time);
+        // Where models overlap, the grid holds the voxel of the last one placed (the one drawn).
         let owner = |cell: [i32; 3]| -> Option<Vec<i32>> {
-            for (path, p) in &places {
+            for (path, p) in places.iter().rev() {
                 let (a, b) = bounds(file, p);
                 if (0..3).any(|i| cell[i] < a[i] || cell[i] > b[i]) {
                     continue;
@@ -641,7 +648,7 @@ impl Editor {
         let layer_locked = |path: &[i32]| matches!(path.first().and_then(|t| file.nodes.get(t)), Some(Node::Transform { layer, .. }) if self.locked_layers.contains(layer));
         let mut found = None;
         let hit = march(origin, dir, lo, hi, |c| {
-            if g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize) == 0 {
+            if !crate::world::drawn_at(c[2], self.ground_cut) || g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize) == 0 {
                 return false;
             }
             match owner(c) {
@@ -666,11 +673,14 @@ impl Editor {
             let e = boxes.entry(n).or_insert((a, b));
             *e = ([0, 1, 2].map(|i| e.0[i].min(a[i])), [0, 1, 2].map(|i| e.1[i].max(b[i])));
         }
+        let air = crate::world::above_ground(origin, dir, self.ground_cut);
         let crossed: Vec<(i32, f64, f64)> = boxes
             .into_iter()
             .filter_map(|(n, (a, b))| {
                 let (lo, hi) = crate::world::grown_box(a, b);
-                crate::world::ray_box(origin, dir, lo, hi).map(|(t0, t1)| (n, t0, t1))
+                let (t0, t1) = crate::world::ray_box(origin, dir, lo, hi)?;
+                let (a0, a1) = air?;
+                (t0.max(a0) <= t1.min(a1)).then_some((n, t0.max(a0), t1.min(a1)))
             })
             .collect();
         crate::world::pick(solid, &crossed)
@@ -753,7 +763,9 @@ impl Editor {
         let (o, d) = ray_to_local(&baker.file, &p, origin, dir);
         let added = self.active.as_ref().map(|a| &a.added);
         let hi = [e.size[0] - 1, e.size[1] - 1, e.size[2] - 1];
-        if let Some((hit, normal)) = march(o, d, [0; 3], hi, |c| e.color_at(&baker.file, c) != 0 && !added.is_some_and(|a| a.contains(&c))) {
+        // With Ground on, voxels below the ground aren't drawn: the pointer can't be over them.
+        let drawn = |c: [i32; 3]| self.ground_cut.is_none() || crate::world::drawn_at(transform_voxel(&baker.file, &p, c[0], c[1], c[2])[2], self.ground_cut);
+        if let Some((hit, normal)) = march(o, d, [0; 3], hi, |c| e.color_at(&baker.file, c) != 0 && !added.is_some_and(|a| a.contains(&c)) && drawn(c)) {
             return Some(Target { hit, normal });
         }
         // Nothing hit: the model's floor, so empty models can be built on.

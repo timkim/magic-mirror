@@ -35,16 +35,61 @@ pub fn grown_box(lo: [i32; 3], hi: [i32; 3]) -> ([f64; 3], [f64; 3]) {
 /// - `boxes`: every object at this level whose grown box it passes through, as (object, enter,
 ///   leave).
 ///
-/// The solid voxel's object wins, unless the ray went right through another object's box before
-/// reaching that voxel (it was over that object's empty space or its margin): then the nearest
-/// such box wins. With no solid voxel, the nearest box the ray enters wins. So an empty or sparse
-/// model is picked anywhere in its box, a click just off a model's edge doesn't fall through to
-/// the model behind, and a small model inside a big one's box is still picked by its voxels.
+/// The voxel under the pointer always wins: a ray that hits a voxel picks that voxel's object
+/// (or nothing, for a voxel outside the open group), whatever boxes it passed through first, so
+/// in a crowded scene a click picks what is drawn under the pointer. Only a ray that hits no
+/// voxel at all picks by box: the nearest box it enters. So an empty model is still picked
+/// anywhere in its box, and a click just off a model's edge still picks it.
 pub fn pick(solid: Option<(Option<i32>, f64)>, boxes: &[(i32, f64, f64)]) -> Option<i32> {
-    let nearest = |limit: f64, skip: Option<i32>| boxes.iter().filter(|b| Some(b.0) != skip && b.2 < limit).min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|b| b.0);
     match solid {
-        Some((owner, t)) => nearest(t, owner).or(owner),
-        None => nearest(f64::INFINITY, None),
+        Some((owner, _)) => owner,
+        None => boxes.iter().min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|b| b.0),
+    }
+}
+
+/// The part of a ray (from `o` along `d`) at or above the ground at height `ground`, as (from,
+/// to) along the ray; None when it is all below. With no ground (Ground off), the whole ray.
+pub fn above_ground(o: [f64; 3], d: [f64; 3], ground: Option<i32>) -> Option<(f64, f64)> {
+    let Some(g) = ground.map(|g| g as f64) else { return Some((0.0, f64::INFINITY)) };
+    if d[2].abs() < 1e-12 {
+        return (o[2] >= g).then_some((0.0, f64::INFINITY));
+    }
+    let t = (g - o[2]) / d[2];
+    match (o[2] >= g, d[2] > 0.0) {
+        (true, true) => Some((0.0, f64::INFINITY)),
+        (true, false) => Some((0.0, t)),
+        (false, true) => Some((t, f64::INFINITY)),
+        (false, false) => None,
+    }
+}
+
+/// Whether a world cell at height `z` is drawn in the Model view: with Ground on (`ground` the
+/// ground's height), only at or above the ground; with Ground off, always. Picking uses the same
+/// rule, so a voxel that isn't drawn can't be clicked.
+pub fn drawn_at(z: i32, ground: Option<i32>) -> bool {
+    ground.is_none_or(|g| z >= g)
+}
+
+/// The Model view's ground height for a scene just opened: z = 0 for a new scene, otherwise
+/// where the ground has always been drawn for the file (its lowest voxel over the animation,
+/// the grid's floor). It stays there for as long as the scene is open: moving, editing, adding,
+/// animating, undo and redo don't move it. It is the view's, never saved in the file.
+pub fn opening_ground(baker: &magic_prism::scene::SceneBaker, untitled: bool) -> i32 {
+    if untitled {
+        0
+    } else {
+        baker.grid.origin[2]
+    }
+}
+
+/// A scene as it opens (new, launched or from a file): nothing being edited, at the top level
+/// (the world, breadcrumb "Scene"); a new scene's model is selected, ready for a double-click.
+pub fn open_in_world(editor: &mut crate::edit::Editor, baker: &magic_prism::scene::SceneBaker, untitled: bool) {
+    editor.reset();
+    if untitled {
+        if let Some(&n) = crate::objects::children_at(&baker.file, &[]).first() {
+            editor.select_only(Some(n));
+        }
     }
 }
 
@@ -209,9 +254,10 @@ pub fn frames_shown(s: &magic_prism::settings::Snapshot, editing: bool) -> bool 
 
 impl crate::app::MirrorApp {
     /// Where the New model buttons put a model of `size` (add_model's `at`): see
-    /// `new_model_spot`. The ground is the Model view's (the scene's lowest z; 0 in a new scene).
+    /// `new_model_spot`. The ground is the Model view's (fixed when the scene opened; 0 in a new
+    /// scene).
     pub fn new_model_place(&self, size: [i32; 3]) -> [i32; 3] {
-        let ground = self.ground();
+        let ground = self.model_ground();
         let t = self.settings.vec("cam.target", [0.0; 3]);
         let cam = magic_prism::settings::frame(&self.settings, ground).camera;
         let spot = view_on_ground(cam.position, cam.forward, ground).unwrap_or([t[0], t[1]]);
@@ -263,11 +309,14 @@ mod tests {
         assert_eq!(pick(Some((Some(2), 12.0)), &[(2, 11.0, 15.0)]), Some(2));
     }
 
+    /// 0.15.0 let a box the ray went right through win over the voxel behind it; now the voxel
+    /// under the pointer always wins.
     #[test]
-    fn a_box_passed_right_through_before_a_voxel_wins() {
-        // Just off model 4's edge (through its margin, out again at 9), then a voxel of model 2
-        // behind it: model 4, not the one behind.
-        assert_eq!(pick(Some((Some(2), 30.0)), &[(4, 8.0, 9.0), (2, 29.0, 35.0)]), Some(4));
+    fn the_voxel_under_the_pointer_beats_a_box_passed_right_through() {
+        // Through model 4's margin (in at 8, out again at 9), then a voxel of model 2 behind it.
+        assert_eq!(pick(Some((Some(2), 30.0)), &[(4, 8.0, 9.0), (2, 29.0, 35.0)]), Some(2));
+        // Through several boxes first, as over a crowded pond: still the voxel's.
+        assert_eq!(pick(Some((Some(7), 50.0)), &[(1, 2.0, 10.0), (3, 12.0, 20.0), (5, 30.0, 49.0), (7, 49.5, 60.0)]), Some(7));
     }
 
     #[test]
@@ -283,10 +332,286 @@ mod tests {
         assert_eq!(pick(None, &[(9, 3.0, 8.0), (6, 3.0, 8.0)]), Some(6));
     }
 
+    /// A voxel outside the open group is under the pointer: nothing at this level is picked,
+    /// whatever boxes are in front of it or behind.
     #[test]
-    fn a_voxel_outside_the_open_group_blocks_boxes_behind_it() {
+    fn a_voxel_outside_the_open_group_picks_nothing() {
         assert_eq!(pick(Some((None, 10.0)), &[(3, 20.0, 30.0)]), None);
-        assert_eq!(pick(Some((None, 10.0)), &[(3, 2.0, 4.0)]), Some(3));
+        assert_eq!(pick(Some((None, 10.0)), &[(3, 2.0, 4.0)]), None);
+    }
+
+    #[test]
+    fn the_part_of_a_ray_above_the_ground() {
+        let down = [0.0, 0.0, -1.0];
+        assert_eq!(above_ground([0.0, 0.0, 10.0], down, Some(4)), Some((0.0, 6.0)));
+        assert_eq!(above_ground([0.0, 0.0, 10.0], down, None), Some((0.0, f64::INFINITY)));
+        assert_eq!(above_ground([0.0, 0.0, -10.0], down, Some(0)), None, "below the ground, looking down");
+        assert_eq!(above_ground([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], Some(0)), Some((10.0, f64::INFINITY)), "from below, looking up");
+        assert_eq!(above_ground([0.0, 0.0, -0.5], [1.0, 0.0, 0.0], Some(0)), None, "level, under the ground");
+        assert_eq!(above_ground([0.0, 0.0, 0.5], [1.0, 0.0, 0.0], Some(0)), Some((0.0, f64::INFINITY)));
+        // The ground's own row of cells is above it; the one under it is not.
+        assert!(drawn_at(0, Some(0)) && !drawn_at(-1, Some(0)) && drawn_at(-1, None) && drawn_at(-100, None));
+    }
+
+    /// A pond like Tim's pond_lights.vox: a big flat glass "water" model with many sparse models
+    /// standing on it whose boxes overlap each other and cover most of the water, a wide canopy
+    /// (a ring of voxels round a big box) above, a hidden model and one on a locked layer. Every
+    /// voxel the Model view draws under the pointer, from above and at an angle, picks its own
+    /// model; boxes only count where the ray meets no voxel.
+    #[test]
+    fn every_visible_voxel_picks_its_own_model_in_a_crowded_scene() {
+        let mut file = empty();
+        let fill = |file: &mut VoxFile, size: [i32; 3], keep: &dyn Fn(i32, i32, i32) -> bool, c: u8| {
+            let m = file.models.len() - 1;
+            let mut v = vec![];
+            for z in 0..size[2] {
+                for y in 0..size[1] {
+                    for x in 0..size[0] {
+                        if keep(x, y, z) {
+                            v.push([x as u8, y as u8, z as u8, c]);
+                        }
+                    }
+                }
+            }
+            file.models[m].voxels = v;
+        };
+        // The water: 64 × 64 × 2 at z 0-1, a glass colour.
+        let water = crate::objects::add_model(&mut file, &[], [64, 64, 2], [0, 0, 0], 0).unwrap();
+        fill(&mut file, [64, 64, 2], &|_, _, _| true, 10);
+        file.materials.insert(10, [("_type".to_string(), "_glass".to_string())].into());
+        // Plants: 16-cube boxes 10 apart (so they overlap), each only a 2 × 2 stem and a leaf.
+        let mut plants = vec![];
+        for i in 0..5 {
+            for j in 0..5 {
+                let n = crate::objects::add_model(&mut file, &[], [16, 16, 16], [-20 + 10 * i, -20 + 10 * j, 2], 0).unwrap();
+                fill(&mut file, [16, 16, 16], &|x, y, z| ((7..9).contains(&x) && (7..9).contains(&y) && z < 8) || (z == 8 && (7..12).contains(&x) && y == 7), 20 + (i * 5 + j) as u8);
+                plants.push(n);
+            }
+        }
+        // A canopy: 48 × 48 × 4 high above, only its rim filled.
+        let canopy = crate::objects::add_model(&mut file, &[], [48, 48, 4], [0, 0, 30], 0).unwrap();
+        fill(&mut file, [48, 48, 4], &|x, y, _| x == 0 || y == 0 || x == 47 || y == 47, 50);
+        // A hidden one and one on a locked layer, both solid, over the water.
+        let hidden = crate::objects::add_model(&mut file, &[], [6, 6, 6], [-26, 26, 12], 0).unwrap();
+        fill(&mut file, [6, 6, 6], &|_, _, _| true, 60);
+        crate::objects::set_hidden(&mut file, hidden, true);
+        let locked = crate::objects::add_model(&mut file, &[], [6, 6, 6], [26, -26, 12], 0).unwrap();
+        fill(&mut file, [6, 6, 6], &|_, _, _| true, 61);
+        let layer = crate::objects::add_layer(&mut file).unwrap();
+        crate::objects::set_layer(&mut file, locked, layer);
+        let baker = SceneBaker::new(file, 0).unwrap();
+        let mut ed = Editor::new();
+        ed.locked_layers.insert(layer);
+        ed.ground_cut = Some(0);
+
+        // What is drawn: every placed voxel in the world, the later placement over the earlier
+        // (as the grid is baked); hidden ones aren't placed.
+        let mut drawn: std::collections::HashMap<[i32; 3], i32> = Default::default();
+        for (path, p) in magic_prism::scene::placements(&baker.file, 0) {
+            for v in &baker.file.models[p.model].voxels {
+                drawn.insert(transform_voxel(&baker.file, &p, v[0] as i32, v[1] as i32, v[2] as i32), path[0]);
+            }
+        }
+        assert!(!drawn.values().any(|&n| n == hidden));
+        let g = &baker.grid;
+        let (lo, hi) = (g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1));
+        // The first drawn voxel along the ray that isn't on the locked layer (those are clicked
+        // through), and how far along it is.
+        let under = |o: [f64; 3], d: [f64; 3]| {
+            crate::edit::march(o, d, lo, hi, |c| drawn.get(&c).is_some_and(|&n| n != locked)).map(|(c, _)| (drawn[&c], ray_box(o, d, c.map(|v| v as f64), c.map(|v| v as f64 + 1.0)).unwrap().0))
+        };
+        let boxes: Vec<(i32, ([f64; 3], [f64; 3]))> = magic_prism::scene::node_bounds(&baker.file, 0).into_iter().filter(|(n, _)| *n != locked && *n != hidden && objects_top(&baker.file).contains(n)).map(|(n, (a, b))| (n, grown_box(a, b))).collect();
+        let s = (1.0f64 / 3.0).sqrt();
+        let mut picked = std::collections::HashMap::<i32, usize>::new();
+        let (mut through_a_box_first, mut rays) = (0, 0);
+        for dir in [[0.0, 0.0, -1.0], [s, s, -s], [-0.8, 0.3, -0.52], [0.2, -0.95, -0.24]] {
+            let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+            let d = dir.map(|v| v / len);
+            for y in -40..40 {
+                for x in -40..40 {
+                    // From a point above, back along the ray from (x, y) on the water.
+                    let at = [x as f64 + 0.37, y as f64 + 0.61, 2.0];
+                    let o = [0, 1, 2].map(|i| at[i] - d[i] * 80.0);
+                    let Some((owner, t)) = under(o, d) else { continue };
+                    rays += 1;
+                    assert_eq!(ed.pick_object(&baker, o, d), Some(owner), "ray from {o:?} along {d:?}");
+                    *picked.entry(owner).or_default() += 1;
+                    // Rays that went right through another model's box before reaching the voxel:
+                    // where 0.15.0 picked that box instead.
+                    if boxes.iter().any(|(n, (a, b))| *n != owner && ray_box(o, d, *a, *b).is_some_and(|(_, out)| out < t)) {
+                        through_a_box_first += 1;
+                    }
+                }
+            }
+        }
+        assert!(rays > 10_000, "{rays}");
+        assert!(through_a_box_first > 1000, "the test covers the old box-first case: {through_a_box_first}");
+        // The water, every plant, and the canopy were all picked by their voxels.
+        assert!(picked.contains_key(&water) && picked.contains_key(&canopy));
+        assert!(plants.iter().all(|n| picked.contains_key(n)), "{picked:?}");
+        // The water under the locked model and under the hidden one is still the water's.
+        for c in [[26.5, -26.5], [-26.5, 26.5]] {
+            assert_eq!(ed.pick_object(&baker, [c[0], c[1], 80.0], [0.0, 0.0, -1.0]), Some(water));
+        }
+        // No voxel at all, only boxes: the nearest box. Inside the canopy's box, between its
+        // rim and the plants: the canopy (its box is the only one there).
+        assert_eq!(ed.pick_object(&baker, [0.5, 0.5, 33.5], [1.0, 0.0, 0.0]), Some(canopy));
+        // Through a plant's empty box sideways above the water and out past everything: the
+        // plant boxes it passes, nearest first.
+        let o = [-60.0, -20.5, 14.5];
+        let first = ed.pick_object(&baker, o, [1.0, 0.0, 0.0]);
+        let nearest = boxes.iter().filter_map(|(n, (a, b))| ray_box(o, [1.0, 0.0, 0.0], *a, *b).map(|(t, _)| (t, *n))).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|x| x.1);
+        assert!(under(o, [1.0, 0.0, 0.0]).is_none(), "this ray meets no voxel");
+        assert_eq!(first, nearest);
+        assert!(plants.contains(&first.unwrap()));
+    }
+
+    fn objects_top(file: &VoxFile) -> Vec<i32> {
+        crate::objects::children_at(file, &[])
+    }
+
+    /// With Ground on, a model moved below the ground can't be clicked where it is under the
+    /// ground (it isn't drawn there), by voxel or box; the part above still can. With Ground off,
+    /// all of it, as before.
+    #[test]
+    fn below_the_ground_is_not_picked_with_ground_on() {
+        let mut file = empty();
+        let base = crate::objects::add_model(&mut file, &[], [4, 4, 4], [40, 0, 0], 0).unwrap();
+        let m = file.models.len() - 1;
+        file.models[m].voxels = (0..4u8).flat_map(|x| (0..4u8).flat_map(move |y| (0..4u8).map(move |z| [x, y, z, 1]))).collect();
+        // Half sunk: z -5..4; and one right under the ground: z -20..-11.
+        let half = crate::objects::add_model(&mut file, &[], [10, 10, 10], [0, 0, -5], 0).unwrap();
+        let m = file.models.len() - 1;
+        file.models[m].voxels = (0..10u8).flat_map(|x| (0..10u8).flat_map(move |y| (0..10u8).map(move |z| [x, y, z, 2]))).collect();
+        let sunk = crate::objects::add_model(&mut file, &[], [10, 10, 10], [-30, 0, -20], 0).unwrap();
+        let m = file.models.len() - 1;
+        file.models[m].voxels = (0..10u8).flat_map(|x| (0..10u8).flat_map(move |y| (0..10u8).map(move |z| [x, y, z, 3]))).collect();
+        let baker = SceneBaker::new(file, 0).unwrap();
+        let mut ed = Editor::new();
+        let (down, side) = ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+        for cut in [Some(0), None] {
+            ed.ground_cut = cut;
+            // From above: the half-sunk one's top, above the ground: picked either way.
+            assert_eq!(ed.pick_object(&baker, [0.5, 0.5, 50.0], down), Some(half));
+            // Sideways through its buried half (z -2.5), from far off.
+            let buried = ed.pick_object(&baker, [-100.0, 0.5, -2.5], side);
+            // Down onto the fully sunk one.
+            let deep = ed.pick_object(&baker, [-29.5, 0.5, 50.0], down);
+            // Up from under the ground at the half-sunk one: its buried voxels aren't there.
+            let from_below = ed.pick_object(&baker, [0.5, 0.5, -50.0], [0.0, 0.0, 1.0]);
+            if cut.is_some() {
+                assert_eq!((buried, deep, from_below), (None, None, Some(half)), "Ground on");
+            } else {
+                assert_eq!((buried, deep, from_below), (Some(half), Some(sunk), Some(half)), "Ground off");
+            }
+            // The model standing on the ground is picked either way.
+            assert_eq!(ed.pick_object(&baker, [41.5, 0.5, 50.0], down), Some(base));
+        }
+        // Editing the half-sunk model: the pointer finds its voxels above the ground only.
+        ed.ground_cut = Some(0);
+        ed.select_only(Some(half));
+        ed.enter(&baker, half);
+        assert!(ed.target(&baker, [-100.0, 0.5, -2.5], side).is_none(), "under the ground: not drawn, not hit");
+        let t = ed.target(&baker, [-100.0, 0.5, 2.5], side).expect("above the ground");
+        assert_eq!(t.hit[0], 0);
+        ed.ground_cut = None;
+        assert!(ed.target(&baker, [-100.0, 0.5, -2.5], side).is_some(), "Ground off: hit");
+    }
+
+    /// The Model view's ground is fixed when the scene opens: z 0 for a new scene, the grid's
+    /// floor for a file (where it was always drawn). Moving a model down, editing below the
+    /// ground and undo grow and shrink the scene's grid, but the ground, and so where new models
+    /// go and what is cut, stay where they opened.
+    #[test]
+    fn the_ground_stays_where_the_scene_opened() {
+        let new = SceneBaker::new(vox::parse(&magic_prism::vox_write::new_scene()).unwrap(), 0).unwrap();
+        assert_eq!(opening_ground(&new, true), 0);
+        // A file standing at z 4.
+        let mut file = empty();
+        let n = crate::objects::add_model(&mut file, &[], [4, 4, 4], [0, 0, 4], 0).unwrap();
+        let m = file.models.len() - 1;
+        file.models[m].voxels = vec![[0, 0, 0, 1], [3, 3, 3, 1]];
+        let mut baker = SceneBaker::new(file, 0).unwrap();
+        let ground = opening_ground(&baker, false);
+        assert_eq!(ground, 4, "where the ground has always been drawn for it");
+        let mut ed = Editor::new();
+        // Drag it 10 down (as the view's move does: translate, then one undo step).
+        let snap = ed.snapshot(&baker.file);
+        crate::objects::translate(&mut baker.file, &[n], [0, 0, -10], 0);
+        ed.commit_graph(snap, &baker.file);
+        if baker.reposition().is_none() {
+            baker = baker.rebuild_all().unwrap();
+        }
+        assert_eq!(baker.grid.origin[2], -6, "the scene's lowest z (the old ground) went down");
+        assert_eq!(opening_ground(&baker, false), -6);
+        // The ground the app keeps is the one it opened with: a new model still stands on it,
+        // and the moved model is now under it.
+        assert_eq!(new_model_spot([20.0, 20.0], ground, [4, 4, 4], &[])[2], 4);
+        let mut cut = Editor::new();
+        cut.ground_cut = Some(ground);
+        assert_eq!(cut.pick_object(&baker, [0.5, 0.5, 50.0], [0.0, 0.0, -1.0]), None, "under the ground now");
+        // Editing a voxel further below and undoing it all leaves the ground alone too.
+        let (boxes, k) = ed.set_cells(&mut baker, m, &[([1, 1, 0], 2)]);
+        assert_eq!(k, 1);
+        let _ = boxes;
+        ed.undo(&mut baker);
+        ed.undo(&mut baker);
+        if baker.reposition().is_none() {
+            baker = baker.rebuild_all().unwrap();
+        }
+        assert_eq!(magic_prism::scene::node_bounds(&baker.file, 0)[&n].0[2], 4, "back where it was");
+        assert_eq!(cut.pick_object(&baker, [0.5, 0.5, 50.0], [0.0, 0.0, -1.0]), Some(n));
+    }
+
+    /// The ground is the view's: knowing it, cutting at it or switching Ground changes nothing
+    /// that is saved, and nothing that marks the scene unsaved.
+    #[test]
+    fn the_ground_is_not_saved_and_does_not_mark_the_scene_unsaved() {
+        let bytes = magic_prism::vox_write::new_scene();
+        let baker = SceneBaker::new(vox::parse(&bytes).unwrap(), 0).unwrap();
+        let mut s = crate::schema::defaults();
+        let look = magic_prism::vox_settings::settings_fingerprint(&s);
+        let mut ed = Editor::new();
+        open_in_world(&mut ed, &baker, true);
+        ed.ground_cut = Some(opening_ground(&baker, true));
+        let _ = ed.pick_object(&baker, [0.5, 0.5, 80.0], [0.0, 0.0, -1.0]);
+        s.set("view.ground", serde_json::json!(false));
+        assert_eq!(model_view_bits(&s, false) & 2, 2);
+        assert_eq!(magic_prism::vox_settings::settings_fingerprint(&s), look, "Ground is a view switch");
+        assert!(ed.changed_models.is_empty() && !ed.changed_graph && !ed.can_undo());
+        let saved = magic_prism::vox_write::save(&bytes, &baker.file, &magic_prism::vox_write::Changes::default());
+        assert!(saved == bytes, "nothing to write");
+    }
+
+    /// A new scene (New, or the app's launch) and an opened file start in the world view:
+    /// nothing being edited, no group open. The new scene's model is selected.
+    #[test]
+    fn scenes_open_in_the_world_view() {
+        let new = SceneBaker::new(vox::parse(&magic_prism::vox_write::new_scene()).unwrap(), 0).unwrap();
+        let mut ed = Editor::new();
+        open_in_world(&mut ed, &new, true);
+        assert!(ed.editing.is_none() && ed.focus.is_empty());
+        assert_eq!(ed.selected, Some(2));
+        // A double-click on it (or Enter) then edits it, as any model.
+        ed.enter(&new, 2);
+        assert_eq!(ed.editing.as_ref().map(|e| e.node), Some(2));
+        // Opening a file from there (still editing the last scene's model): the world view,
+        // nothing selected.
+        let mut file = empty();
+        crate::objects::add_model(&mut file, &[], [4, 4, 4], [0, 0, 0], 0).unwrap();
+        let opened = SceneBaker::new(file, 0).unwrap();
+        open_in_world(&mut ed, &opened, false);
+        assert!(ed.editing.is_none() && ed.focus.is_empty() && ed.selected.is_none());
+    }
+
+    /// The Model view shader (with the ground cut) is valid WGSL.
+    #[test]
+    fn the_model_view_shader_is_valid() {
+        use eframe::wgpu::naga;
+        let src = magic_prism::renderer::shader_sources().into_iter().find(|(n, _)| *n == "preview").unwrap().1;
+        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(src.contains("fn groundCut()"));
     }
 
     /// The editor's pick in a real scene: an empty model is picked anywhere in its grown box, a

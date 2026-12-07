@@ -55,6 +55,9 @@ pub struct Scene {
     pub bounds: Bounds,
     pub frames: i32,
     pub load_seconds: f64,
+    /// The Model view's ground height, fixed when the scene opened (world::opening_ground):
+    /// moving or editing things never moves it. Not saved.
+    pub ground: i32,
 }
 
 struct Loading {
@@ -388,24 +391,18 @@ impl MirrorApp {
         }
         self.start_empty();
         if self.untitled && self.error.is_none() {
-            self.say("New scene: carve and paint the model, then save it (Ctrl+S) to give it a name");
+            self.say("New scene: double-click the model to carve and paint it, then save (Ctrl+S) to give it a name");
         }
     }
 
     /// Show a new scene (it's small, so it's read here rather than on the loading thread),
-    /// with its model open for editing.
+    /// in the world view with its model selected (double-click it to edit).
     fn start_empty(&mut self) {
         let (tx, rx) = channel();
         let _ = tx.send(load_bytes(vox_write::new_scene()));
         self.loading = Some(Loading { path: PathBuf::from(UNTITLED), rx, started: Instant::now(), untitled: true });
         self.error = None;
         self.finish_loading();
-        if let (true, Some(s)) = (self.untitled, &self.scene) {
-            if let Some(&n) = crate::objects::children_at(&s.baker.file, &[]).first() {
-                self.editor.select_only(Some(n));
-                self.editor.enter(&s.baker, n);
-            }
-        }
     }
 
     pub fn loading_label(&self) -> Option<String> {
@@ -464,6 +461,7 @@ impl MirrorApp {
                     self.prefs.opened(&path);
                 }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let ground = crate::world::opening_ground(&d.baker, untitled);
                 self.scene = Some(Scene {
                     path,
                     name,
@@ -473,6 +471,7 @@ impl MirrorApp {
                     bounds: d.bounds,
                     frames: d.frames,
                     load_seconds: d.seconds + t.elapsed().as_secs_f64(),
+                    ground,
                 });
                 self.slot = if had_camera { Some(0) } else { None };
                 if !had_camera {
@@ -481,7 +480,8 @@ impl MirrorApp {
                 if self.settings.string("sky.mode", "uniform") == "hdr" && self.hdr.is_none() {
                     self.say("This scene uses an HDR sky: open the image under Sky to see it");
                 }
-                self.editor.reset();
+                // In the world view, nothing being edited (a new scene's model selected).
+                crate::world::open_in_world(&mut self.editor, &self.scene.as_ref().unwrap().baker, untitled);
                 self.light_sel = None;
                 self.lights_dirty = false;
                 self.lights_locked = false;
@@ -625,6 +625,18 @@ impl MirrorApp {
 
     pub fn ground(&self) -> f64 {
         self.scene.as_ref().map(|s| s.baker.grid.origin[2] as f64).unwrap_or(0.0)
+    }
+
+    /// The Model view's ground height: fixed when the scene opened (Scene::ground). The Render
+    /// view and the path tracer keep `ground` (the scene's lowest voxel).
+    pub fn model_ground(&self) -> f64 {
+        self.scene.as_ref().map(|s| s.ground as f64).unwrap_or(0.0)
+    }
+
+    /// With Ground on, the Model view's ground height: nothing below it is drawn or picked.
+    /// None with Ground off.
+    pub fn ground_cut(&self) -> Option<i32> {
+        self.scene.as_ref().filter(|_| self.settings.boolean("view.ground", true)).map(|s| s.ground)
     }
 
     pub fn set_time(&mut self, t: i32) {
@@ -1273,7 +1285,7 @@ impl MirrorApp {
         }
         let size = clip.size().map(|v| v.clamp(1, 256));
         let t = self.settings.vec("cam.target", [0.0; 3]);
-        let at = [t[0].round() as i32, t[1].round() as i32, self.ground() as i32];
+        let at = [t[0].round() as i32, t[1].round() as i32, self.model_ground() as i32];
         let time = self.time;
         self.with_graph(true, |f, _, focus| {
             let n = crate::objects::add_model(f, focus, size, at, time)?;

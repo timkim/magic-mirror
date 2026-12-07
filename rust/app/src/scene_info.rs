@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn state_follows_edits_and_the_small_dictionaries() {
         let (bytes, baker) = scene("lamp-test.vox");
-        let mut s = Scene { path: "x/lamp-test.vox".into(), name: "lamp-test.vox".into(), bytes, baker, outline: vec![], bounds: Default::default(), frames: 0, load_seconds: 0.25 };
+        let mut s = Scene { path: "x/lamp-test.vox".into(), name: "lamp-test.vox".into(), bytes, baker, outline: vec![], bounds: Default::default(), frames: 0, load_seconds: 0.25, ground: 0 };
         let (file, state) = (file_key(&s), state_key(&s, 7));
         assert_eq!((file, state), (file_key(&s), state_key(&s, 7)));
         assert_ne!(state, state_key(&s, 8));
