@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.15.2
+
+- Changed: a new scene, the scene at launch and an opened file all start in the world view with
+  nothing being edited. New model still opens its model for editing.
+- Changed: the Model view's ground stays where it was when the scene opened (z 0 for a new
+  scene); moving or editing a model no longer moves it. With Ground on, anything below it is not
+  drawn and cannot be clicked; a sunk model's box and axes still show. The Render view's ground
+  is unchanged.
+- Changed: a click or double-click always picks the model whose voxel is under the pointer. A
+  model's box is only used when the click lands on no voxel.
+- Fixed: double-clicking the middle of a selected model (on its axis lines) opens it for editing;
+  only a drag on an axis moves the model.
+
 ## 0.15.1
 
 - Changed: a selected model's red, green and blue axes cross at the middle of its box and run
