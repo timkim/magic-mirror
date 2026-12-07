@@ -255,6 +255,36 @@ pub fn frames_shown(s: &magic_prism::settings::Snapshot, editing: bool) -> bool 
     s.boolean("view.frame", true) && (!editing || s.boolean("view.background", true))
 }
 
+/// Whether an object has a voxel to show at `time`: a visible model with voxels in it, or a
+/// group holding one. Walks the object's own nodes and stops at the first voxel found, so a
+/// solid object costs a lookup or two.
+pub fn has_voxels(file: &VoxFile, node: i32, time: i32) -> bool {
+    fn visit(file: &VoxFile, id: i32, time: i32, depth: u32) -> bool {
+        if depth > 256 {
+            return false;
+        }
+        match file.nodes.get(&id) {
+            Some(n) if n.attrs().get("_hidden").is_some_and(|v| v == "1") => false,
+            Some(Node::Transform { child, layer, .. }) => !file.hidden_layers.contains(layer) && visit(file, *child, time, depth + 1),
+            Some(Node::Group { children, .. }) => children.iter().any(|&c| visit(file, c, time, depth + 1)),
+            Some(Node::Shape { attrs, models, .. }) => magic_prism::scene::shape_model_at(attrs, models, time).and_then(|m| file.models.get(m as usize)).is_some_and(|m| !m.voxels.is_empty()),
+            None => false,
+        }
+    }
+    if file.nodes.is_empty() {
+        // A file with no scene graph: its objects are its models (-1 - index).
+        return file.models.get((-1 - node) as usize).is_some_and(|m| !m.voxels.is_empty());
+    }
+    visit(file, node, time, 0)
+}
+
+/// Whether an unselected object's faint box is drawn: with Frame on (see `frames_shown`), and
+/// in the world view always for an object with no voxels (an empty model, or a group of only
+/// empty models), which would otherwise be nothing at all on screen.
+pub fn frame_drawn(s: &magic_prism::settings::Snapshot, editing: bool, empty: bool) -> bool {
+    frames_shown(s, editing) || (!editing && empty)
+}
+
 impl crate::app::MirrorApp {
     /// Keep the `ground.height` setting in step with the fixed ground (Scene::ground) and the
     /// scene's lowest voxel, so the Render view, Save image, Render animation, the farm's job
@@ -339,6 +369,52 @@ mod tests {
     fn an_empty_model_is_picked_by_its_box() {
         assert_eq!(pick(None, &[(5, 10.0, 26.0)]), Some(5));
         assert_eq!(pick(None, &[]), None);
+    }
+
+    /// An empty model's outline in the world view is its SIZE box at its transform (as a solid
+    /// model's is), drawn even with Frame off; a click inside that box picks it. A group of only
+    /// empty models is outlined the same way, and a group with a voxel in it is not.
+    #[test]
+    fn an_empty_model_has_its_outline_and_is_picked_inside_it() {
+        let mut file = empty();
+        let e = crate::objects::add_model(&mut file, &[], [6, 8, 10], [20, 30, 0], 0).unwrap();
+        let solid = crate::objects::add_model(&mut file, &[], [4, 4, 4], [60, 0, 0], 0).unwrap();
+        let m = file.models.len() - 1;
+        file.models[m].voxels = vec![[1, 1, 1, 1]];
+        let p = model_placement(&file, &[e], 0).unwrap();
+        assert!(file.models[p.model].voxels.is_empty());
+        let size_box = magic_prism::scene::bounds(&file, &p);
+        assert_eq!(size_box, ([17, 26, 0], [22, 33, 9]), "the 6 × 8 × 10 box, centred at x 20, y 30, standing on z 0");
+        let b = magic_prism::scene::node_bounds(&file, 0);
+        assert_eq!(b[&e], size_box, "the outline drawn (object_frames) is the size box");
+        // The selected outline (one model: its own frame) is the same box.
+        let (o, axes) = model_frame(&p.rotation, p.translation, file.models[p.model].size);
+        assert_eq!(o, [17.0, 26.0, 0.0]);
+        assert_eq!(axes, [[6.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 10.0]]);
+        // Empty: drawn with Frame off in the world view; the solid one only with Frame on.
+        let mut s = crate::schema::defaults();
+        s.set("view.frame", serde_json::json!(false));
+        assert!(!has_voxels(&file, e, 0) && has_voxels(&file, solid, 0));
+        assert!(frame_drawn(&s, false, true) && !frame_drawn(&s, false, false));
+        assert!(!frame_drawn(&s, true, true), "while editing, the Frame and Background switches decide");
+        s.set("view.frame", serde_json::json!(true));
+        assert!(frame_drawn(&s, false, false));
+        // A group of only empty models has no voxels; with the solid one in it, it has.
+        let mut g = file.clone();
+        let e2 = crate::objects::add_model(&mut g, &[], [3, 3, 3], [0, 0, 0], 0).unwrap();
+        let grp = crate::objects::group(&mut g, &[], &[e, e2]).unwrap();
+        assert!(!has_voxels(&g, grp, 0));
+        assert!(magic_prism::scene::node_bounds(&g, 0).contains_key(&grp), "and it has a box to draw");
+        let grp2 = crate::objects::group(&mut g, &[], &[grp, solid]).unwrap();
+        assert!(has_voxels(&g, grp2, 0));
+        // Hidden voxels don't count: a group whose only solid model is hidden still shows its box.
+        crate::objects::set_hidden(&mut g, solid, true);
+        assert!(!has_voxels(&g, grp2, 0));
+        // A click inside the empty box picks it, even right in the middle (no voxel there).
+        let baker = SceneBaker::new(file, 0).unwrap();
+        let ed = Editor::new();
+        assert_eq!(ed.pick_object(&baker, [20.5, 30.5, 5.0], [1.0, 0.0, 0.0]), Some(e), "from inside the box");
+        assert_eq!(ed.pick_object(&baker, [20.5, 30.5, 50.0], [0.0, 0.0, -1.0]), Some(e), "from above");
     }
 
     #[test]

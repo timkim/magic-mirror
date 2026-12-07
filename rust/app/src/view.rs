@@ -1319,11 +1319,14 @@ impl MirrorApp {
     }
 
     /// Every other object at this level as a faint box (the Frame switch), so empty and far
-    /// objects can be found. While editing, only with Background on (the others are shown).
+    /// objects can be found. While editing, only with Background on (the others are shown). In
+    /// the world view an object with no voxels (an empty model, or a group of only empty models)
+    /// has its box even with Frame off: without it there would be nothing of it to see or click.
     fn object_frames(&self, painter: &egui::Painter, lens: &Lens) {
         let Some(scene) = &self.scene else { return };
         let editing = self.editor.editing.as_ref().map(|e| e.node);
-        if !crate::world::frames_shown(&self.settings, editing.is_some()) {
+        let all = crate::world::frames_shown(&self.settings, editing.is_some());
+        if !all && editing.is_some() {
             return;
         }
         let file = &scene.baker.file;
@@ -1331,7 +1334,9 @@ impl MirrorApp {
         for n in crate::objects::children_at(file, &self.editor.focus) {
             // Hidden objects have no bounds.
             if let Some((lo, hi)) = scene.bounds.get(&n).filter(|_| !skip.contains(&n)) {
-                lens.faint_cells(painter, *lo, *hi);
+                if all || crate::world::frame_drawn(&self.settings, false, !crate::world::has_voxels(file, n, self.time)) {
+                    lens.faint_cells(painter, *lo, *hi);
+                }
             }
         }
     }
