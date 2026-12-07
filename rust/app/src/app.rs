@@ -55,8 +55,9 @@ pub struct Scene {
     pub bounds: Bounds,
     pub frames: i32,
     pub load_seconds: f64,
-    /// The Model view's ground height, fixed when the scene opened (world::opening_ground):
-    /// moving or editing things never moves it. Not saved.
+    /// The ground's height, fixed when the scene opened (world::opening_ground): moving or
+    /// editing things never moves it. Both views use it; the Render view leaves out what is below
+    /// it. Saved as `ground.height` when it isn't the scene's lowest voxel (world::sync_ground).
     pub ground: i32,
 }
 
@@ -461,7 +462,7 @@ impl MirrorApp {
                     self.prefs.opened(&path);
                 }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let ground = crate::world::opening_ground(&d.baker, untitled);
+                let ground = crate::world::opening_ground(&d.baker, untitled, &self.settings);
                 self.scene = Some(Scene {
                     path,
                     name,
@@ -512,6 +513,9 @@ impl MirrorApp {
                 if !self.camera_keys().is_empty() {
                     settings::apply_camera_keys(&mut self.settings, 0.0);
                 }
+                // The ground's setting as it should be for the scene as opened (normally as the
+                // file has it), so opening never makes a scene unsaved.
+                self.sync_ground();
                 // The render settings as opened: a change from here is something to save.
                 self.saved_look = vox_settings::settings_fingerprint(&self.settings);
                 self.was_unsaved = false;
@@ -548,7 +552,9 @@ impl MirrorApp {
             vox_settings::keys_to_vox(file, &keys, end);
         }
         // Render settings that differ from the file's (sky type, sun, fog, bounces...) go into
-        // its rOBJ entries; only those entries are written again.
+        // its rOBJ entries; only those entries are written again. The ground's height among
+        // them, when a model has moved below (or the lowest one above) it.
+        self.sync_ground();
         let look = vox_settings::settings_to_vox(&mut self.scene.as_mut().unwrap().baker.file, &self.settings);
         let scene = self.scene.as_ref().unwrap();
         let mut changes = Changes {
@@ -627,16 +633,10 @@ impl MirrorApp {
         self.scene.as_ref().map(|s| s.baker.grid.origin[2] as f64).unwrap_or(0.0)
     }
 
-    /// The Model view's ground height: fixed when the scene opened (Scene::ground). The Render
-    /// view and the path tracer keep `ground` (the scene's lowest voxel).
+    /// The ground's height: fixed when the scene opened (Scene::ground), in both views. (The
+    /// renderer gets it through the `ground.height` setting: see world::sync_ground.)
     pub fn model_ground(&self) -> f64 {
         self.scene.as_ref().map(|s| s.ground as f64).unwrap_or(0.0)
-    }
-
-    /// With Ground on, the Model view's ground height: nothing below it is drawn or picked.
-    /// None with Ground off.
-    pub fn ground_cut(&self) -> Option<i32> {
-        self.scene.as_ref().filter(|_| self.settings.boolean("view.ground", true)).map(|s| s.ground)
     }
 
     pub fn set_time(&mut self, t: i32) {
@@ -1312,6 +1312,7 @@ impl MirrorApp {
     }
 
     fn start_export(&mut self, target: crate::export::Target) {
+        self.sync_ground();
         let Some(vox) = self.current_vox() else { return };
         let mut settings = Snapshot(self.settings.0.clone());
         settings.set("anim.frame", serde_json::json!(self.time));
@@ -1830,6 +1831,7 @@ impl eframe::App for MirrorApp {
         self.measure();
         self.finish_loading();
         self.finish_hdr();
+        self.sync_ground();
         let ctx = ui.ctx().clone();
         self.finish_export(&ctx);
         self.handle_close(&ctx);

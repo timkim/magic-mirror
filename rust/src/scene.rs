@@ -38,6 +38,13 @@ impl Grid {
     /// Entry 0 is (count, total power, lamp tree start, 0), then (cell x, y, z, cumulative power
     /// fraction), then the lamp tree (see `add_lamp_tree`).
     pub fn lamps(&self, materials: &[f32]) -> Vec<f32> {
+        let (cells, powers) = self.lamp_cells(materials);
+        lamp_list(&cells, &powers, 0)
+    }
+
+    /// The glowing voxels with an open face (see `lamps`): their grid cells and powers, in the
+    /// lamp list's order.
+    pub fn lamp_cells(&self, materials: &[f32]) -> (Vec<[f32; 3]>, Vec<f32>) {
         let mat = |i: u8| &materials[i as usize * 16..i as usize * 16 + 16];
         let mut power = [0f32; 256];
         let mut clear = [false; 256];
@@ -48,8 +55,7 @@ impl Grid {
             }
             clear[i] = m[11] > 0.0;
         }
-        let mut out = vec![0f32; 4];
-        let mut total = 0f64;
+        let mut cells = vec![];
         let mut powers = vec![];
         const MAX: usize = 2_000_000;
         let [bx, by, bz] = self.bdims;
@@ -78,28 +84,16 @@ impl Grid {
                         if !(open(-1, 0, 0) || open(1, 0, 0) || open(0, -1, 0) || open(0, 1, 0) || open(0, 0, -1) || open(0, 0, 1)) {
                             continue;
                         }
-                        total += power[id as usize] as f64;
                         powers.push(power[id as usize]);
-                        out.extend_from_slice(&[x as f32, y as f32, z as f32, total as f32]);
-                        if out.len() / 4 > MAX {
+                        cells.push([x as f32, y as f32, z as f32]);
+                        if cells.len() >= MAX {
                             break 'all;
                         }
                     }
                 }
             }
         }
-        let n = out.len() / 4 - 1;
-        for e in out.chunks_mut(4).skip(1) {
-            e[3] = (e[3] as f64 / total) as f32;
-        }
-        if n > 0 {
-            let last = out.len() - 1;
-            out[last] = 1.0;
-        }
-        out[0] = n as f32;
-        out[1] = total as f32;
-        add_lamp_tree(&mut out, &powers);
-        out
+        (cells, powers)
     }
 
     /// Slots handed out so far (the pool is slots × 512 bytes).
@@ -780,6 +774,35 @@ impl SceneBaker {
         }
         out
     }
+}
+
+/// The lamp list (see `Grid::lamps`) of the lamps in `cells` (with their `powers`) at grid
+/// height `cut` or above: with the ground on, the path tracer leaves out every voxel below the
+/// ground (grid z `cut`), so those give no light. `cut` 0 keeps every lamp.
+pub fn lamp_list(cells: &[[f32; 3]], powers: &[f32], cut: u32) -> Vec<f32> {
+    let mut out = vec![0f32; 4];
+    let mut total = 0f64;
+    let mut kept = vec![];
+    for (c, &p) in cells.iter().zip(powers) {
+        if c[2] < cut as f32 {
+            continue;
+        }
+        total += p as f64;
+        kept.push(p);
+        out.extend_from_slice(&[c[0], c[1], c[2], total as f32]);
+    }
+    let n = out.len() / 4 - 1;
+    for e in out.chunks_mut(4).skip(1) {
+        e[3] = (e[3] as f64 / total) as f32;
+    }
+    if n > 0 {
+        let last = out.len() - 1;
+        out[last] = 1.0;
+    }
+    out[0] = n as f32;
+    out[1] = total as f32;
+    add_lamp_tree(&mut out, &kept);
+    out
 }
 
 /// A tree over the lamps of a lamp list, appended to it, so the tracer can pick lamps by how much

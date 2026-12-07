@@ -106,7 +106,7 @@ pub static GROUND: Group = Group {
     fields: &[
         Field { key: "bg.mode", label: "Background", kind: Kind::Select(&[("sky", "Sky"), ("color", "Colour")]), default: || json!("sky"), help: "", resets: true, when: None },
         when(Field { key: "bg.color", label: "Background colour", kind: Kind::Color, default: || json!([0.5, 0.5, 0.5]), help: "", resets: true, when: None }, bg_colour),
-        flag("ground.enabled", "Ground", || json!(true), ""),
+        flag("ground.enabled", "Ground", || json!(true), "The ground plane, at the height the scene opened with. Nothing below it is rendered; switched off, all of it is"),
         Field { key: "ground.color", label: "Ground colour", kind: Kind::Color, default: || json!([0.078, 0.078, 0.078]), help: "", resets: true, when: None },
         num("ground.horizon", "Horizon fade", || json!(1.0), 0.0, 20.0, 0.05, "1 = like MagicaVoxel, 0 = off"),
         num("fog.density", "Fog", || json!(0.0), 0.0, 1.0, 0.005, ""),
