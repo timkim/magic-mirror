@@ -1,5 +1,5 @@
 //! The world view's objects as boxes (MagicaVoxel's object frames): picking an object by its box
-//! grown by a voxel, the selected model's axis edges, and where a new model goes. Plain
+//! grown by a voxel, the selected model's box and centre axes, and where a new model goes. Plain
 //! functions, so they can be tested without a window; view.rs, edit.rs and app.rs use them.
 
 use magic_prism::scene::{apply, mul_rot, pose_at, Placed};
@@ -68,8 +68,8 @@ pub fn model_placement(file: &VoxFile, path: &[i32], time: i32) -> Option<Placed
     (model < file.models.len()).then_some(Placed { model, rotation: rot, translation: tr })
 }
 
-/// One edge of an object's box: its two world ends, and for the three axis edges (from the
-/// box's first corner) which of the object's axes it runs along (0 X, 1 Y, 2 Z).
+/// One edge of an object's box: its two world ends, and for the three edges from the box's first
+/// corner which of the object's axes it runs along (0 X, 1 Y, 2 Z).
 pub type Edge = ([f64; 3], [f64; 3], Option<usize>);
 
 /// The 12 edges of a box with its first corner at `origin` and sides `axes` (each a full side as
@@ -107,6 +107,15 @@ pub fn model_frame(rotation: &Rot3, translation: [i32; 3], size: [i32; 3]) -> ([
         apply(rotation, e).map(|v| v as f64)
     });
     (origin, axes)
+}
+
+/// The selected object's X, Y and Z axes (MagicaVoxel's): one line per side of the box with its
+/// first corner at `origin` and sides `axes`, through the box's centre, from the middle of one
+/// face to the middle of the opposite one (half the side either way), as (negative end, positive
+/// end). In the object's axis order, so a rotated model's axes turn with it.
+pub fn centre_axes(origin: [f64; 3], axes: [[f64; 3]; 3]) -> [([f64; 3], [f64; 3]); 3] {
+    let centre = [0, 1, 2].map(|j| origin[j] + (axes[0][j] + axes[1][j] + axes[2][j]) / 2.0);
+    [0, 1, 2].map(|i| ([0, 1, 2].map(|j| centre[j] - axes[i][j] / 2.0), [0, 1, 2].map(|j| centre[j] + axes[i][j] / 2.0)))
 }
 
 /// The world axis a side vector runs along (0 X, 1 Y, 2 Z).
@@ -367,6 +376,80 @@ mod tests {
         }
         assert_eq!(e[0], (o, [o[0], o[1] + 6.0, o[2]], Some(0)));
         assert_eq!(e[1], (o, [o[0] - 4.0, o[1], o[2]], Some(1)));
+    }
+
+    /// The selected model's axes pass through the middle of its box along its own (turned) axes,
+    /// each from face to face: a model turned a quarter about Z has its X axis along world Y,
+    /// the model's full length, half of it either side of the centre.
+    #[test]
+    fn centre_axes_of_a_rotated_model() {
+        let mut file = empty();
+        let node = crate::objects::add_model(&mut file, &[], [6, 4, 2], [10, 20, 0], 0).unwrap();
+        let quarter: Rot3 = [0, -1, 0, 1, 0, 0, 0, 0, 1];
+        if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) {
+            frames[0].rotation = quarter;
+        }
+        let p = model_placement(&file, &[node], 0).unwrap();
+        let m = p.model;
+        let (o, axes) = model_frame(&p.rotation, p.translation, file.models[m].size);
+        let lines = centre_axes(o, axes);
+        // The box's centre, from the scene's own box for this model.
+        let (lo, hi) = bounds(&file, &p);
+        let centre = [0, 1, 2].map(|j| (lo[j] as f64 + hi[j] as f64 + 1.0) / 2.0);
+        for (k, (a, b)) in lines.iter().enumerate() {
+            let mid = [0, 1, 2].map(|j| (a[j] + b[j]) / 2.0);
+            assert_eq!(mid, centre, "axis {k} through the centre");
+            assert_eq!([0, 1, 2].map(|j| b[j] - a[j]), axes[k], "axis {k} spans the model's whole side, plus end last");
+        }
+        // Model X (6 long) runs along world +Y, model Y (4 long) along world -X, Z stays up.
+        assert_eq!(lines[0], ([centre[0], centre[1] - 3.0, centre[2]], [centre[0], centre[1] + 3.0, centre[2]]));
+        assert_eq!(lines[1], ([centre[0] + 2.0, centre[1], centre[2]], [centre[0] - 2.0, centre[1], centre[2]]));
+        assert_eq!(lines[2], ([centre[0], centre[1], centre[2] - 1.0], [centre[0], centre[1], centre[2] + 1.0]));
+        // Every end is the middle of a face of the box.
+        for (a, b) in lines {
+            for e in [a, b] {
+                let on_face = (0..3).filter(|&j| e[j] == lo[j] as f64 || e[j] == hi[j] as f64 + 1.0).count();
+                assert_eq!(on_face, 1, "{e:?}");
+            }
+        }
+        // A model at Position 0, 0 with an even size is centred on the world's 0, 0 (where the
+        // origin lines cross); an odd size puts the centre half a voxel off, as in MagicaVoxel.
+        let even = crate::objects::add_model(&mut file, &[], [8, 6, 4], [0, 0, 0], 0).unwrap();
+        let odd = crate::objects::add_model(&mut file, &[], [7, 5, 4], [0, 0, 0], 0).unwrap();
+        for (n, want) in [(even, [0.0, 0.0]), (odd, [0.5, 0.5])] {
+            if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&n) {
+                frames[0].translation = [0, 0, frames[0].translation[2]];
+            }
+            assert_eq!(crate::selection::world_position(&file, &[n], 0).map(|p| [p[0], p[1]]), Some([0, 0]));
+            let p = model_placement(&file, &[n], 0).unwrap();
+            let (o, axes) = model_frame(&p.rotation, p.translation, file.models[p.model].size);
+            let (a, b) = centre_axes(o, axes)[2];
+            assert_eq!([a[0], a[1]], want);
+            assert_eq!([b[0], b[1]], want);
+        }
+    }
+
+    /// Showing the origin lines and the selected model's axes changes nothing that is saved:
+    /// Grid is a view switch outside the scene's settings, and selecting a model and working out
+    /// its axes leaves the scene as it was.
+    #[test]
+    fn origin_lines_and_axes_never_mark_the_scene_unsaved() {
+        let mut s = crate::schema::defaults();
+        let look = magic_prism::vox_settings::settings_fingerprint(&s);
+        assert_eq!(model_view_bits(&s, false) & 1, 0, "Grid on: the shader draws the grid and the origin lines");
+        s.set("view.grid", serde_json::json!(false));
+        assert_eq!(model_view_bits(&s, false) & 1, 1, "Grid off: neither");
+        assert_eq!(model_view_bits(&s, true) & 1, 1, "the same while editing");
+        assert_eq!(magic_prism::vox_settings::settings_fingerprint(&s), look);
+        let mut file = empty();
+        let node = crate::objects::add_model(&mut file, &[], [6, 4, 2], [10, 20, 0], 0).unwrap();
+        let baker = SceneBaker::new(file, 0).unwrap();
+        let mut ed = Editor::new();
+        ed.select_only(Some(node));
+        let p = model_placement(&baker.file, &[node], 0).unwrap();
+        let (o, axes) = model_frame(&p.rotation, p.translation, baker.file.models[p.model].size);
+        let _ = (centre_axes(o, axes), box_edges(o, axes));
+        assert!(ed.changed_models.is_empty() && !ed.changed_graph);
     }
 
     /// The edges follow the frame's pose: a model keyed to move between frames 0 and 10 has its

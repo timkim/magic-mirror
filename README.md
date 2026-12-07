@@ -63,7 +63,7 @@ The WGSL shaders live in `rust/shaders/`; the web app imports the same files.
 
 The switch at the top of the viewport (or the backquote key, `` ` ``) picks what it shows, like MagicaVoxel's Model and Render tabs. Both use the same camera, so switching keeps the framing.
 
-- **Model** (the default): a fast, non-path-traced view for editing. It fills the whole viewport (the same vertical view as the render, wider). Selecting and editing happen here. Palette colours with fixed face shading, soft corner shading, thin voxel edges and a ground grid (a stronger line every 16 voxels). It's drawn in one pass and only when something changes, so editing and orbiting stay instant even in big scenes.
+- **Model** (the default): a fast, non-path-traced view for editing. It fills the whole viewport (the same vertical view as the render, wider). Selecting and editing happen here. Palette colours with fixed face shading, soft corner shading, thin voxel edges and a ground grid (a stronger line every 16 voxels, counted from 0, 0) with the world's X axis in red and Y axis in green crossing at 0, 0 (they show with Grid). It's drawn in one pass and only when something changes, so editing and orbiting stay instant even in big scenes.
 - **Render**: the path tracer, accumulating samples as before. Here the mouse only moves the camera: nothing can be selected or edited (picking a tool switches back to Model).
 
 The **⋯** menu next to the switch holds display options, remembered between visits: **Shade outside the render frame** (Model view, off by default) and a **Ruler** for the Render view, with pixel rulers along the top and left edges in output pixels and the cursor's pixel position read out in the corner.
@@ -85,7 +85,7 @@ The tools follow MagicaVoxel's model editor, keys included:
 
 | Do this | How |
 |---|---|
-| Select, move objects (world view) | Click an object; drag it, or the arrow keys and PageUp/PageDown (Shift: 10); R / Shift+R turn it |
+| Select, move objects (world view) | Click an object; drag it, or one of its red, green or blue axes (through its middle) to move along that axis, or the arrow keys and PageUp/PageDown (Shift: 10); R / Shift+R turn it |
 | Open a group, edit a model | Double-click, Enter or Tab (or **Open** / **Edit voxels** in the Selection panel); Esc to step back out |
 | Attach, Erase, Paint | **T**, **R**, **G** (A and E work too). Hold Shift to swap Attach and Erase for one stroke |
 | Voxel brush (**V**) | Draw freely. Size with + / -; shapes Cube, Sphere, Square, Disc (flat on the face) and Surface (only the outside layer) |

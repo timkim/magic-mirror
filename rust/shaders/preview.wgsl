@@ -136,6 +136,12 @@ fn gridLine(x: vec2f, w: f32) -> f32 {
 
 fn toLinear(c: vec3f) -> vec3f { return pow(c, vec3f(2.2)); }
 
+// The world origin lines on the ground (linear colours): the model axes' red and green (view.rs
+// AXIS_COLOURS), muted, and how strongly they cover the ground.
+const ORIGIN_X = vec3f(0.66, 0.07, 0.06);
+const ORIGIN_Y = vec3f(0.09, 0.46, 0.09);
+const ORIGIN_STRENGTH = 0.85;
+
 @compute @workgroup_size(8, 8)
 fn preview(@builtin(global_invocation_id) gid: vec3u) {
   let w = P.misc.x; let hgt = P.misc.y;
@@ -209,13 +215,27 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     var base = vec3f(0.06);
     if (P.ground.w > 0.5) { base = P.ground.rgb * 0.8; }
     let pw = pixelWorld(tg);
+    // World x, y of the point (the grid's origin is a whole voxel, so lines stay on voxel edges).
+    let wxy = p.xy + P.gridOrigin.xy;
     let minor = gridLine(p.xy, pw) * (1.0 - smoothstep(0.06, 0.2, pw));
-    let major = gridLine(p.xy / 16.0, pw / 16.0) * (1.0 - smoothstep(1.0, 3.2, pw));
+    // Every 16 voxels counted from the world's 0, 0, so the origin lines fall on major lines.
+    let major = gridLine(wxy / 16.0, pw / 16.0) * (1.0 - smoothstep(1.0, 3.2, pw));
     // Fade the grid with distance so the horizon stays calm.
     let fade = exp(-tg / (P.extra.x * 4.0 + 64.0));
     // Dark lines on a light ground, light lines on a dark one.
     let ink = select(vec3f(1.0), vec3f(0.0), dot(base, vec3f(0.33)) > 0.25);
-    col = mix(base, ink, select((0.12 * minor + 0.22 * major) * fade, 0.0, (hide & 1u) != 0u));
+    let gridOn = (hide & 1u) == 0u;
+    col = mix(base, ink, select(0.0, (0.12 * minor + 0.22 * major) * fade, gridOn));
+    // The world origin (with the grid): the X axis (y = 0) in a muted red and the Y axis (x = 0)
+    // in a muted green, about twice as wide as a grid line (2.5 to 3.5 pixels against 1 to 2), crossing at 0, 0. Hidden by voxels
+    // like the grid, and faded with distance the same way.
+    if (gridOn) {
+      let ax = abs(wxy);
+      let onX = 1.0 - smoothstep(pw * 1.2, pw * 2.2, ax.y);
+      let onY = 1.0 - smoothstep(pw * 1.2, pw * 2.2, ax.x);
+      col = mix(col, ORIGIN_X, ORIGIN_STRENGTH * onX * fade);
+      col = mix(col, ORIGIN_Y, ORIGIN_STRENGTH * onY * fade);
+    }
     col *= sunLit(vec3f(p.xy, gz + 1e-3), vec3f(0.0, 0.0, 1.0));
     // Outline the grid's footprint.
     let inside = all(p.xy >= vec2f(0.0)) && all(p.xy <= vec2f(P.dims.xy));

@@ -1783,7 +1783,7 @@ impl MirrorApp {
 /// The Model view toolbar's switches: setting, default, icon and tip (the tip names it). Kept
 /// between runs with the other view switches (prefs.rs VIEW_OPTIONS).
 const MODEL_SWITCHES: [(&str, bool, &str, &str); 7] = [
-    ("view.grid", true, icons::GRID_FOUR, "Grid: lines on the ground every voxel and every 16"),
+    ("view.grid", true, icons::GRID_FOUR, "Grid: lines on the ground every voxel and every 16 (counted from 0, 0), and the world's X axis (red) and Y axis (green), crossing at 0, 0"),
     ("view.ground", true, icons::SQUARE_HALF, "Ground: the ground plane under the scene (the render has its own, under Ground and fog)"),
     ("view.edges", true, icons::SQUARES_FOUR, "Edges: thin dark lines between voxels"),
     ("view.camGizmo", true, icons::COMPASS, "Orbit gizmo: the camera's arrows and rings in the middle of the view when nothing is selected. Drag an arrow to move the camera along that axis, a ring to orbit round it"),
