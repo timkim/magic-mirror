@@ -487,20 +487,8 @@ impl MirrorApp {
                 }
                 Action::Lock(row, on) => {
                     match row {
-                        RowKey::Layer(id) => {
-                            if on {
-                                self.editor.locked_layers.insert(id);
-                                // Let go of its objects.
-                                if let Some(s) = &self.scene {
-                                    let file = &s.baker.file;
-                                    let keep: Vec<i32> = self.editor.objects().into_iter().filter(|&n| !self.editor.locked(file, n)).collect();
-                                    self.editor.select_only(keep.first().copied());
-                                    self.editor.also = keep.iter().skip(1).copied().collect();
-                                }
-                            } else {
-                                self.editor.locked_layers.remove(&id);
-                            }
-                        }
+                        // (Shared with the outliner's layer rows: outliner.rs.)
+                        RowKey::Layer(id) => self.lock_layer(id, on),
                         RowKey::Lights => {
                             self.lights_locked = on;
                             if on {

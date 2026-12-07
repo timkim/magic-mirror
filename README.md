@@ -101,7 +101,7 @@ The tools follow MagicaVoxel's model editor, keys included:
 | Camera | Right-drag (or drag empty space) orbits, middle-drag pans, wheel zooms, the same in both views. 4 frames the selection, 5 lines up with the nearest face |
 | Turn, resize, rename, hide, change layer | The **Selection** panel. Resizing keeps voxels where they are in the world |
 | Layers | The **Layers** panel: show or hide each of the 16 layers, rename them, bring hidden objects back |
-| Find objects | The **Outliner**: click to select (it opens the groups around it), double-click to open a group or edit a model, filter by name |
+| Find objects | The **Outliner**: the scene by layer (each layer in use with its name, object count, eye and lock; empty layers left out), opening into its objects; a group's triangle opens it. Click to select (selecting anywhere opens the layer and groups around it and scrolls to it), double-click to open a group or edit a model. An empty model keeps its outline in the world view even with Frame off |
 | Copy, paste, duplicate, delete objects | Ctrl+C / Ctrl+V (pastes at the camera target, even into another file, keeping colours), Ctrl+D, Delete (world view) |
 | Pick a colour from the scene | Alt+click |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
