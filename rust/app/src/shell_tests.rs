@@ -1,5 +1,5 @@
-//! New scene, the way the app uses it (app.rs `start_empty` and `save`): the new scene opens,
-//! its solid model (filled with the palette's first colour) can be opened for editing and built
+//! New scene, the way the app uses it (app.rs `start_empty` and `save`): the new scene opens in
+//! the world view, its solid model (filled with the palette's first colour) can be opened for editing and built
 //! in, and it saves through the normal save
 //! path into a file that reads back the same and keeps MagicaVoxel's node order.
 
@@ -16,7 +16,7 @@ fn node_ids(bytes: &[u8]) -> Vec<i32> {
 }
 
 #[test]
-fn a_new_scene_opens_with_its_model_ready_to_edit() {
+fn a_new_scene_opens_in_the_world_view_with_its_model_selected() {
     let bytes = new_scene();
     let baker = SceneBaker::new(vox::parse(&bytes).unwrap(), 0).unwrap();
     // One object at the top level, named "model", in the outliner and on layer 0.
@@ -36,9 +36,11 @@ fn a_new_scene_opens_with_its_model_ready_to_edit() {
     assert_eq!(from_file["sky.mode"], "uniform");
     assert!(!from_file.contains_key("cam.target") && !from_file.contains_key("cam.keys"));
     assert!(magic_prism::vox_settings::stored_camera_slots(&baker.file).is_empty());
-    // It opens for editing like any model.
+    // It opens in the world view with the model selected, not being edited (app.rs
+    // `finish_loading`); a double-click then opens it for editing like any model.
     let mut ed = Editor::new();
-    ed.select_only(Some(2));
+    crate::world::open_in_world(&mut ed, &baker, true);
+    assert!(ed.editing.is_none() && ed.selected == Some(2));
     ed.enter(&baker, 2);
     assert_eq!(ed.editing.as_ref().map(|e| e.node), Some(2));
     // Opening it isn't a change to save.

@@ -285,6 +285,8 @@ impl MirrorApp {
         let ppp = ui.ctx().pixels_per_point();
         match self.view {
             View::Model => {
+                // What's below a fixed ground isn't drawn, so it can't be clicked either.
+                self.editor.ground_cut = self.ground_cut();
                 if !self.ring_input(ui, &response, &lens) && !self.light_input(ui, &response, &lens) && !self.cam_gizmo_input(ui, &response, &lens) {
                     self.edit_input(ui, &response, &lens);
                 }
@@ -297,7 +299,9 @@ impl MirrorApp {
                 if self.model_dirty {
                     let focus = self.focus_box().map(|(lo, hi)| (lo.map(|v| v as f32), hi.map(|v| v as f32)));
                     let hide = crate::world::model_view_bits(&self.settings, self.editor.editing.is_some());
-                    self.renderer.draw_model(&f, focus, hide);
+                    // On the Model view's own ground, fixed when the scene opened (the Render view
+                    // keeps the scene's lowest voxel).
+                    self.renderer.draw_model(&settings::frame(&self.settings, self.model_ground()), focus, hide);
                     self.model_dirty = false;
                 }
                 let size = (self.renderer.model_width, self.renderer.model_height);
@@ -377,7 +381,7 @@ impl MirrorApp {
         }
         let Some(p) = pos.filter(|p| lens.rect.contains(*p)) else { return };
         let (o, d) = lens.ray(p);
-        let Some(at) = self.scene.as_ref().and_then(|s| crate::libstore::drop_point(&s.baker.grid, o, d, s.baker.grid.origin[2])) else { return };
+        let Some(at) = self.scene.as_ref().and_then(|s| crate::libstore::drop_point(&s.baker.grid, o, d, s.ground)) else { return };
         let size = e.size.map(|v| (v as i32).max(1));
         let lo = [at[0] - size[0] / 2, at[1] - size[1] / 2, at[2]];
         let hi = [0, 1, 2].map(|i| lo[i] + size[i] - 1);
@@ -837,7 +841,7 @@ impl MirrorApp {
     }
 
     fn edit_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
-        let arrows = if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
+        let arrows = if response.drag_started_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
         // Every model has a voxel key at frame 0. A change at a frame without a key adds one there
         // first, so the frames before keep their voxels; a change at a keyed frame says which key
         // it changes.
@@ -939,15 +943,10 @@ impl MirrorApp {
         // World and group levels: drag a move arrow to move the selection along that axis, or an
         // object to slide it (and the rest of the selection) on the ground (Alt: up and down).
         let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
-        // A click on a move arrow (without dragging it) does nothing, rather than select what's
-        // behind the arrow.
-        if response.clicked_by(PointerButton::Primary) {
-            if let Some(p) = self.press_at {
-                if arrows.iter().any(|a| a.near(p)) {
-                    return;
-                }
-            }
-        }
+        // A press on a move arrow that drags moves along it (below). A click or double-click
+        // without dragging picks the voxel under the pointer like anywhere else: the arrows run
+        // through the middle of the selected model, so they mustn't swallow a double-click on it
+        // or a click on the model behind.
         // Alt + click takes the colour under the pointer.
         if ui.input(|i| i.modifiers.alt) && response.clicked_by(PointerButton::Primary) {
             if let Some(p) = pointer {
@@ -955,7 +954,8 @@ impl MirrorApp {
                 let g = &scene.baker.grid;
                 let (lo, hi) = (g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1));
                 let at = |c: [i32; 3]| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize);
-                if let Some((cell, _)) = edit::march(o, d, lo, hi, |c| at(c) != 0) {
+                let cut = self.editor.ground_cut;
+                if let Some((cell, _)) = edit::march(o, d, lo, hi, |c| at(c) != 0 && crate::world::drawn_at(c[2], cut)) {
                     self.editor.color = at(cell);
                     self.editor.seal_palette();
                 }
@@ -1221,7 +1221,7 @@ impl MirrorApp {
         let hint = if self.editor.editing.is_some() {
             "Left: brush · Right: rotate · Esc: done"
         } else {
-            "Click: select · Shift/Ctrl + click: add/remove · Drag on empty space: rectangle select · Drag a coloured axis: move along it · Double-click: open or edit"
+            "Click: select what's under the pointer · Shift/Ctrl + click: add/remove · Drag on empty space: rectangle select · Drag a coloured axis: move along it · Double-click: open or edit"
         };
         painter.text(lens.rect.left_bottom() + egui::vec2(14.0, -12.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(11.0), theme::DIM);
         if let Some(depth) = go_to {
