@@ -205,6 +205,8 @@ pub struct MirrorApp {
     saved_look: String,
     /// The scene was unsaved last frame (to log what first made it so).
     was_unsaved: bool,
+    /// The outliner's open layers and groups, and its rows (outliner.rs): view state only.
+    pub outl: crate::outliner::View,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -308,6 +310,7 @@ impl MirrorApp {
             press_at: None,
             saved_look: String::new(),
             was_unsaved: false,
+            outl: Default::default(),
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply();
@@ -509,6 +512,7 @@ impl MirrorApp {
                 self.time = 0;
                 self.playing = false;
                 self.tl.generation += 1;
+                self.outl = Default::default();
                 // A scene with camera keys opens on its keyed view.
                 if !self.camera_keys().is_empty() {
                     settings::apply_camera_keys(&mut self.settings, 0.0);

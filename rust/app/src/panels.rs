@@ -1045,14 +1045,25 @@ impl MirrorApp {
             ui.label(theme::dim("No scene open"));
             return;
         };
-        ui.label(theme::dim(format!("{} items · double-click to open or edit", outliner::count(&s.outline))));
         let current: Vec<i32> = match &self.editor.editing {
             Some(e) => vec![e.node],
             None => self.editor.objects(),
         };
+        // A new selection (here, in the view or the timeline) opens its layer and groups and
+        // scrolls its row into view.
+        if self.outl.last_selection.as_ref() != Some(&current) {
+            for &n in &current {
+                self.outl.reveal(&s.outline, n);
+            }
+            self.outl.last_selection = Some(current.clone());
+        }
+        self.outl.refresh(self.tl.generation, &s.baker.file, &s.outline);
+        let layers = self.outl.rows.iter().filter(|r| r.depth == 0).count();
+        ui.label(theme::dim(format!("{} objects on {layers} layer{} · double-click to open or edit", outliner::count(&s.outline), if layers == 1 { "" } else { "s" })))
+            .on_hover_text("The scene by layer (layers with nothing on them are left out). Click a layer or a triangle to open or close it; click an object to select it (Shift adds a range, Ctrl adds or takes out), double-click to open a group or edit a model, right-click for Cut, Copy, Paste, Duplicate and Delete");
         let mut action = None;
-        let shown = egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| outliner::show(ui, &s.outline, &current, &mut vec![], &mut action));
-        self.clips.hover_rect(ui, shown.inner_rect, crate::clip::Area::Outliner);
+        let shown = outliner::show(ui, &mut self.outl, &current, &self.editor.locked_layers, &mut action);
+        self.clips.hover_rect(ui, shown, crate::clip::Area::Outliner);
         let Some(action) = action else { return };
         let s = self.scene.as_ref().unwrap();
         match action {
@@ -1096,6 +1107,8 @@ impl MirrorApp {
                 self.frame_selected();
             }
             outliner::Action::ToggleHidden(path) => self.toggle_hidden_node(*path.last().unwrap()),
+            outliner::Action::HideLayer(id, hidden) => self.set_layer_hidden(id, hidden),
+            outliner::Action::LockLayer(id, on) => self.set_layer_locked(id, on),
         }
         self.model_dirty = true;
     }
