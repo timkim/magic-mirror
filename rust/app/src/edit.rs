@@ -616,8 +616,9 @@ impl Editor {
         matches!(file.nodes.get(&top), Some(Node::Transform { layer, .. }) if self.locked_layers.contains(layer))
     }
 
-    /// The node a click lands on at the current level, from a world ray. Objects on locked
-    /// layers are clicked through.
+    /// The node a click lands on at the current level, from a world ray: by its voxels, or
+    /// anywhere in its box grown by a voxel (see world::pick). Objects on locked layers are
+    /// clicked through.
     pub fn pick_object(&self, baker: &SceneBaker, origin: [f64; 3], dir: [f64; 3]) -> Option<i32> {
         let g = &baker.grid;
         let lo = g.origin;
@@ -639,7 +640,7 @@ impl Editor {
         };
         let layer_locked = |path: &[i32]| matches!(path.first().and_then(|t| file.nodes.get(t)), Some(Node::Transform { layer, .. }) if self.locked_layers.contains(layer));
         let mut found = None;
-        march(origin, dir, lo, hi, |c| {
+        let hit = march(origin, dir, lo, hi, |c| {
             if g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize) == 0 {
                 return false;
             }
@@ -650,10 +651,29 @@ impl Editor {
                 }
                 _ => false,
             }
-        })?;
-        let path = found?;
+        });
         // Inside the opened groups, pick the next level down.
-        (path.len() > self.focus.len() && path[..self.focus.len()] == self.focus[..]).then(|| path[self.focus.len()])
+        let level = |path: &[i32]| (path.len() > self.focus.len() && path[..self.focus.len()] == self.focus[..]).then(|| path[self.focus.len()]);
+        let solid = hit.zip(found).map(|((cell, _), path)| {
+            let t = crate::world::ray_box(origin, dir, cell.map(|v| v as f64), cell.map(|v| v as f64 + 1.0)).map_or(0.0, |s| s.0);
+            (level(&path), t)
+        });
+        // Every object at this level as its box grown by a voxel (see world::pick).
+        let mut boxes: HashMap<i32, ([i32; 3], [i32; 3])> = HashMap::new();
+        for (path, p) in &places {
+            let Some(n) = level(path).filter(|_| !layer_locked(path)) else { continue };
+            let (a, b) = bounds(file, p);
+            let e = boxes.entry(n).or_insert((a, b));
+            *e = ([0, 1, 2].map(|i| e.0[i].min(a[i])), [0, 1, 2].map(|i| e.1[i].max(b[i])));
+        }
+        let crossed: Vec<(i32, f64, f64)> = boxes
+            .into_iter()
+            .filter_map(|(n, (a, b))| {
+                let (lo, hi) = crate::world::grown_box(a, b);
+                crate::world::ray_box(origin, dir, lo, hi).map(|(t0, t1)| (n, t0, t1))
+            })
+            .collect();
+        crate::world::pick(solid, &crossed)
     }
 
     /// Go into a node: open a group, or start editing a model's voxels.

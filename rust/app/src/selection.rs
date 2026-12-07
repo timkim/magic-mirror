@@ -317,7 +317,7 @@ impl MirrorApp {
             for (v, axis) in self.sel_ui.new_size.iter_mut().zip(["X", "Y", "Z"]) {
                 ui.add(egui::DragValue::new(v).range(1..=256).speed(0.2).update_while_editing(false)).on_hover_text(format!("{axis} size"));
             }
-            add = ui.add_enabled(self.editor.editing.is_none(), egui::Button::new("Add")).on_hover_text("Add an empty model of this size at the camera's target").clicked();
+            add = ui.add_enabled(self.editor.editing.is_none(), egui::Button::new("Add")).on_hover_text("Add an empty model of this size, standing on the ground where the middle of the view looks (beside anything already there), and open it for editing").clicked();
         });
         if add {
             self.new_model();
