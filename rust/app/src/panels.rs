@@ -1787,7 +1787,7 @@ const MODEL_SWITCHES: [(&str, bool, &str, &str); 7] = [
     ("view.ground", true, icons::SQUARE_HALF, "Ground: the ground plane under the scene, at the height it had when the scene opened (moving things doesn't move it). A model moved below it still shows here, darker under the ground, and can be clicked and edited; the render leaves out everything below the ground (Ground under Ground and fog switches the render's ground)"),
     ("view.edges", true, icons::SQUARES_FOUR, "Edges: thin dark lines between voxels"),
     ("view.camGizmo", true, icons::COMPASS, "Orbit gizmo: the camera's arrows and rings in the middle of the view when nothing is selected. Drag an arrow to move the camera along that axis, a ring to orbit round it"),
-    ("view.frame", true, icons::BOUNDING_BOX, "Frame: a faint box round every object, so empty or far-off models are easy to find and click (the selected object's box always shows)"),
+    ("view.frame", true, icons::BOUNDING_BOX, "Frame: a faint box round every object, so far-off models are easy to find and click. Empty models (no voxels yet) keep theirs in the world view even with Frame off, and the selected object's box always shows"),
     ("view.background", true, icons::STACK, "Background: while editing a model, show the other objects, dimmed. Off: only the model being edited is drawn"),
     ("view.shadows", false, icons::CLOUD_SUN, "Shadows: the sun casts simple shadows in the Model view (the Render view has its own)"),
 ];
