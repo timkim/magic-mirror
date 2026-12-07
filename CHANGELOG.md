@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.4
+
+- Changed: the Outliner is grouped by layer. Each layer is a row with its name, how many objects
+  it holds, its eye and its lock, and its objects are listed under it. Layers with nothing on
+  them are not listed.
+- New: groups in the Outliner open and close to show their children, nested groups included.
+  Selecting an object anywhere opens its layer and groups and scrolls its row into view.
+- Fixed: a model with no voxels (or a group of them) keeps its thin box in the world view even
+  with Frame off, so it can always be seen and clicked.
+
 ## 0.15.3
 
 - Fixed (0.15.2 had this the wrong way round): the Model view shows everything again. A model
