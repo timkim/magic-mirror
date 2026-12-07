@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.15.3
+
+- Fixed (0.15.2 had this the wrong way round): the Model view shows everything again. A model
+  moved below the ground is drawn in full and can be clicked and edited; the part below the
+  ground is drawn darker while the render's Ground is on.
+- Changed: renders stop at the ground. The render's ground sits at the same fixed height as the
+  Model view's, and nothing below it is rendered: not visible, no shadow, no light. This applies
+  to the Render view, Save image, Render animation, farm frames, `prism` and the assistant's
+  previews. With Ground switched off in Ground and fog, everything renders.
+- The ground height is saved in the .vox (an entry MagicaVoxel ignores) and sent with farm jobs,
+  only when it differs from the scene's lowest voxel, so existing scenes render as before
+  (prism 0.2.13; farm PCs need this build).
+
 ## 0.15.2
 
 - Changed: a new scene, the scene at launch and an opened file all start in the world view with
