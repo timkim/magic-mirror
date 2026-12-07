@@ -1,7 +1,8 @@
 
 // What's being worked on (the open group, or the model being edited), in world voxels;
 // everything outside it is dimmed. hi.w = 1 when set. lo.w: what not to draw (bits: 1 grid,
-// 2 ground, 4 edges), so 0 draws everything.
+// 2 ground, 4 edges), so 0 draws everything, plus 8: sun shadows on, and 16: the background off
+// (only the edited model's own voxels are there: the focus box and mask below).
 struct Focus { lo: vec4f, hi: vec4f };
 @group(0) @binding(8) var<uniform> F: Focus;
 // Selected voxels, outlined by a light or dark grid: [0..2] the world
@@ -27,7 +28,78 @@ fn voxelAt(c: vec3i) -> u32 {
   let slot = textureLoad(bricks, c / BRICK, 0).r;
   return brickVoxel(slot, c % BRICK);
 }
-fn solid(c: vec3i) -> f32 { return select(0.0, 1.0, voxelAt(c) != 0u); }
+fn solid(c: vec3i) -> f32 { return select(0.0, 1.0, voxelAt(c) != 0u && shown(c)); }
+
+fn hideBits() -> u32 { return u32(F.lo.w + 0.5); }
+// Background off while editing: only the edited model's voxels count, everything else in the
+// scene is looked (and lit) straight through.
+fn onlyFocus() -> bool { return (hideBits() & 16u) != 0u && F.hi.w > 0.5; }
+
+// Whether a grid cell's voxel is drawn: always, unless the background is off and it isn't one of
+// the edited model's voxels.
+fn shown(c: vec3i) -> bool {
+  if (!onlyFocus()) { return true; }
+  let wc = c + vec3i(P.gridOrigin.xyz);
+  if (any(vec3f(wc) < F.lo.xyz) || any(vec3f(wc) > F.hi.xyz)) { return false; }
+  let mask = sel[6];
+  return mask == 0u || inSet(mask, wc);
+}
+
+// traceGrid for the Model view (grid space, from air): with the background off, only within the
+// focus box, stepping past voxels that aren't shown. A restart from inside the grid that hits at
+// once gets the normal of the face it came in by.
+fn traceShown(ro: vec3f, rd: vec3f, tLimit: f32) -> Hit {
+  if (!onlyFocus()) { return traceGrid(ro, rd, tLimit, 0u); }
+  var none: Hit; none.hit = false; none.t = tLimit;
+  let inv = safeInv(rd);
+  let ta = (F.lo.xyz - P.gridOrigin.xyz - ro) * inv;
+  let tb = (F.hi.xyz + vec3f(1.0) - P.gridOrigin.xyz - ro) * inv;
+  let tmin3 = min(ta, tb);
+  let tmax3 = max(ta, tb);
+  let t1 = min(min(min(tmax3.x, tmax3.y), tmax3.z), tLimit);
+  var t = max(max(tmin3.x, tmin3.y), max(tmin3.z, 0.0));
+  if (t >= t1) { return none; }
+  let back = -sign(rd);
+  var nIn = vec3f(0.0, 0.0, back.z);
+  if (tmin3.x >= tmin3.y && tmin3.x >= tmin3.z) { nIn = vec3f(back.x, 0.0, 0.0); }
+  else if (tmin3.y >= tmin3.z) { nIn = vec3f(0.0, back.y, 0.0); }
+  t += 1e-4;
+  for (var i = 0; i < 64; i++) {
+    if (t >= t1) { break; }
+    let o = ro + rd * t;
+    var h = traceGrid(o, rd, t1 - t, 0u);
+    if (!h.hit) { break; }
+    if (h.t <= 0.0) { h.n = nIn; }
+    let c = vec3i(floor(o + rd * h.t - h.n * 0.5));
+    if (shown(c)) { h.t += t; return h; }
+    // Past that voxel: out through its far side.
+    let tc = max((vec3f(c) - ro) * inv, (vec3f(c) + vec3f(1.0) - ro) * inv);
+    let tOut = min(min(tc.x, tc.y), tc.z);
+    if (tc.x <= tc.y && tc.x <= tc.z) { nIn = vec3f(back.x, 0.0, 0.0); }
+    else if (tc.y <= tc.z) { nIn = vec3f(0.0, back.y, 0.0); }
+    else { nIn = vec3f(0.0, 0.0, back.z); }
+    t = max(tOut, t) + 1e-4;
+  }
+  return none;
+}
+
+// The light the Model view's shadows come from: the scene's sun when it's on and above the
+// horizon, else a fixed one high over the front left.
+fn shadowSun() -> vec3f {
+  if (P.sunColor.w > 0.5 && P.sunDir.z > 0.05) { return normalize(P.sunDir.xyz); }
+  return normalize(vec3f(-0.35, -0.5, 0.8));
+}
+
+// How lit a point is (1 lit, SHADE in shadow) with Shadows on: one ray towards the sun through the
+// same voxels (grid space; p already lifted off its surface). Faces turned from the sun are in
+// their own shadow.
+const SHADE = 0.6;
+fn sunLit(p: vec3f, n: vec3f) -> f32 {
+  if ((hideBits() & 8u) == 0u) { return 1.0; }
+  let l = shadowSun();
+  if (dot(n, l) <= 0.0) { return SHADE; }
+  return select(1.0, SHADE, traceShown(p, l, BIG).hit);
+}
 
 // Classic per-vertex voxel AO: 0 = fully open, 3 = fully closed corner.
 fn cornerAo(a: f32, b: f32, c: f32) -> f32 {
@@ -73,9 +145,9 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.y * w + gid.x;
 
   let local = ro - P.gridOrigin.xyz;
-  let h = traceGrid(local, rd, BIG, 0u);
+  let h = traceShown(local, rd, BIG);
   // The ground: a reference plane with a grid (unless switched off).
-  let hide = u32(F.lo.w + 0.5);
+  let hide = hideBits();
   let gz = P.gridOrigin.w - P.gridOrigin.z;
   var tg = BIG;
   if (rd.z < 0.0 && (hide & 2u) == 0u) { tg = (gz - local.z) / rd.z; }
@@ -110,7 +182,7 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     else if (n.z < -0.5) { face = 0.5; }
     else if (abs(n.x) > 0.5) { face = 0.84; }
     let emit = m.a.x > 2.5 && m.a.x < 3.5;
-    col = m.color.rgb * select(face * occl, 1.0, emit);
+    col = m.color.rgb * select(face * occl * sunLit(p + n * 1e-3, n), 1.0, emit);
     // Thin dark edges, faded out where voxels get smaller than a few pixels.
     let pw = pixelWorld(h.t);
     let edge = select(gridLine(uv, pw) * (1.0 - smoothstep(0.12, 0.35, pw)), 0.0, (hide & 4u) != 0u);
@@ -144,6 +216,7 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     // Dark lines on a light ground, light lines on a dark one.
     let ink = select(vec3f(1.0), vec3f(0.0), dot(base, vec3f(0.33)) > 0.25);
     col = mix(base, ink, select((0.12 * minor + 0.22 * major) * fade, 0.0, (hide & 1u) != 0u));
+    col *= sunLit(vec3f(p.xy, gz + 1e-3), vec3f(0.0, 0.0, 1.0));
     // Outline the grid's footprint.
     let inside = all(p.xy >= vec2f(0.0)) && all(p.xy <= vec2f(P.dims.xy));
     if (!inside) { col *= 0.75; }

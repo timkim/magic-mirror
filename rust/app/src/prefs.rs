@@ -18,8 +18,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The view toolbar's switches: the key here, the setting it is, and its default.
-pub const VIEW_OPTIONS: [(&str, &str, bool); 6] =
-    [("grid", "view.grid", true), ("ground", "view.ground", true), ("edges", "view.edges", true), ("camGizmo", "view.camGizmo", true), ("ruler", "view.ruler", false), ("thirds", "view.thirds", false)];
+pub const VIEW_OPTIONS: [(&str, &str, bool); 9] = [
+    ("grid", "view.grid", true),
+    ("ground", "view.ground", true),
+    ("edges", "view.edges", true),
+    ("camGizmo", "view.camGizmo", true),
+    ("ruler", "view.ruler", false),
+    ("thirds", "view.thirds", false),
+    ("frame", "view.frame", true),
+    ("background", "view.background", true),
+    ("shadows", "view.shadows", false),
+];
 
 /// The columns that fold, in the order of `Prefs::folded`.
 pub const FOLDS: [&str; 6] = ["assistant", "left", "tools", "right", "rail", "timeline"];
@@ -90,7 +99,7 @@ pub struct Prefs {
     /// Folded columns, in the order of `FOLDS`.
     pub folded: [bool; 6],
     /// The view toolbar's switches, in the order of `VIEW_OPTIONS`.
-    pub view_options: [bool; 6],
+    pub view_options: [bool; 9],
     pub farm: FarmPrefs,
     pub window: Window,
     /// The folder each kind of file dialog was last used in ("open", "save", "export", "hdr").
@@ -612,7 +621,7 @@ mod tests {
     fn sample() -> Prefs {
         let mut p = Prefs {
             folded: [true, false, true, false, true, false],
-            view_options: [false, true, false, true, true, true],
+            view_options: [false, true, false, true, true, true, false, false, true],
             farm: FarmPrefs { url: "http://192.168.1.20:9000".into(), worker: "attic".into(), port: 9000, out: "D:\\farm out".into() },
             window: Window { size: [1600.0, 1000.0], pos: Some([40.0, 30.0]), maximised: true, monitor: Some([2560.0, 1440.0]) },
             sections: [("Library".to_string(), true), ("Sampling".to_string(), true), ("Outliner".to_string(), false)].into(),
@@ -678,7 +687,7 @@ mod tests {
         let d = Prefs { farm: FarmPrefs { url: "http://localhost:8080".into(), worker: "this-pc".into(), port: 8080, out: "/farm".into() }, ..Default::default() };
         let p = Prefs::parse(text, d.clone());
         assert_eq!(p.folded, [false, true, false, false, false, false]);
-        assert_eq!(p.view_options, [false, true, true, true, false, true]);
+        assert_eq!(p.view_options, [false, true, true, true, false, true, true, true, false]);
         assert_eq!(p.farm, FarmPrefs { url: "http://farm:8080".into(), worker: "this-pc".into(), port: 8080, out: "/farm".into() });
         // A silly size is ignored; a place without its monitor is ignored; the rest is kept.
         assert_eq!(p.window, Window { maximised: true, ..Window::default() });
@@ -763,12 +772,48 @@ mod tests {
     #[test]
     fn view_options_go_into_the_settings() {
         let mut s = crate::schema::defaults();
-        let p = Prefs { view_options: [false, false, true, true, true, false], ..Default::default() };
+        let p = Prefs { view_options: [false, false, true, true, true, false, false, false, true], ..Default::default() };
         p.apply_view_options(&mut s);
         let got: Vec<bool> = VIEW_OPTIONS.iter().map(|(_, key, default)| s.boolean(key, *default)).collect();
-        assert_eq!(got, vec![false, false, true, true, true, false]);
-        // The defaults here are the view toolbar's own.
-        assert_eq!(Prefs::default().view_options, [true, true, true, true, false, false]);
+        assert_eq!(got, vec![false, false, true, true, true, false, false, false, true]);
+        // The defaults here are the view toolbar's own: Frame and Background on, Shadows off.
+        assert_eq!(Prefs::default().view_options, [true, true, true, true, false, false, true, true, false]);
+    }
+
+    /// Frame, Background and Shadows are kept like the other view switches; a file from before
+    /// them keeps their defaults; and they are view options, not scene settings, so switching
+    /// them never makes the scene unsaved.
+    #[test]
+    fn frame_background_and_shadows_are_remembered() {
+        let dir = scratch("frame-bg-shadows");
+        let file = dir.join("preferences.json");
+        let mut p = Prefs::default();
+        for (i, (name, _, _)) in VIEW_OPTIONS.iter().enumerate() {
+            match *name {
+                "frame" | "background" => p.view_options[i] = false,
+                "shadows" => p.view_options[i] = true,
+                _ => {}
+            }
+        }
+        p.save_to(&file).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((&v["viewOptions"]["frame"], &v["viewOptions"]["background"], &v["viewOptions"]["shadows"]), (&json!(false), &json!(false), &json!(true)));
+        let back = Prefs::load_from(&file, Prefs::default());
+        assert_eq!(back, p);
+        let mut s = crate::schema::defaults();
+        back.apply_view_options(&mut s);
+        assert_eq!((s.boolean("view.frame", true), s.boolean("view.background", true), s.boolean("view.shadows", false)), (false, false, true));
+        // Older files: the new switches at their defaults.
+        let old = Prefs::parse(r#"{ "viewOptions": { "grid": false } }"#, Prefs::default());
+        assert_eq!(old.view_options, [false, true, true, true, false, false, true, true, false]);
+        // Not part of what a scene saves.
+        let before = magic_prism::vox_settings::settings_fingerprint(&s);
+        for key in ["view.frame", "view.background", "view.shadows"] {
+            let on = s.boolean(key, false);
+            s.set(key, json!(!on));
+        }
+        assert_eq!(magic_prism::vox_settings::settings_fingerprint(&s), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The window goes back where it was only when that's surely on the screen.
