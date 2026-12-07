@@ -97,10 +97,13 @@ impl Lens {
 
 /// The shortest a move handle is on screen, in points.
 const ARROW_MIN: f32 = 28.0;
+/// How opaque the selected object's axes are when not hovered or dragged: they run through the
+/// middle of the model, over its voxels, so the voxels behind them stay readable.
+const AXIS_ALPHA: f32 = 0.7;
 const AXIS_COLOURS: [Color32; 3] = [Color32::from_rgb(0xe8, 0x4a, 0x4a), Color32::from_rgb(0x5c, 0xc8, 0x5c), Color32::from_rgb(0x4a, 0x84, 0xf0)];
 
-/// One move handle: the selected object's X, Y or Z edge. Its world axis (what dragging it moves
-/// along), where it starts and ends on screen, screen points per voxel along that world axis, and
+/// One move handle: the selected object's X, Y or Z axis through its centre. Its world axis (what
+/// dragging it moves along), where it starts and ends on screen (the end is the plus side), screen points per voxel along that world axis, and
 /// which of the object's own axes it is (its colour).
 struct Arrow {
     axis: usize,
@@ -143,6 +146,35 @@ fn seg_dist(a: &Arrow, p: Pos2) -> f32 {
     let ab = a.to - a.from;
     let t = ((p - a.from).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
     (a.from + ab * t).distance(p)
+}
+
+/// The move handles for a selected box (first corner and three sides, see `selected_frame`):
+/// its X, Y and Z axes through its centre (world::centre_axes), each at least ARROW_MIN long on
+/// screen (centred) so a small object's can still be grabbed. Axes pointing almost straight at
+/// the camera are left out.
+fn handles(lens: &Lens, (o, axes): ([f64; 3], [[f64; 3]; 3])) -> Vec<Arrow> {
+    let lines = crate::world::centre_axes(o, axes);
+    let centre = [0, 1, 2].map(|j| (lines[0].0[j] + lines[0].1[j]) / 2.0);
+    let Some(mid) = lens.project(centre) else { return vec![] };
+    let all: Vec<Arrow> = (0..3)
+        .filter_map(|colour| {
+            let axis = crate::world::world_axis(axes[colour]);
+            let (from, to) = (lens.project(lines[colour].0)?, lens.project(lines[colour].1)?);
+            let mut e = centre;
+            e[axis] += 1.0;
+            let v = lens.project(e)? - mid;
+            let along = to - from;
+            let (from, to) = if along.length() < ARROW_MIN { (mid - along.normalized() * ARROW_MIN / 2.0, mid + along.normalized() * ARROW_MIN / 2.0) } else { (from, to) };
+            (v.length() > 1e-4 && along.length() > 1e-4).then_some(Arrow { axis, from, to, per_voxel: v, colour })
+        })
+        .collect();
+    let longest = all.iter().map(|a| a.per_voxel.length()).fold(0.0, f32::max);
+    all.into_iter().filter(|a| a.per_voxel.length() > 0.2 * longest).collect()
+}
+
+/// The move handle a press at `p` takes: the nearest of those it is near, if any.
+fn grab(arrows: Vec<Arrow>, p: Pos2) -> Option<Arrow> {
+    arrows.into_iter().filter(|a| a.near(p)).min_by(|a, b| seg_dist(a, p).total_cmp(&seg_dist(b, p)))
 }
 
 /// A selection rectangle being dragged out on screen: where it started, and what was selected
@@ -935,7 +967,7 @@ impl MirrorApp {
                 // The press point (a drag starts only after the pointer has moved a little).
                 let at = ui.input(|i| i.pointer.press_origin()).unwrap_or(start);
                 let (o, d) = lens.ray(at);
-                let arrow = arrows.into_iter().filter(|a| a.near(at)).min_by(|a, b| seg_dist(a, at).total_cmp(&seg_dist(b, at)));
+                let arrow = grab(arrows, at);
                 let picked = if arrow.is_some() { None } else { self.editor.pick_object(&scene.baker, o, d) };
                 if let Some(n) = picked {
                     if !self.editor.objects().contains(&n) {
@@ -1073,10 +1105,10 @@ impl MirrorApp {
                 }
             }
             if self.editor.also.is_empty() {
-                // One object: its box along its own axes, like MagicaVoxel; the X, Y and Z edges
-                // from its first corner are drawn in the axis colours below.
+                // One object: its box along its own axes, like MagicaVoxel; its X, Y and Z axes
+                // through the centre are drawn in the axis colours below.
                 if let Some((o, axes)) = self.selected_frame() {
-                    for (a, b, _) in crate::world::box_edges(o, axes).iter().skip(3) {
+                    for (a, b, _) in crate::world::box_edges(o, axes).iter() {
                         if let (Some(p), Some(q)) = (lens.project(*a), lens.project(*b)) {
                             painter.line_segment([p, q], Stroke::new(3.0, Color32::from_black_alpha(110)));
                             painter.line_segment([p, q], Stroke::new(1.5, theme::LIVE));
@@ -1088,16 +1120,20 @@ impl MirrorApp {
             }
             let dragging = self.moving.as_ref().and_then(|m| m.axis).map(|a| a.0);
             let hover = response.hover_pos();
+            // The axes through the centre, on top of the voxels (as MagicaVoxel draws them), see
+            // through (AXIS_ALPHA) unless hovered or dragged.
             for a in self.arrows(lens) {
                 let hot = dragging == Some(a.axis) || (dragging.is_none() && hover.is_some_and(|p| a.near(p)));
-                let c = if hot { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[a.colour] };
+                let alpha = if hot { 1.0 } else { AXIS_ALPHA };
+                let c = if hot { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[a.colour].gamma_multiply(alpha) };
+                let dark = Color32::from_black_alpha(140).gamma_multiply(alpha);
                 let dir = (a.to - a.from).normalized();
                 let side = egui::vec2(-dir.y, dir.x);
-                painter.line_segment([a.from, a.to], Stroke::new(5.0, Color32::from_black_alpha(140)));
+                painter.line_segment([a.from, a.to], Stroke::new(5.0, dark));
                 painter.line_segment([a.from, a.to], Stroke::new(2.5, c));
-                // A small head past the end: which way is plus, and that it can be dragged.
+                // A small head past the plus end: which way is plus, and that it can be dragged.
                 let tip = a.to + dir * 10.0;
-                painter.add(egui::Shape::convex_polygon(vec![tip, a.to + side * 5.0, a.to - side * 5.0], c, Stroke::new(1.0, Color32::from_black_alpha(140))));
+                painter.add(egui::Shape::convex_polygon(vec![tip, a.to + side * 5.0, a.to - side * 5.0], c, Stroke::new(1.0, dark)));
             }
             if !self.editor.also.is_empty() {
                 painter.text(lens.rect.right_top() + egui::vec2(-14.0, 12.0), egui::Align2::RIGHT_TOP, format!("{} objects selected", self.editor.also.len() + 1), egui::FontId::proportional(12.0), theme::LIVE);
@@ -1185,7 +1221,7 @@ impl MirrorApp {
         let hint = if self.editor.editing.is_some() {
             "Left: brush · Right: rotate · Esc: done"
         } else {
-            "Click: select · Shift/Ctrl + click: add/remove · Drag on empty space: rectangle select · Drag a coloured edge: move along it · Double-click: open or edit"
+            "Click: select · Shift/Ctrl + click: add/remove · Drag on empty space: rectangle select · Drag a coloured axis: move along it · Double-click: open or edit"
         };
         painter.text(lens.rect.left_bottom() + egui::vec2(14.0, -12.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(11.0), theme::DIM);
         if let Some(depth) = go_to {
@@ -1258,26 +1294,10 @@ impl MirrorApp {
             .collect()
     }
 
-    /// The move handles for the selected objects: the X, Y and Z edges of the box from its
-    /// first corner (see `selected_frame`), at least ARROW_MIN long on screen so a small object's
-    /// can still be grabbed. Edges pointing almost straight at the camera are left out.
+    /// The move handles for the selected objects: their centre axes (see `selected_frame` and
+    /// `handles`).
     fn arrows(&self, lens: &Lens) -> Vec<Arrow> {
-        let Some((o, axes)) = self.selected_frame() else { return vec![] };
-        let Some(from) = lens.project(o) else { return vec![] };
-        let all: Vec<Arrow> = (0..3)
-            .filter_map(|colour| {
-                let axis = crate::world::world_axis(axes[colour]);
-                let end = lens.project([0, 1, 2].map(|j| o[j] + axes[colour][j]))?;
-                let mut e = o;
-                e[axis] += 1.0;
-                let v = lens.project(e)? - from;
-                let along = end - from;
-                let to = if along.length() < ARROW_MIN { from + along.normalized() * ARROW_MIN } else { end };
-                (v.length() > 1e-4 && along.length() > 1e-4).then_some(Arrow { axis, from, to, per_voxel: v, colour })
-            })
-            .collect();
-        let longest = all.iter().map(|a| a.per_voxel.length()).fold(0.0, f32::max);
-        all.into_iter().filter(|a| a.per_voxel.length() > 0.2 * longest).collect()
+        self.selected_frame().map(|f| handles(lens, f)).unwrap_or_default()
     }
 
     /// The selected objects' box as a first corner and three sides (world vectors), in the world
@@ -1377,6 +1397,80 @@ fn draw_ruler(ui: &egui::Ui, image: Rect, out: (u32, u32), pointer: Option<Pos2>
 #[cfg(test)]
 mod click_tests {
     use super::*;
+
+    /// An orthographic camera looking at the world's 0, 0, 0 from above and to the side, at
+    /// `per` screen points per voxel, over a 1000 × 800 viewport.
+    fn ortho(per: f64) -> Lens {
+        let n = |v: [f64; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|x| x / l)
+        };
+        let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let forward = n([-0.6, 0.8, -0.5]);
+        let right = n(cross(forward, [0.0, 0.0, 1.0]));
+        let up = cross(right, forward);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let cam = Camera { position: forward.map(|v| -500.0 * v), forward, right, up, scale: 400.0 / per, orthographic: true, aperture: 0.0, focus_distance: 1.0 };
+        Lens { cam, rect }
+    }
+
+    /// The move handles are the selected box's axes through its centre: a turned model's X handle
+    /// runs along world Y from face to face, centred on the box's middle, and a press on it
+    /// takes it; a press at the box's first corner (where the old edge handles started) takes
+    /// none.
+    #[test]
+    fn the_move_handles_are_the_centre_axes() {
+        let lens = ortho(10.0);
+        // A 20 × 12 × 8 model turned a quarter about Z: model X along world +Y.
+        let frame = ([30.0, -20.0, 0.0], [[0.0, 20.0, 0.0], [-12.0, 0.0, 0.0], [0.0, 0.0, 8.0]]);
+        let hs = handles(&lens, frame);
+        assert_eq!(hs.len(), 3);
+        let centre = lens.project([24.0, -10.0, 4.0]).unwrap();
+        let lines = crate::world::centre_axes(frame.0, frame.1);
+        for h in &hs {
+            assert!((h.from + (h.to - h.from) / 2.0).distance(centre) < 0.01, "handle {} centred", h.colour);
+            assert!(h.from.distance(lens.project(lines[h.colour].0).unwrap()) < 0.01);
+            assert!(h.to.distance(lens.project(lines[h.colour].1).unwrap()) < 0.01, "plus end last");
+        }
+        assert_eq!(hs.iter().map(|h| (h.colour, h.axis)).collect::<Vec<_>>(), vec![(0, 1), (1, 0), (2, 2)]);
+        // Presses on each axis, near its plus end, take that axis.
+        for k in 0..3 {
+            let (a, b) = lines[k];
+            let p = lens.project([0, 1, 2].map(|j| a[j] + (b[j] - a[j]) * 0.83)).unwrap();
+            assert_eq!(grab(handles(&lens, frame), p).map(|h| h.colour), Some(k), "axis {k}");
+            // On the minus half too: the whole line is the handle.
+            let q = lens.project([0, 1, 2].map(|j| a[j] + (b[j] - a[j]) * 0.17)).unwrap();
+            assert_eq!(grab(handles(&lens, frame), q).map(|h| h.colour), Some(k), "axis {k}, minus half");
+        }
+        // The arrowhead past the plus end still counts.
+        let h = &hs[0];
+        assert_eq!(grab(handles(&lens, frame), h.to + (h.to - h.from).normalized() * 8.0).map(|h| h.colour), Some(0));
+        // Nothing at the box's first corner.
+        let corner = lens.project(frame.0).unwrap();
+        assert!(grab(handles(&lens, frame), corner).is_none());
+        // Dragging along a handle moves along its world axis: one voxel's worth of screen.
+        let one = lens.project([24.0, -9.0, 4.0]).unwrap() - centre;
+        assert!((hs[0].per_voxel - one).length() < 0.01);
+    }
+
+    /// A tiny object's handles are still ARROW_MIN long on screen, centred on its middle.
+    #[test]
+    fn a_tiny_objects_handles_are_long_enough_to_grab() {
+        let lens = ortho(4.0);
+        let frame = crate::world::cells_frame([5, 5, 0], [5, 5, 0]);
+        let hs = handles(&lens, frame);
+        assert_eq!(hs.len(), 3);
+        let centre = lens.project([5.5, 5.5, 0.5]).unwrap();
+        for h in &hs {
+            assert!(((h.to - h.from).length() - ARROW_MIN).abs() < 0.01, "{}", (h.to - h.from).length());
+            assert!((h.from + (h.to - h.from) / 2.0).distance(centre) < 0.01);
+        }
+        // Zoomed in, a big one's handles are its real length.
+        let lens = ortho(100.0);
+        for h in handles(&lens, frame) {
+            assert!((h.to - h.from).length() > ARROW_MIN);
+        }
+    }
 
     fn button(x: f32, y: f32, button: PointerButton, pressed: bool) -> egui::Event {
         egui::Event::PointerButton { pos: Pos2::new(x, y), button, pressed, modifiers: Default::default() }
@@ -1540,7 +1634,7 @@ mod stall_tests {
 /// PNG the same way (same corners, colours and widths), so the pictures show what the window does.
 #[cfg(test)]
 mod world_shots {
-    use super::{Lens, AXIS_COLOURS};
+    use super::{Lens, AXIS_ALPHA, AXIS_COLOURS};
     use crate::world;
     use eframe::egui::{Color32, Pos2, Rect};
     use magic_prism::materials::build_material_table;
@@ -1602,25 +1696,39 @@ mod world_shots {
         cells(px, lens, lo, hi, 1.0, Color32::from_white_alpha(90));
     }
 
-    /// The selected model as `overlays` draws it now: its box along its own axes, the X, Y, Z
-    /// edges from its first corner in the axis colours with a small head.
-    fn selected_now(px: &mut [u8], lens: &Lens, o: [f64; 3], axes: [[f64; 3]; 3]) {
-        let edges = world::box_edges(o, axes);
-        for (a, b, _) in edges.iter().skip(3) {
-            seg(px, lens, *a, *b, 3.0, Color32::from_black_alpha(110));
-            seg(px, lens, *a, *b, 1.5, crate::theme::LIVE);
+    /// The selected model as `overlays` draws it now: its box along its own axes (all 12 edges
+    /// in the selection colour), and its X, Y, Z axes through the centre in the axis colours at
+    /// AXIS_ALPHA, with a small head at the plus end (`hot`: that axis hovered, drawn opaque).
+    fn selected_now(px: &mut [u8], lens: &Lens, o: [f64; 3], axes: [[f64; 3]; 3], hot: Option<usize>) {
+        for (a, b, _) in world::box_edges(o, axes) {
+            seg(px, lens, a, b, 3.0, Color32::from_black_alpha(110));
+            seg(px, lens, a, b, 1.5, crate::theme::LIVE);
         }
-        for (a, b, axis) in edges.iter().take(3) {
-            let (Some(p), Some(q)) = (lens.project(*a), lens.project(*b)) else { continue };
-            let c = AXIS_COLOURS[axis.unwrap()];
-            line(px, p, q, 5.0, Color32::from_black_alpha(140));
+        for h in super::handles(lens, (o, axes)) {
+            let is_hot = hot == Some(h.colour);
+            let alpha = if is_hot { 1.0 } else { AXIS_ALPHA };
+            let c = if is_hot { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[h.colour].gamma_multiply(alpha) };
+            let dark = Color32::from_black_alpha(140).gamma_multiply(alpha);
+            let (p, q) = (h.from, h.to);
+            line(px, p, q, 5.0, dark);
             line(px, p, q, 2.5, c);
             let dir = (q - p).normalized();
             let side = eframe::egui::vec2(-dir.y, dir.x);
-            for k in 0..6 {
-                let f = k as f32 / 5.0;
-                line(px, q + side * 5.0 * (1.0 - f), q + dir * 10.0, 1.5, c);
-                line(px, q - side * 5.0 * (1.0 - f), q + dir * 10.0, 1.5, c);
+            // The head, filled with lines that don't overlap (so its alpha is the line's).
+            let tip = q + dir * 10.0;
+            let mut head = std::collections::HashSet::new();
+            for y in (q.y.min(tip.y) - 6.0) as i32..=(q.y.max(tip.y) + 6.0) as i32 {
+                for x in (q.x.min(tip.x) - 6.0) as i32..=(q.x.max(tip.x) + 6.0) as i32 {
+                    let r = Pos2::new(x as f32 + 0.5, y as f32 + 0.5) - q;
+                    let (along, across) = (r.dot(dir), r.dot(side).abs());
+                    if (0.0..=10.0).contains(&along) && across <= 5.0 * (1.0 - along / 10.0) {
+                        head.insert((x, y));
+                    }
+                }
+            }
+            for (x, y) in head {
+                let at = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+                line(px, at, at, 1.0, c);
             }
         }
     }
@@ -1749,7 +1857,7 @@ mod world_shots {
         selected_before(&mut px, &lens, lo, hi);
         save("1-before-selected.png", &px);
 
-        // After: every other object's faint box, the selected model's box and axis edges.
+        // After: every other object's faint box, the selected model's box and centre axes.
         let base = shot.draw(None);
         let mut px = base.clone();
         for n in &top {
@@ -1759,7 +1867,7 @@ mod world_shots {
                 }
             }
         }
-        selected_now(&mut px, &lens, o, axes);
+        selected_now(&mut px, &lens, o, axes, None);
         save("2-after-selected-frames.png", &px);
 
         // Shadows on.
@@ -1778,7 +1886,7 @@ mod world_shots {
                 }
             }
         }
-        selected_now(&mut px, &lens, o, axes);
+        selected_now(&mut px, &lens, o, axes, None);
         save("3-after-shadows.png", &px);
         shot.s.set("view.shadows", json!(false));
 
@@ -1819,6 +1927,133 @@ mod world_shots {
         cells(&mut px, &lens, lo, hi, 1.0, crate::theme::DIM);
         save("6-editing-background-off-shadows.png", &px);
         let _ = empty;
+    }
+
+    /// A scene standing on ground at z = 4 (so not at 0): a white block and a dark block turned
+    /// a quarter about Z, both clear of the world's 0, 0, and (with `over`) a white block at
+    /// Position 0, 0 on top of the origin. Colour 1 is near-white, 2 near-black.
+    fn origin_scene(over: bool) -> VoxFile {
+        let block = |name: &str, size: [i32; 3], c: u8, at: [i32; 3], rotation: Option<u8>| magic_prism::vox_write::NewObject {
+            name: name.into(),
+            size,
+            voxels: (0..size[0] as u8).flat_map(|x| (0..size[1] as u8).flat_map(move |y| (0..size[2] as u8).map(move |z| [x, y, z, c]))).collect(),
+            translation: Some(at),
+            rotation,
+        };
+        let mut objects = vec![block("white", [16, 10, 8], 1, [26, 14, 8], Some(17)), block("dark", [12, 8, 6], 2, [-22, 20, 7], Some(17))];
+        if over {
+            objects.push(block("over", [8, 8, 6], 1, [0, 0, 7], None));
+        }
+        let palette = vec![(1, [236, 236, 232]), (2, [34, 34, 40])];
+        vox::parse(&magic_prism::vox_write::write_new(&magic_prism::vox_write::NewScene { objects, palette, ..Default::default() })).unwrap()
+    }
+
+    /// A pixel's colour (r, g, b).
+    fn rgb(px: &[u8], p: Pos2) -> [i32; 3] {
+        let i = (p.y as usize * W as usize + p.x as usize) * 4;
+        [px[i] as i32, px[i + 1] as i32, px[i + 2] as i32]
+    }
+
+    /// The world origin on the ground: red X and green Y lines through 0, 0 with Grid on, gone
+    /// with Grid off, hidden by a model standing on them; and the selected model's centre axes
+    /// over white and over dark voxels.
+    #[test]
+    #[ignore]
+    fn origin_shots() {
+        let mut shot = Shot::new(origin_scene(false));
+        // Frame the scene and the origin: the box round both.
+        let g = &shot.baker.grid;
+        let lo = [0, 1, 2].map(|i| (g.origin[i] as f64).min(0.0) - 8.0);
+        let hi = [0, 1, 2].map(|i| (g.origin[i] + g.dims[i] as i32) as f64 + 8.0);
+        crate::camera::frame_box(&mut shot.s, lo, hi, W as f64 / H as f64);
+        let ground = shot.ground();
+        assert_eq!(ground, 4.0, "the scene's ground is its lowest voxel, not z = 0");
+        let lens = shot.lens();
+        let on = shot.draw(None);
+        save("9-origin.png", &on);
+        shot.s.set("view.grid", json!(false));
+        let off = shot.draw(None);
+        save("10-origin-grid-off.png", &off);
+        shot.s.set("view.grid", json!(true));
+        // On the X axis (y = 0) the ground is red, on the Y axis (x = 0) green, at the drawn
+        // ground's height; half a voxel... a few voxels off the lines it is plain grid again.
+        let at = |x: f64, y: f64| lens.project([x, y, ground]).unwrap();
+        for x in [-30.0, -12.5, 9.5, 30.0] {
+            let (c, base) = (rgb(&on, at(x, 0.0)), rgb(&off, at(x, 0.0)));
+            println!("x axis at {x}: {c:?} (grid off {base:?})");
+            assert!(c[0] > c[1] + 25 && c[0] > c[2] + 25, "red on the X axis at {x}: {c:?}");
+            assert!(c[0] > base[0] + 25);
+        }
+        for y in [-30.0, -9.5, 12.5, 30.0] {
+            let c = rgb(&on, at(0.0, y));
+            println!("y axis at {y}: {c:?}");
+            assert!(c[1] > c[0] + 20 && c[1] > c[2] + 20, "green on the Y axis at {y}: {c:?}");
+        }
+        for p in [at(5.5, 3.5), at(-7.5, 6.5)] {
+            let c = rgb(&on, p);
+            assert!((c[0] - c[1]).abs() < 8 && (c[1] - c[2]).abs() < 8, "plain grey ground off the axes: {c:?}");
+        }
+        // Grid off: no tint anywhere on the axes.
+        for p in [at(-12.5, 0.0), at(0.0, 12.5), at(0.0, 0.0)] {
+            let c = rgb(&off, p);
+            assert!((c[0] - c[1]).abs() < 8 && (c[1] - c[2]).abs() < 8, "no origin lines with Grid off: {c:?}");
+        }
+        // Bolder than a major grid line: how many pixels down a screen column, from the line's
+        // middle, differ from the ground with Grid off by at least half as much as the middle.
+        let width = |p: Pos2| {
+            let diff = |d: i32| {
+                let q = p + eframe::egui::vec2(0.0, d as f32);
+                let (a, b) = (rgb(&on, q), rgb(&off, q));
+                (0..3).map(|i| (a[i] - b[i]).abs()).max().unwrap()
+            };
+            let half = diff(0) / 2;
+            1 + (1..12).take_while(|&d| diff(d) > half).count() + (1..12).take_while(|&d| diff(-d) > half).count()
+        };
+        let (red, major) = (width(at(-20.0, 0.0)), width(at(-20.0, 16.0)));
+        println!("across the X axis {red} px; across the major line y = 16 {major} px");
+        assert!(red > major, "origin line bolder than a major line");
+
+        // A model at Position 0, 0 stands on the crossing and hides it: its pixels are the same
+        // with Grid on and off.
+        let mut shot = Shot::new(origin_scene(true));
+        crate::camera::frame_box(&mut shot.s, lo, hi, W as f64 / H as f64);
+        let lens2 = shot.lens();
+        assert_eq!(lens2.project([1.0, 2.0, 3.0]), lens.project([1.0, 2.0, 3.0]), "same view");
+        let on2 = shot.draw(None);
+        let file = shot.baker.file.clone();
+        let over = *crate::objects::children_at(&file, &[]).last().unwrap();
+        assert_eq!(crate::selection::world_position(&file, &[over], 0).map(|p| [p[0], p[1]]), Some([0, 0]));
+        let (blo, bhi) = magic_prism::scene::node_bounds(&file, 0)[&over];
+        assert_eq!((blo[0], bhi[0] + 1, blo[1], bhi[1] + 1), (-4, 4, -4, 4), "an even-sized model at Position 0, 0 is centred on the crossing");
+        shot.s.set("view.grid", json!(false));
+        let off2 = shot.draw(None);
+        shot.s.set("view.grid", json!(true));
+        let top = lens.project([0.0, 0.0, bhi[2] as f64 + 1.0]).unwrap();
+        assert_eq!(rgb(&on2, top), rgb(&off2, top), "the crossing is hidden under the model");
+        let mut px = on2.clone();
+        let p = world::model_placement(&file, &[over], 0).unwrap();
+        let (o, axes) = world::model_frame(&p.rotation, p.translation, file.models[p.model].size);
+        selected_now(&mut px, &lens, o, axes, None);
+        save("11-origin-under-a-model.png", &px);
+
+        // The selected turned models' centre axes, over white and over dark voxels (and one
+        // hovered, opaque).
+        let top = crate::objects::children_at(&file, &[]);
+        for (k, (name, hot)) in [("12-selected-white.png", None), ("13-selected-dark.png", None), ("14-selected-white-hover-x.png", Some(0))].into_iter().enumerate() {
+            let n = top[if k == 1 { 1 } else { 0 }];
+            let p = world::model_placement(&file, &[n], 0).unwrap();
+            assert_ne!(p.rotation, magic_prism::vox::IDENTITY);
+            let (o, axes) = world::model_frame(&p.rotation, p.translation, file.models[p.model].size);
+            let mut px = on2.clone();
+            for m in &top {
+                if *m != n {
+                    let (lo, hi) = magic_prism::scene::node_bounds(&file, 0)[m];
+                    faint(&mut px, &lens, lo, hi);
+                }
+            }
+            selected_now(&mut px, &lens, o, axes, hot);
+            save(name, &px);
+        }
     }
 
     /// A big scene: 64 models of 64 × 64 × 48, rolling solid hills, 12.6 million voxels.
