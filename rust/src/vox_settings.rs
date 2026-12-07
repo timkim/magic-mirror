@@ -219,6 +219,9 @@ enum Codec {
     Is(&'static str),
     /// The sky: "0" uniform, "1" atmosphere, "2" HDR image.
     Sky,
+    /// A number that is only there when it matters: no setting, no key (and the other way
+    /// round). Its text is "" when unset; saving "" takes the key out.
+    Opt,
 }
 
 struct Slot {
@@ -288,6 +291,8 @@ static SLOTS: &[Slot] = &[
     slot("rt.shadow", KEYS_ROBJ, "_shadow", Codec::Flag),
     slot("rt.antiAliasing", KEYS_ROBJ, "_aa", Codec::Flag),
     slot("rt.pixelated", KEYS_ROBJ, "_pixelated", Codec::Flag),
+    // The ground's height when it isn't the scene's lowest voxel (settings::GROUND_HEIGHT).
+    slot(crate::settings::GROUND_HEIGHT, KEYS_ROBJ, "_ground_z", Codec::Opt),
 ];
 
 /// A number the way MagicaVoxel writes one: up to six decimals, no trailing zeros.
@@ -323,6 +328,7 @@ fn slot_text(slot: &Slot, s: &crate::settings::Snapshot) -> String {
         Codec::Light => colour_text(c().map(|v| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })),
         Codec::Flag => flag(s.boolean(slot.setting, def.as_bool().unwrap_or(false))),
         Codec::Is(what) => flag(text() == what),
+        Codec::Opt => s.0.get(slot.setting).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).map(num_text).unwrap_or_default(),
         Codec::Sky => match text().as_str() {
             "uniform" => "0".into(),
             "hdr" => "2".into(),
@@ -380,6 +386,9 @@ fn put(d: &mut Dict, slot: &Slot, text: String) {
             parts[i] = text;
             d.insert(slot.key.into(), parts.join(" "));
         }
+        Codec::Opt if text.is_empty() => {
+            d.remove(slot.key);
+        }
         _ => {
             d.insert(slot.key.into(), text);
         }
@@ -412,6 +421,10 @@ pub fn settings_to_vox(file: &mut VoxFile, s: &crate::settings::Snapshot) -> boo
             }
         };
         put(&mut file.render_objects[at], slot, text.clone());
+        // Taking out the last key of Magic Mirror's own entry takes the entry out.
+        if file.render_objects[at].len() <= 1 && slot.kind == KEYS_ROBJ {
+            file.render_objects.remove(at);
+        }
     }
     !edits.is_empty()
 }
@@ -686,6 +699,7 @@ mod tests {
                 json!([0.2 + c[0] * 0.5, 0.9 - c[1] * 0.5, 0.35])
             }
             Flag => json!(!s.boolean(slot.setting, false)),
+            Opt => json!(s.num(slot.setting, 0.0).round() - 7.0),
             Is(what) => json!(if s.string(slot.setting, "") == what { "none" } else { what }),
             Sky => json!(match s.string(slot.setting, "").as_str() {
                 "uniform" => "atmosphere",
@@ -712,7 +726,8 @@ mod tests {
     #[test]
     fn slots_name_real_settings_and_magicavoxel_keys() {
         for (i, slot) in super::SLOTS.iter().enumerate() {
-            assert!(crate::setting_defs::def(slot.setting).is_some(), "{}", slot.setting);
+            // (An optional setting has no default, so `prism render --set` doesn't know it.)
+            assert!(crate::setting_defs::def(slot.setting).is_some() || matches!(slot.codec, super::Codec::Opt), "{}", slot.setting);
             if slot.kind != super::KEYS_ROBJ {
                 let keys = super::robj_key_order(slot.kind).unwrap_or_else(|| panic!("{}", slot.kind));
                 assert!(keys.iter().any(|(k, _)| *k == slot.key), "{} {}", slot.kind, slot.key);

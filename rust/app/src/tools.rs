@@ -17,7 +17,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Coordinates are integers and Z is up. A scene has models (voxel volumes, each up to 256 per axis) placed by objects (transforms). Several objects can share one model.
 - Voxel edits use the model's own coordinates: 0..size-1 on each axis. Colours are palette indices 1-255; colour 0 erases.
 - Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
-- To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (where the Model view's ground was when the scene was opened, 0 in a new scene; it doesn't move, and the user doesn't see what is below it). To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
+- To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (fixed where it was when the scene was opened, 0 in a new scene, and saved with the scene; moving things doesn't move it). Anything below it is still shown and editable in the Model view, but the render (render_preview, Save image, Render animation, the farm) leaves it out: a model half below the ground is cut off at it. To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
 - Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
@@ -103,7 +103,7 @@ pub fn added_box(size: [i32; 3], position: [i32; 3], ground: i32) -> Value {
     let mut v = json!({ "world_bounds": [lo, hi], "bottom_z": lo[2], "ground_height": ground });
     if lo[2] < ground {
         v["note"] = json!(format!(
-            "The model's bottom (z {}) is {} below the ground (z {ground}): position is the box's centre. To stand it on the ground, move it to z = {} (move_object, or set_object move_by [0, 0, {}]).",
+            "The model's bottom (z {}) is {} below the ground (z {ground}), and the render leaves out what is below the ground: position is the box's centre. To stand it on the ground, move it to z = {} (move_object, or set_object move_by [0, 0, {}]).",
             lo[2],
             ground - lo[2],
             ground + size[2] / 2,
@@ -627,6 +627,7 @@ impl MirrorApp {
             }
             "farm_status" => Ok(text(self.farm.status_value())),
             "render_on_farm" => {
+                self.sync_ground();
                 let end = self.timeline_end();
                 let s = self.scene.as_ref().unwrap();
                 let first = a["first_frame"].as_i64().unwrap_or(0) as i32;
@@ -852,6 +853,7 @@ impl MirrorApp {
             s.set("out.previewScale", json!(1.0));
             magic_prism::settings::output_size(&s)
         };
+        self.sync_ground();
         let f = magic_prism::settings::frame(&self.settings, self.ground());
         self.sync_lights();
         let (pw, ph, px) = preview_pixels(&mut self.renderer, &f, &magic_prism::settings::post(&self.settings), samples, full, max, (w, h));
@@ -913,7 +915,7 @@ pub struct SceneTools<'a> {
     pub settings: &'a mut magic_prism::settings::Snapshot,
     /// The frame shown.
     pub time: i32,
-    /// The Model view's ground height (Scene::ground).
+    /// The ground's height (Scene::ground), fixed while the scene is open.
     pub ground: i32,
 }
 
@@ -998,7 +1000,7 @@ impl SceneTools<'_> {
                 let name = a["name"].as_str().unwrap_or("model").to_string();
                 // add_model stands the model on `at`; position is its centre.
                 let at = [pos[0], pos[1], pos[2] - size[2] / 2];
-                // The Model view's ground (fixed while the scene is open).
+                // The ground (fixed while the scene is open).
                 let ground = self.ground;
                 self.with_graph(fx, |f| {
                     let n = objects::add_model(f, &[], size, at, time)?;
@@ -1239,7 +1241,7 @@ mod tests {
         fn new() -> Self {
             let bytes = support::write_vox(&support::SceneSpec { objects: vec![support::Obj { name: "seed", size: [2, 2, 2], voxels: vec![[0, 0, 0, 3]], ..Default::default() }], ..Default::default() });
             let baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
-            let ground = crate::world::opening_ground(&baker, false);
+            let ground = crate::world::opening_ground(&baker, false, &crate::schema::defaults());
             Bench { baker, editor: Editor::new(), settings: crate::schema::defaults(), time: 0, ground }
         }
 

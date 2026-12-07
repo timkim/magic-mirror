@@ -64,6 +64,7 @@ pub struct Lighting {
     pub fog_color: Vec3,
     pub fog_density: f64,
     pub fog_g: f64,
+    /// World z of the ground plane. With the ground on, nothing below it is rendered.
     pub ground_height: f64,
     /// How the present pass shows radiance (exposure, tone curve): see `post`.
     pub display: (f64, u32),
@@ -120,7 +121,23 @@ pub fn orbit_direction(yaw: f64, pitch: f64) -> Vec3 {
     [p.cos() * y.cos(), p.cos() * y.sin(), p.sin()]
 }
 
-pub fn frame(s: &Snapshot, ground_height: f64) -> Frame {
+/// The setting that fixes the ground's height (world z) for the scene: Magic Mirror keeps its
+/// ground where the scene opened, so a model moved down sinks into it instead of taking it along.
+/// Absent (every scene whose ground is where it always was), the ground is at `lowest`, the
+/// scene's lowest voxel over the animation.
+pub const GROUND_HEIGHT: &str = "ground.height";
+
+/// The ground's height: the `ground.height` setting if there is one, else `lowest` (the scene's
+/// lowest voxel over the animation, the grid's floor).
+pub fn ground_height(s: &Snapshot, lowest: f64) -> f64 {
+    s.0.get(GROUND_HEIGHT).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).unwrap_or(lowest)
+}
+
+/// The renderer's inputs for settings `s`. `lowest` is the scene's lowest voxel over the
+/// animation (the grid's floor), where the ground goes unless `ground.height` says otherwise
+/// (see `ground_height`). With the ground on, the path tracer leaves out every voxel below it.
+pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
+    let ground_height = ground_height(s, lowest);
     let target = s.vec("cam.target", [0.0; 3]);
     let dist = s.num("cam.distance", 100.0);
     let back = orbit_direction(s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0));

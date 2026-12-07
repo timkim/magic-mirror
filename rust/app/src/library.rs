@@ -410,10 +410,10 @@ impl MirrorApp {
 
     /// The height an asset of this size should stand on at (x, y): just above the highest voxel
     /// under the middle of its footprint (a 5 × 5 sample up to 4 voxels round the target, so a
-    /// tall neighbour at the footprint's edge doesn't lift it), or the bottom of the scene if
-    /// there's nothing there.
+    /// tall neighbour at the footprint's edge doesn't lift it), or the ground (fixed where the
+    /// scene opened) if there's nothing there.
     fn surface_under(&self, x: i32, y: i32, size: [i64; 3]) -> i32 {
-        let floor = self.ground() as i32;
+        let floor = self.model_ground() as i32;
         let Some(s) = &self.scene else { return floor };
         let g = &s.baker.grid;
         let half = [((size[0] / 2) as i32).min(4), ((size[1] / 2) as i32).min(4)];

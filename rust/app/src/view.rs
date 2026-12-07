@@ -285,8 +285,6 @@ impl MirrorApp {
         let ppp = ui.ctx().pixels_per_point();
         match self.view {
             View::Model => {
-                // What's below a fixed ground isn't drawn, so it can't be clicked either.
-                self.editor.ground_cut = self.ground_cut();
                 if !self.ring_input(ui, &response, &lens) && !self.light_input(ui, &response, &lens) && !self.cam_gizmo_input(ui, &response, &lens) {
                     self.edit_input(ui, &response, &lens);
                 }
@@ -954,8 +952,7 @@ impl MirrorApp {
                 let g = &scene.baker.grid;
                 let (lo, hi) = (g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1));
                 let at = |c: [i32; 3]| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize);
-                let cut = self.editor.ground_cut;
-                if let Some((cell, _)) = edit::march(o, d, lo, hi, |c| at(c) != 0 && crate::world::drawn_at(c[2], cut)) {
+                if let Some((cell, _)) = edit::march(o, d, lo, hi, |c| at(c) != 0) {
                     self.editor.color = at(cell);
                     self.editor.seal_palette();
                 }

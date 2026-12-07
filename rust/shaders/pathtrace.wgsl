@@ -19,7 +19,7 @@ struct Params {
   envSample: vec4u,   // x,y size of the sky sampling table; z 1 = importance sampling on
   fog: vec4f,         // rgb fog colour (scattering albedo); w extinction per voxel (0 = off)
   samp: vec4f,        // MagicaVoxel's Bounce settings: x diffuse, y specular, z scatter, w energy (0 = no limit)
-  flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below)
+  flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below); y: groundCut()
   display: vec4f,     // how the present pass shows radiance: x exposure, y tone curve (0 none, 1 ACES, 2 Reinhard)
 };
 
@@ -57,6 +57,10 @@ const FLAG_AA = 16u;          // anti-aliasing: jitter inside the pixel
 const FLAG_SHADOW = 32u;      // the sun casts shadows
 const FLAG_TR_SHADOW = 64u;   // see-through shadows: sunlight passes through glass, tinted
 fn flag(f: u32) -> bool { return (P.flags.x & f) != 0u; }
+// With the ground on, the ground's height in the grid (renderer.rs ground_cut): voxels below it
+// aren't there for the tracer (not seen, no shadows, no light, no media). 0 with the ground off
+// or at the scene's lowest voxel, and always in the Model view, which draws everything.
+fn groundCut() -> i32 { return i32(P.flags.y); }
 // Energy: indirect light (after the first bounce) is capped per sample, which keeps rare bright
 // paths from speckling the image.
 fn limitEnergy(v: vec3f, bounce: u32, energy: f32) -> vec3f {
@@ -163,8 +167,10 @@ fn brickVoxelAt(cell: vec3i) -> u32 {
 }
 fn traceBrick(ro: vec3f, rd: vec3f, inv: vec3f, bcell: vec3i, slot: u32, tStart: f32, tEnd: f32, n0: vec3f, inside: u32) -> Hit {
   var h: Hit; h.hit = false;
-  let lo = bcell * BRICK;
-  let hi = min(lo + vec3i(BRICK), vec3i(P.dims.xyz)) - vec3i(1);
+  let base = bcell * BRICK;
+  // Not below the ground cut (see groundCut).
+  let lo = max(base, vec3i(0, 0, groundCut()));
+  let hi = min(base + vec3i(BRICK), vec3i(P.dims.xyz)) - vec3i(1);
   let stepf = sign(rd);
   let st = vec3i(stepf);
   var v = clamp(vec3i(floor(ro + rd * tStart)), lo, hi);
@@ -174,7 +180,7 @@ fn traceBrick(ro: vec3f, rd: vec3f, inv: vec3f, bcell: vec3i, slot: u32, tStart:
   var n = n0;
   for (var i = 0; i < 32; i++) {
     if (any(v < lo) || any(v > hi) || t > tEnd) { break; }
-    let id = brickVoxel(slot, v - lo);
+    let id = brickVoxel(slot, v - base);
     if (id != inside) { h.hit = true; h.t = t; h.n = n; h.id = id; return h; }
     if (tNext.x < tNext.y && tNext.x < tNext.z) { v.x += st.x; t = tNext.x; tNext.x += tDelta.x; n = vec3f(-stepf.x, 0.0, 0.0); }
     else if (tNext.y < tNext.z) { v.y += st.y; t = tNext.y; tNext.y += tDelta.y; n = vec3f(0.0, -stepf.y, 0.0); }
@@ -187,7 +193,8 @@ fn traceBrick(ro: vec3f, rd: vec3f, inv: vec3f, bcell: vec3i, slot: u32, tStart:
 fn traceGrid(ro: vec3f, rd: vec3f, tLimit: f32, inside: u32) -> Hit {
   let dims = vec3f(P.dims.xyz);
   let inv = safeInv(rd);
-  let ta = (vec3f(0.0) - ro) * inv;
+  // The grid's box, from the ground cut up (see groundCut).
+  let ta = (vec3f(0.0, 0.0, f32(groundCut())) - ro) * inv;
   let tb = (dims - ro) * inv;
   let tmin3 = min(ta, tb);
   let tmax3 = max(ta, tb);

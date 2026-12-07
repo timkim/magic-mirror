@@ -194,9 +194,10 @@ impl Farm {
         (self.first, self.last, self.samples) = (f, l, sm);
     }
 
-    fn send(&mut self, scene: &JobScene) {
-        let base = self.base();
-        let spec = json!({
+    /// The job as the coordinator gets it: the frames and samples, and the render settings as
+    /// they are (the ground's height among them, when it isn't the scene's lowest voxel).
+    fn job_spec(&self, scene: &JobScene) -> Value {
+        json!({
             "name": scene.name,
             "firstFrame": self.first,
             "lastFrame": self.last.max(self.first),
@@ -205,7 +206,12 @@ impl Farm {
             "scale": 1.0,
             "settings": Value::Object(scene.settings.0.clone()),
             "hasHdr": scene.hdr.is_some(),
-        });
+        })
+    }
+
+    fn send(&mut self, scene: &JobScene) {
+        let base = self.base();
+        let spec = self.job_spec(scene);
         let vox = scene.vox.to_vec();
         let hdr = scene.hdr.map(|h| h.to_vec());
         let (tx, rx) = channel();
@@ -451,5 +457,21 @@ mod tests {
         assert_eq!(worker_row(&json!({ "name": "pc-e", "online": true })), ("pc-e".to_string(), "The coordinator doesn't check versions".to_string(), false));
         let line = out_of_sync_text(&magic_prism::farm::OutOfSync { prism: "9.9.9".into(), render: "x".into() });
         assert!(line.contains("the farm has prism 9.9.9") && line.contains(magic_prism::version::PRISM));
+    }
+
+    /// The job carries the fixed ground (`ground.height`) when the scene has one, so workers,
+    /// which bake the .vox afresh, put the ground where the app has it; without one, none.
+    #[test]
+    fn the_job_carries_the_ground() {
+        let farm = Farm::new();
+        let mut settings = crate::schema::defaults();
+        let job = |s: &Snapshot| farm.job_spec(&JobScene { name: "a.vox", vox: &[], settings: s, last_frame: 0, hdr: None });
+        assert!(job(&settings)["settings"].get("ground.height").is_none());
+        crate::world::put_ground_setting(&mut settings, 0, -6);
+        let spec = job(&settings);
+        assert_eq!(spec["settings"]["ground.height"], json!(0));
+        // What a worker makes of it: the ground at 0, not at the scene's lowest voxel.
+        let worker = Snapshot(spec["settings"].as_object().unwrap().clone());
+        assert_eq!(magic_prism::settings::frame(&worker, -6.0).lighting.ground_height, 0.0);
     }
 }

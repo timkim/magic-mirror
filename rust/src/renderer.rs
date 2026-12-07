@@ -61,6 +61,12 @@ pub struct Renderer {
     env_sample: [u32; 2],
     /// Glowing voxels the tracer aims at (Grid::lamps), and the material table they were found with.
     lamps: wgpu::Buffer,
+    /// The grid's glowing voxels with an open face and their powers (Grid::lamp_cells), so the
+    /// lamp list can be made again without them below the ground when the ground moves.
+    lamp_cells: (Vec<[f32; 3]>, Vec<f32>),
+    /// Grid z below which the path tracer leaves voxels out (`ground_cut`); the lamp list was
+    /// made for it.
+    cut: u32,
     /// Magic Mirror's lights (lights::pack), appended to the lamp list.
     lights: Vec<f32>,
     material_table: Vec<f32>,
@@ -249,6 +255,8 @@ impl Renderer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             }),
             material_table: vec![],
+            lamp_cells: (vec![], vec![]),
+            cut: 0,
             device,
             queue,
             adapter_name,
@@ -411,7 +419,16 @@ impl Renderer {
         if self.material_table.len() < 256 * 16 {
             return;
         }
-        let mut data = grid.lamps(&self.material_table);
+        self.lamp_cells = grid.lamp_cells(&self.material_table);
+        self.upload_lamps();
+    }
+
+    /// The lamp list for the grid's lamps at or above the cut, and the lights, to the GPU.
+    fn upload_lamps(&mut self) {
+        if self.material_table.len() < 256 * 16 {
+            return;
+        }
+        let mut data = crate::scene::lamp_list(&self.lamp_cells.0, &self.lamp_cells.1, self.cut);
         if !self.lights.is_empty() {
             data[3] = (data.len() / 4) as f32;
             data.extend_from_slice(&self.lights);
@@ -516,7 +533,8 @@ impl Renderer {
         self.samples = 0;
     }
 
-    fn params_bytes(&self, f: &Frame, size: [u32; 2]) -> Vec<u8> {
+    /// `cut`: the grid z below which the tracer leaves voxels out (0 for none; see `ground_cut`).
+    fn params_bytes(&self, f: &Frame, size: [u32; 2], cut: u32) -> Vec<u8> {
         let c = &f.camera;
         let l = &f.lighting;
         let mut fv = [0f32; 84];
@@ -551,7 +569,7 @@ impl Renderer {
         u(&mut bytes, 40, [d[0] as u32, d[1] as u32, d[2] as u32, self.samples]);
         u(&mut bytes, 44, [size[0], size[1], f.max_bounces, 1]);
         u(&mut bytes, 64, [self.env_sample[0], self.env_sample[1], if self.env_sample[0] > 0 { 1 } else { 0 }, 0]);
-        u(&mut bytes, 76, [sm.flags, 0, 0, 0]);
+        u(&mut bytes, 76, [sm.flags, cut, 0, 0]);
         bytes
     }
 
@@ -575,9 +593,16 @@ impl Renderer {
 
     /// Trace `count` samples per pixel. Each sample is its own submission so its uniforms land in order.
     pub fn trace(&mut self, frame: &Frame, count: u32) {
+        // With the ground on, nothing below it is rendered: no voxel, shadow, light or medium.
+        let cut = ground_cut(&frame.lighting, self.grid_origin[2], self.grid_dims[2]);
+        if cut != self.cut {
+            self.cut = cut;
+            self.upload_lamps();
+            self.samples = 0;
+        }
         let group = self.trace_group();
         for _ in 0..count {
-            self.queue.write_buffer(&self.params, 0, &self.params_bytes(frame, [self.width, self.height]));
+            self.queue.write_buffer(&self.params, 0, &self.params_bytes(frame, [self.width, self.height], cut));
             let mut enc = self.device.create_command_encoder(&Default::default());
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
@@ -882,7 +907,8 @@ impl Renderer {
             self.resize_model(self.width.max(1), self.height.max(1));
         }
         let (w, h) = (self.model_width, self.model_height);
-        self.queue.write_buffer(&self.preview_params, 0, &self.params_bytes(frame, [w, h]));
+        // The Model view draws everything, below the ground too.
+        self.queue.write_buffer(&self.preview_params, 0, &self.params_bytes(frame, [w, h], 0));
         let mut f = [0f32; 8];
         if let Some((lo, hi)) = focus {
             f[..3].copy_from_slice(&lo);
@@ -951,6 +977,17 @@ impl Renderer {
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
     }
+}
+
+/// The grid z below which the path tracer leaves every voxel out (`flags.y` in pathtrace.wgsl):
+/// with the ground on, the ground's height in the grid (cells wholly below the plane go; a cell
+/// the plane cuts through stays), 0 to `dims_z`; with the ground off, 0 (nothing is left out).
+/// A scene whose ground is its lowest voxel (no `ground.height` setting) gets 0: unchanged.
+pub fn ground_cut(l: &crate::settings::Lighting, origin_z: i32, dims_z: usize) -> u32 {
+    if l.ground.is_none() || !l.ground_height.is_finite() {
+        return 0;
+    }
+    (l.ground_height - origin_z as f64).floor().clamp(0.0, dims_z as f64) as u32
 }
 
 /// An RGBA8 texture the present pass draws into; it can be read back, or viewed as sRGB by the UI.

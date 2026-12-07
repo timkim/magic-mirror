@@ -47,39 +47,42 @@ pub fn pick(solid: Option<(Option<i32>, f64)>, boxes: &[(i32, f64, f64)]) -> Opt
     }
 }
 
-/// The part of a ray (from `o` along `d`) at or above the ground at height `ground`, as (from,
-/// to) along the ray; None when it is all below. With no ground (Ground off), the whole ray.
-pub fn above_ground(o: [f64; 3], d: [f64; 3], ground: Option<i32>) -> Option<(f64, f64)> {
-    let Some(g) = ground.map(|g| g as f64) else { return Some((0.0, f64::INFINITY)) };
-    if d[2].abs() < 1e-12 {
-        return (o[2] >= g).then_some((0.0, f64::INFINITY));
-    }
-    let t = (g - o[2]) / d[2];
-    match (o[2] >= g, d[2] > 0.0) {
-        (true, true) => Some((0.0, f64::INFINITY)),
-        (true, false) => Some((0.0, t)),
-        (false, true) => Some((t, f64::INFINITY)),
-        (false, false) => None,
+/// The ground height for a scene just opened (both views): the file's saved ground
+/// (`ground.height`, from `settings`) if it has one; otherwise z = 0 for a new scene, and for a
+/// file where the ground has always been drawn for it (its lowest voxel over the animation, the
+/// grid's floor). It stays there for as long as the scene is open: moving, editing, adding,
+/// animating, undo and redo don't move it. When it isn't the scene's lowest voxel it is saved
+/// with the scene (see `ground_setting`).
+pub fn opening_ground(baker: &magic_prism::scene::SceneBaker, untitled: bool, settings: &magic_prism::settings::Snapshot) -> i32 {
+    match settings.0.get(magic_prism::settings::GROUND_HEIGHT).and_then(|v| v.as_f64()).filter(|v| v.is_finite()) {
+        Some(z) => z.round() as i32,
+        None if untitled => 0,
+        None => baker.grid.origin[2],
     }
 }
 
-/// Whether a world cell at height `z` is drawn in the Model view: with Ground on (`ground` the
-/// ground's height), only at or above the ground; with Ground off, always. Picking uses the same
-/// rule, so a voxel that isn't drawn can't be clicked.
-pub fn drawn_at(z: i32, ground: Option<i32>) -> bool {
-    ground.is_none_or(|g| z >= g)
+/// The `ground.height` setting for a fixed ground at `ground` in a scene whose lowest voxel (the
+/// grid's floor) is `lowest`: only when they differ (a model moved down into the ground, or the
+/// lowest one up off it). None, when the ground is where it would be anyway: then the scene has
+/// no entry, renders and saves exactly as before.
+pub fn ground_setting(ground: i32, lowest: i32) -> Option<i32> {
+    (ground != lowest).then_some(ground)
 }
 
-/// The Model view's ground height for a scene just opened: z = 0 for a new scene, otherwise
-/// where the ground has always been drawn for the file (its lowest voxel over the animation,
-/// the grid's floor). It stays there for as long as the scene is open: moving, editing, adding,
-/// animating, undo and redo don't move it. It is the view's, never saved in the file.
-pub fn opening_ground(baker: &magic_prism::scene::SceneBaker, untitled: bool) -> i32 {
-    if untitled {
-        0
-    } else {
-        baker.grid.origin[2]
+/// Set or take out `ground.height` in `s` as `ground_setting` says; true if it changed.
+pub fn put_ground_setting(s: &mut magic_prism::settings::Snapshot, ground: i32, lowest: i32) -> bool {
+    let want = ground_setting(ground, lowest);
+    let key = magic_prism::settings::GROUND_HEIGHT;
+    if s.0.get(key).and_then(|v| v.as_f64()) == want.map(|z| z as f64) {
+        return false;
     }
+    match want {
+        Some(z) => s.set(key, serde_json::json!(z)),
+        None => {
+            s.0.remove(key);
+        }
+    }
+    true
 }
 
 /// A scene as it opens (new, launched or from a file): nothing being edited, at the top level
@@ -253,6 +256,18 @@ pub fn frames_shown(s: &magic_prism::settings::Snapshot, editing: bool) -> bool 
 }
 
 impl crate::app::MirrorApp {
+    /// Keep the `ground.height` setting in step with the fixed ground (Scene::ground) and the
+    /// scene's lowest voxel, so the Render view, Save image, Render animation, the farm's job
+    /// and a save all put the ground where the Model view has it (see `ground_setting`). Cheap:
+    /// called every frame and before those.
+    pub fn sync_ground(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let (ground, lowest) = (s.ground, s.baker.grid.origin[2]);
+        if put_ground_setting(&mut self.settings, ground, lowest) {
+            self.changed();
+        }
+    }
+
     /// Where the New model buttons put a model of `size` (add_model's `at`): see
     /// `new_model_spot`. The ground is the Model view's (fixed when the scene opened; 0 in a new
     /// scene).
@@ -275,6 +290,7 @@ mod tests {
     use crate::edit::Editor;
     use magic_prism::scene::{bounds, transform_voxel, SceneBaker};
     use magic_prism::vox;
+    use magic_prism::settings::Snapshot;
 
     fn empty() -> VoxFile {
         vox::parse(&magic_prism::vox_write::write_new(&magic_prism::vox_write::NewScene::default())).unwrap()
@@ -340,19 +356,6 @@ mod tests {
         assert_eq!(pick(Some((None, 10.0)), &[(3, 2.0, 4.0)]), None);
     }
 
-    #[test]
-    fn the_part_of_a_ray_above_the_ground() {
-        let down = [0.0, 0.0, -1.0];
-        assert_eq!(above_ground([0.0, 0.0, 10.0], down, Some(4)), Some((0.0, 6.0)));
-        assert_eq!(above_ground([0.0, 0.0, 10.0], down, None), Some((0.0, f64::INFINITY)));
-        assert_eq!(above_ground([0.0, 0.0, -10.0], down, Some(0)), None, "below the ground, looking down");
-        assert_eq!(above_ground([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], Some(0)), Some((10.0, f64::INFINITY)), "from below, looking up");
-        assert_eq!(above_ground([0.0, 0.0, -0.5], [1.0, 0.0, 0.0], Some(0)), None, "level, under the ground");
-        assert_eq!(above_ground([0.0, 0.0, 0.5], [1.0, 0.0, 0.0], Some(0)), Some((0.0, f64::INFINITY)));
-        // The ground's own row of cells is above it; the one under it is not.
-        assert!(drawn_at(0, Some(0)) && !drawn_at(-1, Some(0)) && drawn_at(-1, None) && drawn_at(-100, None));
-    }
-
     /// A pond like Tim's pond_lights.vox: a big flat glass "water" model with many sparse models
     /// standing on it whose boxes overlap each other and cover most of the water, a wide canopy
     /// (a ring of voxels round a big box) above, a hidden model and one on a locked layer. Every
@@ -402,7 +405,6 @@ mod tests {
         let baker = SceneBaker::new(file, 0).unwrap();
         let mut ed = Editor::new();
         ed.locked_layers.insert(layer);
-        ed.ground_cut = Some(0);
 
         // What is drawn: every placed voxel in the world, the later placement over the earlier
         // (as the grid is baked); hidden ones aren't placed.
@@ -470,11 +472,12 @@ mod tests {
         crate::objects::children_at(file, &[])
     }
 
-    /// With Ground on, a model moved below the ground can't be clicked where it is under the
-    /// ground (it isn't drawn there), by voxel or box; the part above still can. With Ground off,
-    /// all of it, as before.
+    /// A model moved below the ground is drawn in the Model view (darker below the ground), so
+    /// it is picked, hit by the edit cursor and Alt+clicked like any other: by its buried voxels
+    /// from the side or from below, and from above through the ground. (0.15.2 hid and refused
+    /// them; the Render view is where they are left out.)
     #[test]
-    fn below_the_ground_is_not_picked_with_ground_on() {
+    fn below_the_ground_is_drawn_and_picked() {
         let mut file = empty();
         let base = crate::objects::add_model(&mut file, &[], [4, 4, 4], [40, 0, 0], 0).unwrap();
         let m = file.models.len() - 1;
@@ -489,51 +492,47 @@ mod tests {
         let baker = SceneBaker::new(file, 0).unwrap();
         let mut ed = Editor::new();
         let (down, side) = ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
-        for cut in [Some(0), None] {
-            ed.ground_cut = cut;
-            // From above: the half-sunk one's top, above the ground: picked either way.
-            assert_eq!(ed.pick_object(&baker, [0.5, 0.5, 50.0], down), Some(half));
-            // Sideways through its buried half (z -2.5), from far off.
-            let buried = ed.pick_object(&baker, [-100.0, 0.5, -2.5], side);
-            // Down onto the fully sunk one.
-            let deep = ed.pick_object(&baker, [-29.5, 0.5, 50.0], down);
-            // Up from under the ground at the half-sunk one: its buried voxels aren't there.
-            let from_below = ed.pick_object(&baker, [0.5, 0.5, -50.0], [0.0, 0.0, 1.0]);
-            if cut.is_some() {
-                assert_eq!((buried, deep, from_below), (None, None, Some(half)), "Ground on");
-            } else {
-                assert_eq!((buried, deep, from_below), (Some(half), Some(sunk), Some(half)), "Ground off");
-            }
-            // The model standing on the ground is picked either way.
-            assert_eq!(ed.pick_object(&baker, [41.5, 0.5, 50.0], down), Some(base));
-        }
-        // Editing the half-sunk model: the pointer finds its voxels above the ground only.
-        ed.ground_cut = Some(0);
+        assert_eq!(ed.pick_object(&baker, [0.5, 0.5, 50.0], down), Some(half), "its top, above the ground");
+        assert_eq!(ed.pick_object(&baker, [-100.0, 0.5, -2.5], side), Some(half), "sideways through its buried half");
+        assert_eq!(ed.pick_object(&baker, [-29.5, 0.5, 50.0], down), Some(sunk), "down through the ground onto the sunk one");
+        assert_eq!(ed.pick_object(&baker, [0.5, 0.5, -50.0], [0.0, 0.0, 1.0]), Some(half), "from below");
+        assert_eq!(ed.pick_object(&baker, [41.5, 0.5, 50.0], down), Some(base));
+        // Editing the half-sunk model: the pointer finds its voxels below the ground too.
         ed.select_only(Some(half));
         ed.enter(&baker, half);
-        assert!(ed.target(&baker, [-100.0, 0.5, -2.5], side).is_none(), "under the ground: not drawn, not hit");
-        let t = ed.target(&baker, [-100.0, 0.5, 2.5], side).expect("above the ground");
-        assert_eq!(t.hit[0], 0);
-        ed.ground_cut = None;
-        assert!(ed.target(&baker, [-100.0, 0.5, -2.5], side).is_some(), "Ground off: hit");
+        let t = ed.target(&baker, [-100.0, 0.5, -2.5], side).expect("under the ground: drawn, so hit");
+        assert_eq!((t.hit[0], t.hit[2]), (0, 2), "the buried voxel at world z -3");
+        assert!(ed.target(&baker, [-100.0, 0.5, 2.5], side).is_some(), "above the ground");
+        // And Alt+click's colour pick (view.rs) walks the grid the same way: the sunk model's
+        // colour is found under the ground.
+        let g = &baker.grid;
+        let (lo, hi) = (g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1));
+        let at = |c: [i32; 3]| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize);
+        let (cell, _) = crate::edit::march([-29.5, 0.5, 50.0], down, lo, hi, |c| at(c) != 0).unwrap();
+        assert_eq!(at(cell), 3);
     }
 
-    /// The Model view's ground is fixed when the scene opens: z 0 for a new scene, the grid's
-    /// floor for a file (where it was always drawn). Moving a model down, editing below the
-    /// ground and undo grow and shrink the scene's grid, but the ground, and so where new models
-    /// go and what is cut, stay where they opened.
+    /// The ground is fixed when the scene opens: z 0 for a new scene, the grid's floor for a
+    /// file (where it was always drawn), or the file's saved ground. Moving a model down,
+    /// editing below the ground and undo grow and shrink the scene's grid, but the ground, and so
+    /// where new models go, stays where it opened. The moved model can still be clicked.
     #[test]
     fn the_ground_stays_where_the_scene_opened() {
+        let defaults = crate::schema::defaults();
         let new = SceneBaker::new(vox::parse(&magic_prism::vox_write::new_scene()).unwrap(), 0).unwrap();
-        assert_eq!(opening_ground(&new, true), 0);
+        assert_eq!(opening_ground(&new, true, &defaults), 0);
         // A file standing at z 4.
         let mut file = empty();
         let n = crate::objects::add_model(&mut file, &[], [4, 4, 4], [0, 0, 4], 0).unwrap();
         let m = file.models.len() - 1;
         file.models[m].voxels = vec![[0, 0, 0, 1], [3, 3, 3, 1]];
         let mut baker = SceneBaker::new(file, 0).unwrap();
-        let ground = opening_ground(&baker, false);
+        let ground = opening_ground(&baker, false, &defaults);
         assert_eq!(ground, 4, "where the ground has always been drawn for it");
+        let mut saved = crate::schema::defaults();
+        saved.set("ground.height", serde_json::json!(-3));
+        assert_eq!(opening_ground(&baker, false, &saved), -3, "a saved ground wins");
+        assert_eq!(opening_ground(&new, true, &saved), -3);
         let mut ed = Editor::new();
         // Drag it 10 down (as the view's move does: translate, then one undo step).
         let snap = ed.snapshot(&baker.file);
@@ -543,13 +542,12 @@ mod tests {
             baker = baker.rebuild_all().unwrap();
         }
         assert_eq!(baker.grid.origin[2], -6, "the scene's lowest z (the old ground) went down");
-        assert_eq!(opening_ground(&baker, false), -6);
+        assert_eq!(ground_setting(ground, baker.grid.origin[2]), Some(4), "so the ground is saved");
         // The ground the app keeps is the one it opened with: a new model still stands on it,
-        // and the moved model is now under it.
+        // and the moved model, now under it, is still picked.
         assert_eq!(new_model_spot([20.0, 20.0], ground, [4, 4, 4], &[])[2], 4);
-        let mut cut = Editor::new();
-        cut.ground_cut = Some(ground);
-        assert_eq!(cut.pick_object(&baker, [0.5, 0.5, 50.0], [0.0, 0.0, -1.0]), None, "under the ground now");
+        let picker = Editor::new();
+        assert_eq!(picker.pick_object(&baker, [0.5, 0.5, 50.0], [0.0, 0.0, -1.0]), Some(n), "under the ground, still picked");
         // Editing a voxel further below and undoing it all leaves the ground alone too.
         let (boxes, k) = ed.set_cells(&mut baker, m, &[([1, 1, 0], 2)]);
         assert_eq!(k, 1);
@@ -560,27 +558,78 @@ mod tests {
             baker = baker.rebuild_all().unwrap();
         }
         assert_eq!(magic_prism::scene::node_bounds(&baker.file, 0)[&n].0[2], 4, "back where it was");
-        assert_eq!(cut.pick_object(&baker, [0.5, 0.5, 50.0], [0.0, 0.0, -1.0]), Some(n));
+        assert_eq!(ground_setting(ground, baker.grid.origin[2]), None, "back on the ground: nothing to save");
+        assert_eq!(picker.pick_object(&baker, [0.5, 0.5, 50.0], [0.0, 0.0, -1.0]), Some(n));
     }
 
-    /// The ground is the view's: knowing it, cutting at it or switching Ground changes nothing
-    /// that is saved, and nothing that marks the scene unsaved.
+    /// The ground travels with the scene only when it matters: a scene whose ground is its
+    /// lowest voxel has no `ground.height`, so opening it, switching the view's Ground or
+    /// picking change nothing that is saved (byte for byte) or that marks it unsaved. Sinking a
+    /// model sets it (one change to save), saving writes it into Magic Mirror's own rOBJ and
+    /// reopening the file brings the same ground back; raising it again takes it out.
     #[test]
-    fn the_ground_is_not_saved_and_does_not_mark_the_scene_unsaved() {
+    fn the_ground_is_saved_only_when_it_is_not_the_lowest_voxel() {
+        use magic_prism::vox_settings::{settings_fingerprint, settings_from_vox, settings_to_vox};
         let bytes = magic_prism::vox_write::new_scene();
-        let baker = SceneBaker::new(vox::parse(&bytes).unwrap(), 0).unwrap();
+        let mut baker = SceneBaker::new(vox::parse(&bytes).unwrap(), 0).unwrap();
         let mut s = crate::schema::defaults();
-        let look = magic_prism::vox_settings::settings_fingerprint(&s);
+        for (k, v) in settings_from_vox(&baker.file) {
+            s.set(&k, v);
+        }
+        let ground = opening_ground(&baker, true, &s);
+        assert_eq!((ground, baker.grid.origin[2]), (0, 0), "a new scene stands on z 0");
+        assert!(!put_ground_setting(&mut s, ground, baker.grid.origin[2]), "opening sets nothing");
+        let look = settings_fingerprint(&s);
         let mut ed = Editor::new();
         open_in_world(&mut ed, &baker, true);
-        ed.ground_cut = Some(opening_ground(&baker, true));
         let _ = ed.pick_object(&baker, [0.5, 0.5, 80.0], [0.0, 0.0, -1.0]);
-        s.set("view.ground", serde_json::json!(false));
-        assert_eq!(model_view_bits(&s, false) & 2, 2);
-        assert_eq!(magic_prism::vox_settings::settings_fingerprint(&s), look, "Ground is a view switch");
+        let mut view = Snapshot(s.0.clone());
+        view.set("view.ground", serde_json::json!(false));
+        assert_eq!(model_view_bits(&view, false) & 2, 2);
+        assert_eq!(settings_fingerprint(&view), look, "Ground in the toolbar is a view switch");
         assert!(ed.changed_models.is_empty() && !ed.changed_graph && !ed.can_undo());
-        let saved = magic_prism::vox_write::save(&bytes, &baker.file, &magic_prism::vox_write::Changes::default());
+        let mut file = baker.file.clone();
+        assert!(!settings_to_vox(&mut file, &s));
+        let saved = magic_prism::vox_write::save(&bytes, &file, &magic_prism::vox_write::Changes::default());
         assert!(saved == bytes, "nothing to write");
+
+        // Sink the model 6 into the ground.
+        let n = ed.selected.unwrap();
+        let snap = ed.snapshot(&baker.file);
+        crate::objects::translate(&mut baker.file, &[n], [0, 0, -6], 0);
+        ed.commit_graph(snap, &baker.file);
+        if baker.reposition().is_none() {
+            baker = baker.rebuild_all().unwrap();
+        }
+        assert!(put_ground_setting(&mut s, ground, baker.grid.origin[2]));
+        assert_eq!(s.0.get("ground.height"), Some(&serde_json::json!(0)));
+        assert!(!put_ground_setting(&mut s, ground, baker.grid.origin[2]), "once");
+        assert!(settings_fingerprint(&s) != look, "a setting to save, as well as the move");
+        assert_eq!(magic_prism::vox_settings::fingerprint_changes(&look, &settings_fingerprint(&s)), vec!["ground.height"]);
+        // The Render view and every render: the ground at 0, not at the lowest voxel (-6).
+        assert_eq!(magic_prism::settings::frame(&s, baker.grid.origin[2] as f64).lighting.ground_height, 0.0);
+        // Save and reopen.
+        let mut file = baker.file.clone();
+        assert!(settings_to_vox(&mut file, &s));
+        let changes = magic_prism::vox_write::Changes { render_objects: true, graph: true, ..Default::default() };
+        let saved = magic_prism::vox_write::save(&bytes, &file, &changes);
+        let back = vox::parse(&saved).unwrap();
+        assert_eq!(back.render_object("_magic_mirror").and_then(|d| d.get("_ground_z")).map(String::as_str), Some("0"));
+        let reopened = SceneBaker::new(back, 0).unwrap();
+        let mut s2 = crate::schema::defaults();
+        for (k, v) in settings_from_vox(&reopened.file) {
+            s2.set(&k, v);
+        }
+        assert_eq!(reopened.grid.origin[2], -6);
+        assert_eq!(opening_ground(&reopened, false, &s2), 0, "the same ground");
+        assert!(!put_ground_setting(&mut s2, 0, reopened.grid.origin[2]), "opening it changes nothing");
+        assert_eq!(settings_fingerprint(&s2), settings_fingerprint(&s), "not unsaved after opening");
+        // Raise it back up: the setting goes, and saving takes the key (and the empty entry) out.
+        let mut f2 = reopened.file.clone();
+        assert!(put_ground_setting(&mut s2, 0, 0));
+        assert!(s2.0.get("ground.height").is_none());
+        assert!(settings_to_vox(&mut f2, &s2));
+        assert!(f2.render_object("_magic_mirror").is_none());
     }
 
     /// A new scene (New, or the app's launch) and an opened file start in the world view:
@@ -604,14 +653,14 @@ mod tests {
         assert!(ed.editing.is_none() && ed.focus.is_empty() && ed.selected.is_none());
     }
 
-    /// The Model view shader (with the ground cut) is valid WGSL.
+    /// The Model view shader is valid WGSL, and draws voxels below the ground (no cut of its own).
     #[test]
     fn the_model_view_shader_is_valid() {
         use eframe::wgpu::naga;
         let src = magic_prism::renderer::shader_sources().into_iter().find(|(n, _)| *n == "preview").unwrap().1;
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(src.contains("fn groundCut()"));
+        assert!(src.contains("BELOW_GROUND") && !src.contains("fn traceShown(ro: vec3f, rd: vec3f, tLimit: f32) -> Hit {\n  var none"));
     }
 
     /// The editor's pick in a real scene: an empty model is picked anywhere in its grown box, a
