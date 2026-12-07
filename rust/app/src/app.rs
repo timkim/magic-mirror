@@ -1163,16 +1163,16 @@ impl MirrorApp {
         if self.editor.editing.is_some() {
             return;
         }
-        let t = self.settings.vec("cam.target", [0.0; 3]);
-        let ground = self.ground() as i32;
-        let at = [t[0].round() as i32, t[1].round() as i32, ground];
         let time = self.time;
         let size = self.sel_ui.new_size.map(|v| v.clamp(1, 256));
+        // On the ground where the view looks, beside anything already there (world.rs).
+        let at = self.new_model_place(size);
         self.with_graph(true, |f, _, focus| crate::objects::add_model(f, focus, size, at, time));
-        // Straight into editing it.
+        // Straight into editing it (selected, one undo step with the add).
         if let (Some(n), Some(s)) = (self.editor.selected, &self.scene) {
             self.editor.enter(&s.baker, n);
         }
+        self.model_dirty = true;
         self.say(format!("New {} × {} × {} model: build on its floor", size[0], size[1], size[2]));
     }
 

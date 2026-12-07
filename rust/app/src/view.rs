@@ -70,6 +70,20 @@ impl Lens {
         self.cube(painter, lo.map(|v| v as f64), hi.map(|v| v as f64 + 1.0), stroke);
     }
 
+    /// An object's box when it isn't selected (Frame): a thin light line over a soft dark one,
+    /// so it reads on dark and white voxels and over the ground grid. Boxes off screen or only a
+    /// few pixels across are skipped.
+    fn faint_cells(&self, painter: &egui::Painter, lo: [i32; 3], hi: [i32; 3]) {
+        let (a, b) = (lo.map(|v| v as f64), hi.map(|v| v as f64 + 1.0));
+        let pts: Vec<Pos2> = (0..8).filter_map(|i| self.project([if i & 1 == 0 { a[0] } else { b[0] }, if i & 2 == 0 { a[1] } else { b[1] }, if i & 4 == 0 { a[2] } else { b[2] }])).collect();
+        let Some(r) = (!pts.is_empty()).then(|| Rect::from_points(&pts)) else { return };
+        if !r.intersects(self.rect) || r.width().max(r.height()) < 4.0 {
+            return;
+        }
+        self.cube(painter, a, b, Stroke::new(2.5, Color32::from_black_alpha(70)));
+        self.cube(painter, a, b, Stroke::new(1.0, Color32::from_white_alpha(90)));
+    }
+
     /// The editing cursor: a red outline on one face (four world corners, in order), over a thin
     /// dark edge so it shows on any voxel colour.
     fn face_mark(&self, painter: &egui::Painter, quad: [[f64; 3]; 4]) {
@@ -81,16 +95,19 @@ impl Lens {
     }
 }
 
-/// The move arrows' length on screen, in points.
-const ARROW: f32 = 72.0;
+/// The shortest a move handle is on screen, in points.
+const ARROW_MIN: f32 = 28.0;
 const AXIS_COLOURS: [Color32; 3] = [Color32::from_rgb(0xe8, 0x4a, 0x4a), Color32::from_rgb(0x5c, 0xc8, 0x5c), Color32::from_rgb(0x4a, 0x84, 0xf0)];
 
-/// One move arrow: its world axis, where it starts and ends on screen, and screen points per voxel along it.
+/// One move handle: the selected object's X, Y or Z edge. Its world axis (what dragging it moves
+/// along), where it starts and ends on screen, screen points per voxel along that world axis, and
+/// which of the object's own axes it is (its colour).
 struct Arrow {
     axis: usize,
     from: Pos2,
     to: Pos2,
     per_voxel: egui::Vec2,
+    colour: usize,
 }
 
 impl Arrow {
@@ -247,8 +264,7 @@ impl MirrorApp {
                 self.update_selection_highlight();
                 if self.model_dirty {
                     let focus = self.focus_box().map(|(lo, hi)| (lo.map(|v| v as f32), hi.map(|v| v as f32)));
-                    let st = &self.settings;
-                    let hide = [("view.grid", 1), ("view.ground", 2), ("view.edges", 4)].iter().filter(|(k, _)| !st.boolean(k, true)).fold(0, |a, (_, b)| a | b);
+                    let hide = crate::world::model_view_bits(&self.settings, self.editor.editing.is_some());
                     self.renderer.draw_model(&f, focus, hide);
                     self.model_dirty = false;
                 }
@@ -1047,27 +1063,41 @@ impl MirrorApp {
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, c), egui::StrokeKind::Inside);
         }
         let file = &scene.baker.file;
-        // The selected objects (the main one brighter), and the move arrows.
+        // The other objects' boxes (Frame).
+        self.object_frames(&painter, lens);
+        // The selected objects (the main one brighter), and the move handles.
         if self.editor.editing.is_none() {
             for n in &self.editor.also {
                 if let Some((lo, hi)) = scene.bounds.get(n) {
                     lens.cells(&painter, *lo, *hi, Stroke::new(1.0, theme::LIVE.gamma_multiply(0.6)));
                 }
             }
-            if let Some((lo, hi)) = self.editor.selected.and_then(|n| scene.bounds.get(&n)) {
+            if self.editor.also.is_empty() {
+                // One object: its box along its own axes, like MagicaVoxel; the X, Y and Z edges
+                // from its first corner are drawn in the axis colours below.
+                if let Some((o, axes)) = self.selected_frame() {
+                    for (a, b, _) in crate::world::box_edges(o, axes).iter().skip(3) {
+                        if let (Some(p), Some(q)) = (lens.project(*a), lens.project(*b)) {
+                            painter.line_segment([p, q], Stroke::new(3.0, Color32::from_black_alpha(110)));
+                            painter.line_segment([p, q], Stroke::new(1.5, theme::LIVE));
+                        }
+                    }
+                }
+            } else if let Some((lo, hi)) = self.editor.selected.and_then(|n| scene.bounds.get(&n)) {
                 lens.cells(&painter, *lo, *hi, Stroke::new(1.5, theme::LIVE));
             }
             let dragging = self.moving.as_ref().and_then(|m| m.axis).map(|a| a.0);
             let hover = response.hover_pos();
             for a in self.arrows(lens) {
                 let hot = dragging == Some(a.axis) || (dragging.is_none() && hover.is_some_and(|p| a.near(p)));
-                let c = if hot { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[a.axis] };
+                let c = if hot { Color32::from_rgb(0xff, 0xe0, 0x60) } else { AXIS_COLOURS[a.colour] };
                 let dir = (a.to - a.from).normalized();
                 let side = egui::vec2(-dir.y, dir.x);
-                painter.line_segment([a.from, a.to], Stroke::new(7.0, Color32::from_black_alpha(140)));
-                painter.line_segment([a.from, a.to], Stroke::new(4.5, c));
-                let tip = a.to + dir * 16.0;
-                painter.add(egui::Shape::convex_polygon(vec![tip, a.to + side * 8.5, a.to - side * 8.5], c, Stroke::new(1.0, Color32::from_black_alpha(140))));
+                painter.line_segment([a.from, a.to], Stroke::new(5.0, Color32::from_black_alpha(140)));
+                painter.line_segment([a.from, a.to], Stroke::new(2.5, c));
+                // A small head past the end: which way is plus, and that it can be dragged.
+                let tip = a.to + dir * 10.0;
+                painter.add(egui::Shape::convex_polygon(vec![tip, a.to + side * 5.0, a.to - side * 5.0], c, Stroke::new(1.0, Color32::from_black_alpha(140))));
             }
             if !self.editor.also.is_empty() {
                 painter.text(lens.rect.right_top() + egui::vec2(-14.0, 12.0), egui::Align2::RIGHT_TOP, format!("{} objects selected", self.editor.also.len() + 1), egui::FontId::proportional(12.0), theme::LIVE);
@@ -1076,6 +1106,8 @@ impl MirrorApp {
         // The model being edited, the voxel selection, and the brush target.
         if let Some(e) = &self.editor.editing {
             if let Some((lo, hi)) = scene.bounds.get(&e.node) {
+                // Over a soft dark line, so an empty model's box shows on any background.
+                lens.cells(&painter, *lo, *hi, Stroke::new(2.5, Color32::from_black_alpha(90)));
                 lens.cells(&painter, *lo, *hi, Stroke::new(1.0, theme::DIM));
             }
             // Selected voxels are drawn whitened by the Model view itself; just the count here.
@@ -1153,7 +1185,7 @@ impl MirrorApp {
         let hint = if self.editor.editing.is_some() {
             "Left: brush · Right: rotate · Esc: done"
         } else {
-            "Click: select · Shift/Ctrl + click: add/remove · Drag on empty space: rectangle select · Drag an arrow: move · Double-click: open or edit"
+            "Click: select · Shift/Ctrl + click: add/remove · Drag on empty space: rectangle select · Drag a coloured edge: move along it · Double-click: open or edit"
         };
         painter.text(lens.rect.left_bottom() + egui::vec2(14.0, -12.0), egui::Align2::LEFT_BOTTOM, hint, egui::FontId::proportional(11.0), theme::DIM);
         if let Some(depth) = go_to {
@@ -1226,31 +1258,65 @@ impl MirrorApp {
             .collect()
     }
 
-    /// The move arrows for the selected objects, from the centre of their box. Arrows pointing
-    /// almost straight at the camera are left out.
+    /// The move handles for the selected objects: the X, Y and Z edges of the box from its
+    /// first corner (see `selected_frame`), at least ARROW_MIN long on screen so a small object's
+    /// can still be grabbed. Edges pointing almost straight at the camera are left out.
     fn arrows(&self, lens: &Lens) -> Vec<Arrow> {
-        let Some(scene) = &self.scene else { return vec![] };
-        if self.editor.editing.is_some() {
-            return vec![];
-        }
-        let boxes: Vec<_> = self.editor.objects().iter().filter_map(|n| scene.bounds.get(n).copied()).collect();
-        if boxes.is_empty() {
-            return vec![];
-        }
-        let lo = [0, 1, 2].map(|i| boxes.iter().map(|b| b.0[i]).min().unwrap() as f64);
-        let hi = [0, 1, 2].map(|i| boxes.iter().map(|b| b.1[i]).max().unwrap() as f64 + 1.0);
-        let c = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
-        let Some(from) = lens.project(c) else { return vec![] };
+        let Some((o, axes)) = self.selected_frame() else { return vec![] };
+        let Some(from) = lens.project(o) else { return vec![] };
         let all: Vec<Arrow> = (0..3)
-            .filter_map(|axis| {
-                let mut e = c;
+            .filter_map(|colour| {
+                let axis = crate::world::world_axis(axes[colour]);
+                let end = lens.project([0, 1, 2].map(|j| o[j] + axes[colour][j]))?;
+                let mut e = o;
                 e[axis] += 1.0;
                 let v = lens.project(e)? - from;
-                (v.length() > 1e-4).then(|| Arrow { axis, from, to: from + v.normalized() * ARROW, per_voxel: v })
+                let along = end - from;
+                let to = if along.length() < ARROW_MIN { from + along.normalized() * ARROW_MIN } else { end };
+                (v.length() > 1e-4 && along.length() > 1e-4).then_some(Arrow { axis, from, to, per_voxel: v, colour })
             })
             .collect();
         let longest = all.iter().map(|a| a.per_voxel.length()).fold(0.0, f32::max);
         all.into_iter().filter(|a| a.per_voxel.length() > 0.2 * longest).collect()
+    }
+
+    /// The selected objects' box as a first corner and three sides (world vectors), in the world
+    /// view: one model's own box, following its rotation and the frame's pose; otherwise (a
+    /// group, or several objects) the box round them all, along the world axes.
+    fn selected_frame(&self) -> Option<([f64; 3], [[f64; 3]; 3])> {
+        let scene = self.scene.as_ref()?;
+        if self.editor.editing.is_some() {
+            return None;
+        }
+        let objs = self.editor.objects();
+        if objs.len() == 1 {
+            let file = &scene.baker.file;
+            if let Some(p) = self.selected_path().and_then(|path| crate::world::model_placement(file, &path, self.time)) {
+                return Some(crate::world::model_frame(&p.rotation, p.translation, file.models[p.model].size));
+            }
+        }
+        let boxes: Vec<_> = objs.iter().filter_map(|n| scene.bounds.get(n).copied()).collect();
+        let lo = [0, 1, 2].map(|i| boxes.iter().map(|b| b.0[i]).min());
+        let hi = [0, 1, 2].map(|i| boxes.iter().map(|b| b.1[i]).max());
+        Some(crate::world::cells_frame([lo[0]?, lo[1]?, lo[2]?], [hi[0]?, hi[1]?, hi[2]?]))
+    }
+
+    /// Every other object at this level as a faint box (the Frame switch), so empty and far
+    /// objects can be found. While editing, only with Background on (the others are shown).
+    fn object_frames(&self, painter: &egui::Painter, lens: &Lens) {
+        let Some(scene) = &self.scene else { return };
+        let editing = self.editor.editing.as_ref().map(|e| e.node);
+        if !crate::world::frames_shown(&self.settings, editing.is_some()) {
+            return;
+        }
+        let file = &scene.baker.file;
+        let skip: std::collections::HashSet<i32> = if editing.is_some() { editing.into_iter().collect() } else { self.editor.objects().into_iter().collect() };
+        for n in crate::objects::children_at(file, &self.editor.focus) {
+            // Hidden objects have no bounds.
+            if let Some((lo, hi)) = scene.bounds.get(&n).filter(|_| !skip.contains(&n)) {
+                lens.faint_cells(painter, *lo, *hi);
+            }
+        }
     }
 }
 
@@ -1464,5 +1530,340 @@ mod stall_tests {
         let now = r.read_pixels(&settings::post(&s));
         assert!(now != first, "the new scene is drawn");
         assert!(!render_view_frame(&mut r, &s, ground, &mut shown));
+    }
+}
+
+/// Pictures of the Model view's object boxes, selected axes, shadows and Background, and the
+/// cost of Shadows on a big scene. Needs a GPU (or a software one):
+/// cargo test -p magic-mirror world_shots -- --ignored --nocapture
+/// The boxes and axes are egui lines over the image in the app; here they are drawn into the
+/// PNG the same way (same corners, colours and widths), so the pictures show what the window does.
+#[cfg(test)]
+mod world_shots {
+    use super::{Lens, AXIS_COLOURS};
+    use crate::world;
+    use eframe::egui::{Color32, Pos2, Rect};
+    use magic_prism::materials::build_material_table;
+    use magic_prism::renderer::Renderer;
+    use magic_prism::scene::{placements, transform_voxel, SceneBaker};
+    use magic_prism::settings::{self, Snapshot};
+    use magic_prism::vox::{self, Node, VoxFile};
+    use serde_json::json;
+    use std::time::Instant;
+
+    const W: u32 = 960;
+    const H: u32 = 600;
+
+    fn out_dir() -> std::path::PathBuf {
+        let d = std::path::PathBuf::from("/tmp/mm-world-shots");
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A line `width` points wide in colour `c` (straight alpha), into RGBA8 pixels.
+    fn line(px: &mut [u8], a: Pos2, b: Pos2, width: f32, c: Color32) {
+        let r = width / 2.0;
+        let n = ((b - a).length() * 2.0).ceil().max(1.0) as i32;
+        let [cr, cg, cb, ca] = c.to_srgba_unmultiplied();
+        let mut done = std::collections::HashSet::new();
+        for k in 0..=n {
+            let p = a + (b - a) * (k as f32 / n as f32);
+            for y in (p.y - r).floor() as i32..=(p.y + r).ceil() as i32 {
+                for x in (p.x - r).floor() as i32..=(p.x + r).ceil() as i32 {
+                    if x < 0 || y < 0 || x >= W as i32 || y >= H as i32 || Pos2::new(x as f32 + 0.5, y as f32 + 0.5).distance(p) > r.max(0.5) || !done.insert((x, y)) {
+                        continue;
+                    }
+                    let i = (y as usize * W as usize + x as usize) * 4;
+                    let al = ca as f32 / 255.0;
+                    for (j, v) in [cr, cg, cb].into_iter().enumerate() {
+                        px[i + j] = (px[i + j] as f32 * (1.0 - al) + v as f32 * al).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    fn seg(px: &mut [u8], lens: &Lens, a: [f64; 3], b: [f64; 3], width: f32, c: Color32) {
+        if let (Some(p), Some(q)) = (lens.project(a), lens.project(b)) {
+            line(px, p, q, width, c);
+        }
+    }
+
+    fn cells(px: &mut [u8], lens: &Lens, lo: [i32; 3], hi: [i32; 3], width: f32, c: Color32) {
+        let (o, axes) = world::cells_frame(lo, hi);
+        for (a, b, _) in world::box_edges(o, axes) {
+            seg(px, lens, a, b, width, c);
+        }
+    }
+
+    /// The faint box of an unselected object (Lens::faint_cells).
+    fn faint(px: &mut [u8], lens: &Lens, lo: [i32; 3], hi: [i32; 3]) {
+        cells(px, lens, lo, hi, 2.5, Color32::from_black_alpha(70));
+        cells(px, lens, lo, hi, 1.0, Color32::from_white_alpha(90));
+    }
+
+    /// The selected model as `overlays` draws it now: its box along its own axes, the X, Y, Z
+    /// edges from its first corner in the axis colours with a small head.
+    fn selected_now(px: &mut [u8], lens: &Lens, o: [f64; 3], axes: [[f64; 3]; 3]) {
+        let edges = world::box_edges(o, axes);
+        for (a, b, _) in edges.iter().skip(3) {
+            seg(px, lens, *a, *b, 3.0, Color32::from_black_alpha(110));
+            seg(px, lens, *a, *b, 1.5, crate::theme::LIVE);
+        }
+        for (a, b, axis) in edges.iter().take(3) {
+            let (Some(p), Some(q)) = (lens.project(*a), lens.project(*b)) else { continue };
+            let c = AXIS_COLOURS[axis.unwrap()];
+            line(px, p, q, 5.0, Color32::from_black_alpha(140));
+            line(px, p, q, 2.5, c);
+            let dir = (q - p).normalized();
+            let side = eframe::egui::vec2(-dir.y, dir.x);
+            for k in 0..6 {
+                let f = k as f32 / 5.0;
+                line(px, q + side * 5.0 * (1.0 - f), q + dir * 10.0, 1.5, c);
+                line(px, q - side * 5.0 * (1.0 - f), q + dir * 10.0, 1.5, c);
+            }
+        }
+    }
+
+    /// The selected object as it was drawn before (0.14.9): its world box, and three 72-point
+    /// arrows from its middle along the world axes.
+    fn selected_before(px: &mut [u8], lens: &Lens, lo: [i32; 3], hi: [i32; 3]) {
+        cells(px, lens, lo, hi, 1.5, crate::theme::LIVE);
+        let c = [0, 1, 2].map(|i| (lo[i] as f64 + hi[i] as f64 + 1.0) / 2.0);
+        let Some(from) = lens.project(c) else { return };
+        for axis in 0..3 {
+            let mut e = c;
+            e[axis] += 1.0;
+            let Some(p) = lens.project(e) else { continue };
+            let to = from + (p - from).normalized() * 72.0;
+            line(px, from, to, 7.0, Color32::from_black_alpha(140));
+            line(px, from, to, 4.5, AXIS_COLOURS[axis]);
+        }
+    }
+
+    struct Shot {
+        r: Renderer,
+        baker: SceneBaker,
+        s: Snapshot,
+    }
+
+    impl Shot {
+        fn new(file: VoxFile) -> Shot {
+            let mut r = Renderer::new().unwrap();
+            let baker = SceneBaker::new(file, 0).unwrap();
+            r.set_scene(&baker.grid, &build_material_table(&baker.file)).unwrap();
+            // (draw_model needs the Render view's buffers to exist, as they do in the app.)
+            r.resize(64, 64);
+            r.resize_model(W, H);
+            let mut s = crate::schema::defaults();
+            let g = &baker.grid;
+            let hi = [0, 1, 2].map(|i| (g.origin[i] + g.dims[i] as i32) as f64);
+            crate::camera::frame_box(&mut s, g.origin.map(|v| v as f64), hi, W as f64 / H as f64);
+            Shot { r, baker, s }
+        }
+
+        fn ground(&self) -> f64 {
+            self.baker.grid.origin[2] as f64
+        }
+
+        fn lens(&self) -> Lens {
+            Lens { cam: settings::frame(&self.s, self.ground()).camera, rect: Rect::from_min_size(Pos2::ZERO, eframe::egui::vec2(W as f32, H as f32)) }
+        }
+
+        /// One Model view frame as `viewport` draws it, optionally editing `edit` (a level node).
+        fn draw(&mut self, edit: Option<i32>) -> Vec<u8> {
+            let editing = edit.is_some();
+            let mut focus = None;
+            let mut own = None;
+            if let Some(n) = edit {
+                let (lo, hi) = magic_prism::scene::node_bounds(&self.baker.file, 0)[&n];
+                focus = Some((lo.map(|v| v as f32), hi.map(|v| v as f32)));
+                let file = &self.baker.file;
+                let (_, p) = placements(file, 0).into_iter().find(|(path, _)| path.last() == Some(&n)).unwrap();
+                own = Some(file.models[p.model].voxels.iter().map(|v| transform_voxel(file, &p, v[0] as i32, v[1] as i32, v[2] as i32)).collect::<Vec<_>>());
+            }
+            self.r.set_focus_cells(own.as_deref());
+            let hide = world::model_view_bits(&self.s, editing);
+            self.r.draw_model(&settings::frame(&self.s, self.ground()), focus, hide);
+            self.r.wait();
+            self.r.read_model_pixels().unwrap().2
+        }
+
+        /// Seconds per Model view frame, over `n` frames.
+        fn time(&mut self, n: u32) -> f64 {
+            self.draw(None);
+            let t = Instant::now();
+            for _ in 0..n {
+                let hide = world::model_view_bits(&self.s, false);
+                self.r.draw_model(&settings::frame(&self.s, self.ground()), None, hide);
+                self.r.wait();
+            }
+            t.elapsed().as_secs_f64() / n as f64
+        }
+    }
+
+    fn save(name: &str, px: &[u8]) -> std::path::PathBuf {
+        let p = out_dir().join(name);
+        std::fs::write(&p, magic_prism::renderer::encode_png(W, H, px).unwrap()).unwrap();
+        println!("wrote {}", p.display());
+        p
+    }
+
+    /// 03-rotations.vox with an empty model and a white block added beside it.
+    fn scene() -> (VoxFile, i32, i32, i32) {
+        let mut file = vox::parse(&std::fs::read("../../test-scenes/03-rotations.vox").unwrap()).unwrap();
+        let b = magic_prism::scene::animation_bounds(&file).unwrap();
+        let empty = crate::objects::add_model(&mut file, &[], [12, 12, 12], [b.1[0] + 12, b.0[1] + 8, b.0[2]], 0).unwrap();
+        let white = crate::objects::add_model(&mut file, &[], [10, 10, 6], [b.1[0] + 12, b.1[1] - 6, b.0[2]], 0).unwrap();
+        // The brightest palette colour.
+        let lum = |c: [u8; 4]| c[0] as u32 * 2 + c[1] as u32 * 7 + c[2] as u32;
+        let bright = (1..256).max_by_key(|&i| lum(file.palette[i])).unwrap() as u8;
+        let m = file.models.len() - 1;
+        file.models[m].voxels = (0..10u8).flat_map(|x| (0..10u8).flat_map(move |y| (0..6u8).map(move |z| [x, y, z, bright]))).collect();
+        // The rotated model to select: the first top-level object with a turn.
+        let top = crate::objects::children_at(&file, &[]);
+        let turned = top
+            .iter()
+            .copied()
+            .find(|n| matches!(file.nodes.get(n), Some(Node::Transform { frames, .. }) if frames[0].rotation != magic_prism::vox::IDENTITY) && crate::objects::shape_of(&file, *n).is_some())
+            .unwrap_or(top[0]);
+        (file, empty, white, turned)
+    }
+
+    #[test]
+    #[ignore]
+    fn world_shots() {
+        let (file, empty, white, turned) = scene();
+        let mut shot = Shot::new(file);
+        let lens = shot.lens();
+        let file = shot.baker.file.clone();
+        let bounds = magic_prism::scene::node_bounds(&file, 0);
+        let top = crate::objects::children_at(&file, &[]);
+        let p = world::model_placement(&file, &[turned], 0).unwrap();
+        let (o, axes) = world::model_frame(&p.rotation, p.translation, file.models[p.model].size);
+        println!("selected {} rotation {:?}; axes {axes:?}", crate::edit::name_of(&file, turned), p.rotation);
+
+        // Before: what 0.14.9 drew with the rotated model selected.
+        let mut px = shot.draw(None);
+        let (lo, hi) = bounds[&turned];
+        selected_before(&mut px, &lens, lo, hi);
+        save("1-before-selected.png", &px);
+
+        // After: every other object's faint box, the selected model's box and axis edges.
+        let base = shot.draw(None);
+        let mut px = base.clone();
+        for n in &top {
+            if *n != turned {
+                if let Some((lo, hi)) = bounds.get(n) {
+                    faint(&mut px, &lens, *lo, *hi);
+                }
+            }
+        }
+        selected_now(&mut px, &lens, o, axes);
+        save("2-after-selected-frames.png", &px);
+
+        // Shadows on.
+        shot.s.set("view.shadows", json!(true));
+        let shadowed = shot.draw(None);
+        assert!(shadowed != base, "shadows change the picture");
+        let darker = base.chunks(4).zip(shadowed.chunks(4)).filter(|(a, b)| (b[0] as i32 + b[1] as i32 + b[2] as i32) + 6 < (a[0] as i32 + a[1] as i32 + a[2] as i32)).count();
+        let lighter = base.chunks(4).zip(shadowed.chunks(4)).filter(|(a, b)| (b[0] as i32 + b[1] as i32 + b[2] as i32) > (a[0] as i32 + a[1] as i32 + a[2] as i32) + 6).count();
+        println!("shadows darken {darker} pixels, lighten {lighter}");
+        assert!(darker > 1000 && lighter == 0);
+        let mut px = shadowed.clone();
+        for n in &top {
+            if *n != turned {
+                if let Some((lo, hi)) = bounds.get(n) {
+                    faint(&mut px, &lens, *lo, *hi);
+                }
+            }
+        }
+        selected_now(&mut px, &lens, o, axes);
+        save("3-after-shadows.png", &px);
+        shot.s.set("view.shadows", json!(false));
+
+        // Editing the white block: Background on (others dimmed, their boxes shown) and off.
+        let on = shot.draw(Some(white));
+        let mut px = on.clone();
+        for n in &top {
+            if *n != white {
+                if let Some((lo, hi)) = bounds.get(n) {
+                    faint(&mut px, &lens, *lo, *hi);
+                }
+            }
+        }
+        let (lo, hi) = bounds[&white];
+        cells(&mut px, &lens, lo, hi, 2.5, Color32::from_black_alpha(90));
+        cells(&mut px, &lens, lo, hi, 1.0, crate::theme::DIM);
+        save("4-editing-background-on.png", &px);
+        shot.s.set("view.background", json!(false));
+        let off = shot.draw(Some(white));
+        // The world view isn't affected by Background.
+        assert!(shot.draw(None) == base, "Background off changes nothing outside editing");
+        let mut px = off.clone();
+        cells(&mut px, &lens, lo, hi, 2.5, Color32::from_black_alpha(90));
+        cells(&mut px, &lens, lo, hi, 1.0, crate::theme::DIM);
+        save("5-editing-background-off.png", &px);
+        // Only the edited block's pixels are left: where the turned model was is ground or sky now.
+        let c = [0, 1, 2].map(|i| (bounds[&turned].0[i] + bounds[&turned].1[i] + 1) as f64 / 2.0);
+        let at = lens.project(c).unwrap();
+        let i = (at.y as usize * W as usize + at.x as usize) * 4;
+        println!("middle of the turned model: on {:?} off {:?}", &on[i..i + 3], &off[i..i + 3]);
+        assert!(on[i..i + 3] != off[i..i + 3]);
+        // Editing an empty model with Background off and Shadows on: its box shows where to draw.
+        shot.s.set("view.shadows", json!(true));
+        let px0 = shot.draw(Some(white));
+        let mut px = px0;
+        let (lo, hi) = bounds[&white];
+        cells(&mut px, &lens, lo, hi, 2.5, Color32::from_black_alpha(90));
+        cells(&mut px, &lens, lo, hi, 1.0, crate::theme::DIM);
+        save("6-editing-background-off-shadows.png", &px);
+        let _ = empty;
+    }
+
+    /// A big scene: 64 models of 64 × 64 × 48, rolling solid hills, 12.6 million voxels.
+    fn big() -> VoxFile {
+        let mut objects = vec![];
+        for gx in 0..8 {
+            for gy in 0..8 {
+                let mut voxels = vec![];
+                for x in 0..64u8 {
+                    for y in 0..64u8 {
+                        let (wx, wy) = ((gx * 64 + x as i32) as f64, (gy * 64 + y as i32) as f64);
+                        let h = (24.0 + 12.0 * (wx / 23.0).sin() * (wy / 31.0).cos() + 8.0 * ((wx + wy) / 17.0).sin()).clamp(1.0, 47.0) as u8;
+                        for z in 0..h {
+                            voxels.push([x, y, z, 1 + ((x / 8 + y / 8 + z / 6) % 200)]);
+                        }
+                    }
+                }
+                objects.push(magic_prism::vox_write::NewObject { name: format!("tile {gx} {gy}"), size: [64, 64, 48], voxels, translation: Some([gx * 64 + 32 - 256, gy * 64 + 32 - 256, 24]), rotation: None });
+            }
+        }
+        vox::parse(&magic_prism::vox_write::write_new(&magic_prism::vox_write::NewScene { objects, ..Default::default() })).unwrap()
+    }
+
+    #[test]
+    #[ignore]
+    fn shadow_cost_on_a_big_scene() {
+        let file = big();
+        let voxels: usize = file.models.iter().map(|m| m.voxels.len()).sum();
+        let mut shot = Shot::new(file);
+        // A view from above and to the side, as one works.
+        shot.s.set("cam.pitch", json!(35.0));
+        let off = shot.time(5);
+        let px = shot.draw(None);
+        save("7-big-scene.png", &px);
+        shot.s.set("view.shadows", json!(true));
+        let on = shot.time(5);
+        let px = shot.draw(None);
+        save("8-big-scene-shadows.png", &px);
+        println!("big scene: {voxels} voxels in 64 models, {W} × {H}: Model view {:.1} ms, with Shadows {:.1} ms ({:.2}×)", off * 1000.0, on * 1000.0, on / off);
+        // At about the size of the Model view on Tim's 4K screen.
+        shot.r.resize_model(2400, 1500);
+        shot.s.set("view.shadows", json!(false));
+        let off = shot.time(3);
+        shot.s.set("view.shadows", json!(true));
+        let on = shot.time(3);
+        println!("big scene at 2400 × 1500: Model view {:.1} ms, with Shadows {:.1} ms ({:.2}×)", off * 1000.0, on * 1000.0, on / off);
     }
 }

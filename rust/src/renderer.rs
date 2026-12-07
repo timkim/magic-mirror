@@ -872,7 +872,8 @@ impl Renderer {
         self.queue.write_buffer(&self.selection, 0, bytes);
     }
 
-    /// Draw the Model view. `hide`: what to leave out (bits: 1 grid, 2 ground, 4 voxel edges).
+    /// Draw the Model view. `hide`: what to leave out (bits: 1 grid, 2 ground, 4 voxel edges), and
+    /// 8 sun shadows on, 16 only the edited model (Background off; see preview.wgsl).
     pub fn draw_model(&mut self, frame: &Frame, focus: Option<([f32; 3], [f32; 3])>, hide: u32) {
         if self.brick_tex.is_none() || self.accum.is_none() {
             return;

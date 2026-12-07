@@ -550,7 +550,7 @@ impl MirrorApp {
             match button_rows(
                 ui,
                 vec![
-                    btn(icons::PLUS, "New model, at the camera's target").ok(has),
+                    btn(icons::PLUS, "New model: an empty one (size below) standing on the ground where the middle of the view looks, beside anything already there; it opens for editing so you can draw straight away").ok(has),
                     btn(icons::PENCIL_SIMPLE, "Edit the selected model's voxels, or open the selected group (double-click)").ok(sel),
                     btn(icons::CARDS, "Duplicate (Ctrl+D)").ok(sel),
                     btn(icons::FOLDER_PLUS, "Group the selected objects (Ctrl+G)").ok(sel),
@@ -931,10 +931,20 @@ impl MirrorApp {
             View::Model => {
                 self.size_fields(ui);
                 let mut changed = false;
-                changed |= toggle(ui, &mut self.settings, "view.grid", true, icons::GRID_FOUR, "Grid", "Lines on the ground every voxel and every 16");
-                changed |= toggle(ui, &mut self.settings, "view.ground", true, icons::SQUARE_HALF, "Ground", "The ground plane under the scene (the render has its own, under Ground and fog)");
-                changed |= toggle(ui, &mut self.settings, "view.edges", true, icons::SQUARES_FOUR, "Edges", "Thin dark lines between voxels");
-                changed |= toggle(ui, &mut self.settings, "view.camGizmo", true, icons::COMPASS, "Orbit gizmo", "Show the camera's orbit gizmo: arrows and rings in the middle of the view when nothing is selected. Drag an arrow to move the camera along that axis, a ring to orbit round it");
+                // The Model view's switches: one tight group of icons, named in their tips, so
+                // the toolbar fits at 1456 points wide even while editing with a long file name.
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().button_padding.x = 6.0;
+                    for (key, default, glyph, tip) in MODEL_SWITCHES {
+                        let on = self.settings.boolean(key, default);
+                        let b = egui::Button::new(RichText::new(glyph).size(16.0).color(if on { theme::WELL } else { theme::INK })).fill(if on { theme::LIVE } else { theme::SLAB }).min_size(egui::vec2(30.0, 28.0));
+                        if ui.add(b).on_hover_text(tip).clicked() {
+                            self.settings.set(key, json!(!on));
+                            changed = true;
+                        }
+                    }
+                });
                 if changed {
                     self.model_dirty = true;
                 }
@@ -1769,3 +1779,15 @@ impl MirrorApp {
         }
     }
 }
+
+/// The Model view toolbar's switches: setting, default, icon and tip (the tip names it). Kept
+/// between runs with the other view switches (prefs.rs VIEW_OPTIONS).
+const MODEL_SWITCHES: [(&str, bool, &str, &str); 7] = [
+    ("view.grid", true, icons::GRID_FOUR, "Grid: lines on the ground every voxel and every 16"),
+    ("view.ground", true, icons::SQUARE_HALF, "Ground: the ground plane under the scene (the render has its own, under Ground and fog)"),
+    ("view.edges", true, icons::SQUARES_FOUR, "Edges: thin dark lines between voxels"),
+    ("view.camGizmo", true, icons::COMPASS, "Orbit gizmo: the camera's arrows and rings in the middle of the view when nothing is selected. Drag an arrow to move the camera along that axis, a ring to orbit round it"),
+    ("view.frame", true, icons::BOUNDING_BOX, "Frame: a faint box round every object, so empty or far-off models are easy to find and click (the selected object's box always shows)"),
+    ("view.background", true, icons::STACK, "Background: while editing a model, show the other objects, dimmed. Off: only the model being edited is drawn"),
+    ("view.shadows", false, icons::CLOUD_SUN, "Shadows: the sun casts simple shadows in the Model view (the Render view has its own)"),
+];
