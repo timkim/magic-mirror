@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.15.0
+
+- Changed: in world mode a click or double-click picks a model anywhere inside its box grown by
+  one voxel on each side, so empty and sparse models are easy to select and open. A solid voxel
+  under the cursor still wins unless the ray passed right through a nearer model's box first.
+- Changed: a new model lands on the ground in the middle of the view (beside any model already
+  there) and opens for editing; its empty box is outlined so it shows on any background.
+- Changed: a selected model's box follows its rotation, and its X, Y and Z edges run the full
+  length of the box from one corner in red, green and blue. Those edges are the move handles
+  (they replace the arrows at the centre).
+- New: every visible model has a thin box outline in world mode.
+- New: three Model view switches, remembered between runs: Frame (model outlines), Background
+  (the other models while editing one) and Shadows (sun shadows, off by default).
+- Changed: the Model view's switches (Grid, Ground, Edges, Orbit gizmo, Frame, Background,
+  Shadows) are one row of icon buttons so the toolbar fits; each names itself on hover.
+- Changed: the farm's build check also covers the renderer's Rust code, not only the shaders
+  (prism 0.2.12). The Model view shader, the controller and the command line are left out.
+
 ## 0.14.9
 
 - New: the render farm checks that every PC is on the same build. The controller and each worker
