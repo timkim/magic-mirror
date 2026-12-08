@@ -1076,7 +1076,8 @@ impl MirrorApp {
                 if focus == self.editor.focus && ctrl {
                     self.editor.select_toggle(node);
                 } else if focus == self.editor.focus && shift {
-                    let sibs = self.scene.as_ref().map(|s| crate::objects::children_at(&s.baker.file, &focus)).unwrap_or_default();
+                    // The range as the list shows it (by layer), not in file order.
+                    let sibs: Vec<i32> = self.outl.rows.iter().filter(|r| r.path.len() == focus.len() + 1 && r.path.starts_with(&focus)).map(|r| *r.path.last().unwrap()).collect();
                     self.editor.select_range(&sibs, node);
                 } else {
                     self.editor.focus = focus;
