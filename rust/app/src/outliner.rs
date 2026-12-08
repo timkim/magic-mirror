@@ -12,7 +12,7 @@
 use crate::theme;
 use eframe::egui;
 use magic_prism::vox::{Node, VoxFile};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub struct Item {
     /// The transform node (what MagicaVoxel names and moves).
@@ -23,7 +23,7 @@ pub struct Item {
     pub hidden: bool,
     /// Its transform node's layer id.
     pub layer: i32,
-    /// A group (it can be opened, even when it holds nothing yet).
+    /// A group (it gets a triangle once it holds something).
     pub group: bool,
 }
 
@@ -124,19 +124,20 @@ fn open_by_default(key: Key, count: usize) -> bool {
 }
 
 /// The rows to show: each layer in use, and when it's open its objects, and the contents of
-/// each open group, indented. `flipped` holds the rows opened or closed from how they start
-/// (layers open unless they're big, groups closed). Only open parts are walked.
-pub fn rows(file: &VoxFile, items: &[Item], flipped: &HashSet<Key>) -> Vec<Row> {
-    fn add(file: &VoxFile, it: &Item, depth: usize, dim: bool, path: &mut Vec<i32>, flipped: &HashSet<Key>, out: &mut Vec<Row>) {
+/// each open group, indented. `set` holds the rows opened or closed by hand (true: open); the
+/// others are as they start (layers open unless they're big, groups closed). Only open parts
+/// are walked.
+pub fn rows(file: &VoxFile, items: &[Item], set: &HashMap<Key, bool>) -> Vec<Row> {
+    fn add(file: &VoxFile, it: &Item, depth: usize, dim: bool, path: &mut Vec<i32>, set: &HashMap<Key, bool>, out: &mut Vec<Row>) {
         path.push(it.id);
         let key = Key::Node(it.id);
         let can_open = it.group && !it.children.is_empty();
-        let open = can_open && (open_by_default(key, 0) != flipped.contains(&key));
+        let open = can_open && set.get(&key).copied().unwrap_or(open_by_default(key, 0));
         let dim = dim || it.hidden || file.hidden_layers.contains(&it.layer);
         out.push(Row { key, depth, name: it.name.clone(), count: 0, can_open, open, hidden: it.hidden, dim, path: path.clone() });
         if open && depth < 256 {
             for c in &it.children {
-                add(file, c, depth + 1, dim, path, flipped, out);
+                add(file, c, depth + 1, dim, path, set, out);
             }
         }
         path.pop();
@@ -145,13 +146,13 @@ pub fn rows(file: &VoxFile, items: &[Item], flipped: &HashSet<Key>) -> Vec<Row> 
     for (id, its) in by_layer(items) {
         let key = Key::Layer(id);
         let count = layer_count(&its);
-        let open = open_by_default(key, count) != flipped.contains(&key);
+        let open = set.get(&key).copied().unwrap_or_else(|| open_by_default(key, count));
         let hidden = file.hidden_layers.contains(&id);
         out.push(Row { key, depth: 0, name: layer_name(file, id), count, can_open: true, open, hidden, dim: hidden, path: vec![] });
         if open {
             let mut path = vec![];
             for it in its {
-                add(file, it, 1, hidden, &mut path, flipped, &mut out);
+                add(file, it, 1, hidden, &mut path, set, &mut out);
             }
         }
     }
@@ -163,8 +164,11 @@ pub fn rows(file: &VoxFile, items: &[Item], flipped: &HashSet<Key>) -> Vec<Row> 
 /// when another file is opened.
 #[derive(Default)]
 pub struct View {
-    flipped: HashSet<Key>,
-    /// Bumped whenever `flipped` changes (the rows are rebuilt).
+    /// Rows opened (true) or closed by hand. Stored as the state itself, not as a flip from
+    /// the default, so a layer doesn't open or close on its own when its count crosses
+    /// BIG_LAYER.
+    set: HashMap<Key, bool>,
+    /// Bumped whenever `set` changes (the rows are rebuilt).
     flips: u64,
     /// What `rows` was built from: the scene's generation (timeline.rs, bumped on every change
     /// to the scene graph or layers) and `flips`.
@@ -181,16 +185,16 @@ pub struct View {
 impl View {
     /// Open or close a row.
     pub fn toggle(&mut self, key: Key) {
-        if !self.flipped.remove(&key) {
-            self.flipped.insert(key);
-        }
+        // Its state as shown (toggles come from drawn rows); a row not built yet is as it starts.
+        let now = self.set.get(&key).copied().or_else(|| self.rows.iter().find(|r| r.key == key).map(|r| r.open)).unwrap_or(open_by_default(key, 0));
+        self.set.insert(key, !now);
         self.flips += 1;
     }
 
     fn set_open(&mut self, key: Key, open: bool, default: bool) {
-        let flip = open != default;
-        if flip != self.flipped.contains(&key) {
-            self.toggle(key);
+        if self.set.get(&key).copied().unwrap_or(default) != open {
+            self.set.insert(key, open);
+            self.flips += 1;
         }
     }
 
@@ -202,7 +206,25 @@ impl View {
     /// Rebuild the rows if the scene or the open rows changed since they were built.
     pub fn refresh(&mut self, generation: u64, file: &VoxFile, items: &[Item]) {
         if self.built != Some((generation, self.flips)) {
-            self.rows = rows(file, items, &self.flipped);
+            if self.built.map(|b| b.0) != Some(generation) {
+                // Forget groups that are gone, so a new group that reuses a deleted one's node
+                // id starts closed.
+                fn groups(items: &[Item], out: &mut HashSet<i32>) {
+                    for it in items {
+                        if it.group {
+                            out.insert(it.id);
+                            groups(&it.children, out);
+                        }
+                    }
+                }
+                let mut live = HashSet::new();
+                groups(items, &mut live);
+                self.set.retain(|k, _| match k {
+                    Key::Layer(_) => true,
+                    Key::Node(n) => live.contains(n),
+                });
+            }
+            self.rows = rows(file, items, &self.set);
             self.built = Some((generation, self.flips));
         }
     }
@@ -272,7 +294,8 @@ pub fn show(ui: &mut egui::Ui, view: &mut View, selected: &[i32], locked: &HashS
     let mut toggles = vec![];
     let mut area = egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]);
     if let Some(i) = view.scroll_to.take().and_then(|k| rows.iter().position(|r| r.key == k)) {
-        let (offset, height) = view.seen;
+        // (Before the list has been drawn its height isn't known: take its most.)
+        let (offset, height) = if view.seen.1 > 0.0 { view.seen } else { (view.seen.0, 320.0) };
         let (top, bottom) = (i as f32 * ROW, (i + 1) as f32 * ROW);
         if top < offset || bottom > offset + height {
             area = area.vertical_scroll_offset((top - (height - ROW) / 2.0).max(0.0));
@@ -353,7 +376,9 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, selected: &[i32], locked: &HashSet<i32>,
             }
             let objects = if row.count == 1 { "1 object".to_string() } else { format!("{} objects", row.count) };
             let tip = if elided_name { format!("{}: {objects}. Click to open or close", row.name) } else { format!("{objects}. Click to open or close") };
-            if response.on_hover_text(tip).clicked() {
+            // (A double-click's second click would close it again.)
+            let response = response.on_hover_text(tip);
+            if response.clicked() && !response.double_clicked() {
                 toggles.push(row.key);
             }
         }
@@ -400,6 +425,10 @@ impl crate::app::MirrorApp {
                 let keep: Vec<i32> = self.editor.objects().into_iter().filter(|&n| !self.editor.locked(file, n)).collect();
                 self.editor.select_only(keep.first().copied());
                 self.editor.also = keep.iter().skip(1).copied().collect();
+                // And stop editing a model on it.
+                if self.editor.editing.as_ref().is_some_and(|e| self.editor.locked(file, e.node)) {
+                    self.editor.editing = None;
+                }
             }
         } else {
             self.editor.locked_layers.remove(&id);
@@ -467,7 +496,7 @@ mod tests {
     fn rows_are_layers_then_objects_then_group_contents() {
         let (f, [rock, outer, inner, eye, lily, _]) = scene();
         let items = build(&f);
-        let r = rows(&f, &items, &HashSet::new());
+        let r = rows(&f, &items, &HashMap::new());
         // Layers in id order, named or "Layer 3"; the empty "Empty one" (and layers 1, 4, ...)
         // left out; the eye is under its group on layer 2 though its own layer is 7.
         assert_eq!(
@@ -479,8 +508,8 @@ mod tests {
         assert!(r[3].can_open && !r[3].open, "groups start closed");
         assert!(!r[1].can_open, "a model has no triangle");
         // Opening the group and the group in it lists their contents, indented.
-        let flipped = HashSet::from([Key::Node(outer), Key::Node(inner)]);
-        let r = rows(&f, &items, &flipped);
+        let opened = HashMap::from([(Key::Node(outer), true), (Key::Node(inner), true)]);
+        let r = rows(&f, &items, &opened);
         assert_eq!(
             sketch(&r)[2..7].to_vec(),
             vec![(0, "Fish".into(), true), (1, "koi".into(), true), (2, "fin".into(), false), (2, "head".into(), true), (3, "tail".into(), false)]
@@ -488,7 +517,7 @@ mod tests {
         let e = r.iter().find(|r| r.key == Key::Node(eye)).unwrap();
         assert_eq!((e.depth, e.path.clone()), (3, vec![outer, inner, eye]), "the eye: path through its groups, for Select");
         // Closing a layer leaves just its row.
-        let r = rows(&f, &items, &HashSet::from([Key::Layer(2)]));
+        let r = rows(&f, &items, &HashMap::from([(Key::Layer(2), false)]));
         assert_eq!(sketch(&r)[2..4].to_vec(), vec![(0, "Fish".into(), false), (0, "Layer 3".into(), true)]);
     }
 
@@ -499,7 +528,7 @@ mod tests {
         objects::set_hidden(&mut f, lily, true);
         objects::set_layer_hidden(&mut f, 7, true);
         let items = build(&f);
-        let r = rows(&f, &items, &HashSet::from([Key::Node(outer), Key::Node(inner)]));
+        let r = rows(&f, &items, &HashMap::from([(Key::Node(outer), true), (Key::Node(inner), true)]));
         let get = |k: Key| r.iter().find(|r| r.key == k).unwrap().clone();
         assert!(get(Key::Layer(0)).hidden && get(Key::Node(rock)).dim && !get(Key::Node(rock)).hidden, "under a hidden layer: dimmed, its own eye still open");
         assert!(get(Key::Node(lily)).hidden && get(Key::Node(lily)).dim);
@@ -567,7 +596,7 @@ mod tests {
         }
         let items = build(&f);
         assert_eq!(count(&items), 510, "500 models in 10 groups");
-        let open: HashSet<Key> = groups.iter().map(|&g| Key::Node(g)).collect();
+        let open: HashMap<Key, bool> = groups.iter().map(|&g| (Key::Node(g), true)).collect();
         let t = Instant::now();
         let r = rows(&f, &items, &open);
         let took = t.elapsed();
@@ -578,8 +607,19 @@ mod tests {
         for i in 0..(BIG_LAYER + 1) {
             model(&mut big, &format!("m{i}"), 1);
         }
-        let r = rows(&big, &build(&big), &HashSet::new());
+        let r = rows(&big, &build(&big), &HashMap::new());
         assert_eq!(sketch(&r), vec![(0, "Layer 1".into(), false)]);
         assert_eq!(r[0].count, BIG_LAYER + 1);
+        // Opened by hand, it stays open when deletes take it under BIG_LAYER.
+        let mut v = View::default();
+        v.refresh(1, &big, &build(&big));
+        v.toggle(Key::Layer(1));
+        v.refresh(1, &big, &build(&big));
+        assert_eq!(v.is_open(Key::Layer(1)), Some(true));
+        for c in objects::children_at(&big, &[]).into_iter().take(2) {
+            objects::delete(&mut big, &[c]);
+        }
+        v.refresh(2, &big, &build(&big));
+        assert_eq!(v.is_open(Key::Layer(1)), Some(true), "not closed by the count crossing BIG_LAYER");
     }
 }

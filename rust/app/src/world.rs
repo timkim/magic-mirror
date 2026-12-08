@@ -259,14 +259,16 @@ pub fn frames_shown(s: &magic_prism::settings::Snapshot, editing: bool) -> bool 
 /// group holding one. Walks the object's own nodes and stops at the first voxel found, so a
 /// solid object costs a lookup or two.
 pub fn has_voxels(file: &VoxFile, node: i32, time: i32) -> bool {
-    fn visit(file: &VoxFile, id: i32, time: i32, depth: u32) -> bool {
-        if depth > 256 {
+    // `seen`: a node already walked (or being walked) has no voxel to add, so a file whose
+    // nodes are shared or loop back (a crafted .vox) costs one visit per node, not one per path.
+    fn visit(file: &VoxFile, id: i32, time: i32, depth: u32, seen: &mut std::collections::HashSet<i32>) -> bool {
+        if depth > 256 || !seen.insert(id) {
             return false;
         }
         match file.nodes.get(&id) {
             Some(n) if n.attrs().get("_hidden").is_some_and(|v| v == "1") => false,
-            Some(Node::Transform { child, layer, .. }) => !file.hidden_layers.contains(layer) && visit(file, *child, time, depth + 1),
-            Some(Node::Group { children, .. }) => children.iter().any(|&c| visit(file, c, time, depth + 1)),
+            Some(Node::Transform { child, layer, .. }) => !file.hidden_layers.contains(layer) && visit(file, *child, time, depth + 1, seen),
+            Some(Node::Group { children, .. }) => children.iter().any(|&c| visit(file, c, time, depth + 1, seen)),
             Some(Node::Shape { attrs, models, .. }) => magic_prism::scene::shape_model_at(attrs, models, time).and_then(|m| file.models.get(m as usize)).is_some_and(|m| !m.voxels.is_empty()),
             None => false,
         }
@@ -275,7 +277,7 @@ pub fn has_voxels(file: &VoxFile, node: i32, time: i32) -> bool {
         // A file with no scene graph: its objects are its models (-1 - index).
         return file.models.get((-1 - node) as usize).is_some_and(|m| !m.voxels.is_empty());
     }
-    visit(file, node, time, 0)
+    visit(file, node, time, 0, &mut Default::default())
 }
 
 /// Whether an unselected object's faint box is drawn: with Frame on (see `frames_shown`), and
