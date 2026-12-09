@@ -255,3 +255,28 @@ fn stepping_between_frames_matches_a_full_rebuild() {
     assert!(moved > 0, "nothing was reported as changed");
     assert!(baker.set_time(7).is_empty(), "staying on a frame changes nothing");
 }
+
+/// The loader refuses shared or looping scene graphs; no real file in the repo may trip that.
+#[test]
+fn every_vox_file_in_the_repo_still_loads() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().map(|x| x == "vox").unwrap_or(false) {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = vec![];
+    for dir in ["../public/library", "app/assets/library", "../test-scenes"] {
+        walk(std::path::Path::new(dir), &mut files);
+    }
+    assert!(files.len() > 50, "found only {} .vox files", files.len());
+    for f in files {
+        if let Err(e) = vox::parse(&std::fs::read(&f).unwrap()) {
+            panic!("{}: {e}", f.display());
+        }
+    }
+}
