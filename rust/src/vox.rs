@@ -272,7 +272,66 @@ pub fn parse(bytes: &[u8]) -> Result<VoxFile, String> {
         // MAIN's content is empty and its children follow directly, so just continue after content.
         r.pos = end;
     }
+    check_scene_graph(&file.nodes)?;
     Ok(file)
+}
+
+/// The scene graph must have no loops, and must not unfold into an absurd number of objects.
+/// MagicaVoxel writes trees, and older files (version 150) also let several transforms share one
+/// shape, which is fine. A loop (from a damaged or crafted file) would make every walk over the
+/// graph never end, and a deep chain of shared groups would make it repeat work exponentially,
+/// so both are refused here. Links to nodes that don't exist are left for the walkers, which skip
+/// them.
+fn check_scene_graph(nodes: &HashMap<i32, Node>) -> Result<(), String> {
+    /// Far beyond any real scene (the largest have tens of thousands of objects).
+    const MAX_UNFOLDED: u64 = 10_000_000;
+    let kids = |n: &Node| -> Vec<i32> {
+        match n {
+            Node::Transform { child, .. } => vec![*child],
+            Node::Group { children, .. } => children.clone(),
+            Node::Shape { .. } => vec![],
+        }
+    };
+    // Depth-first from every node, without recursion: 1 = on the current path, 2 = done. Each
+    // finished node knows how many nodes it unfolds into (itself plus its children's, shared
+    // children counted once per use), capped so the sum can't overflow.
+    let mut state: HashMap<i32, u8> = HashMap::new();
+    let mut size: HashMap<i32, u64> = HashMap::new();
+    let mut ids: Vec<i32> = nodes.keys().copied().collect();
+    ids.sort_unstable();
+    for root in ids {
+        if state.contains_key(&root) {
+            continue;
+        }
+        let mut stack: Vec<(i32, bool)> = vec![(root, false)];
+        while let Some((id, finished)) = stack.pop() {
+            let ks: Vec<i32> = nodes.get(&id).map(kids).unwrap_or_default().into_iter().filter(|k| nodes.contains_key(k)).collect();
+            if finished {
+                let total = ks.iter().fold(1u64, |a, k| a.saturating_add(size.get(k).copied().unwrap_or(1))).min(MAX_UNFOLDED + 1);
+                if total > MAX_UNFOLDED {
+                    return Err(format!("damaged scene graph: node {id} unfolds into more than {MAX_UNFOLDED} objects"));
+                }
+                size.insert(id, total);
+                state.insert(id, 2);
+                continue;
+            }
+            match state.get(&id) {
+                Some(2) => continue,
+                Some(_) => return Err(format!("damaged scene graph: node {id} is part of a loop")),
+                None => {}
+            }
+            state.insert(id, 1);
+            stack.push((id, true));
+            for k in ks {
+                match state.get(&k) {
+                    Some(1) => return Err(format!("damaged scene graph: node {k} is part of a loop")),
+                    Some(_) => {}
+                    None => stack.push((k, false)),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn default_palette() -> [[u8; 4]; 256] {
@@ -299,6 +358,58 @@ mod tests {
             let m = decode_rotation(r);
             assert_eq!(decode_rotation(encode_rotation(&m)), m, "{r}");
         }
+    }
+
+    fn trn(child: i32) -> Node {
+        Node::Transform { attrs: Dict::new(), child, layer: 0, frames: vec![] }
+    }
+    fn grp(children: Vec<i32>) -> Node {
+        Node::Group { attrs: Dict::new(), children }
+    }
+    fn shp() -> Node {
+        Node::Shape { attrs: Dict::new(), models: vec![(0, None)], model_attrs: vec![Dict::new()] }
+    }
+    fn graph(nodes: Vec<(i32, Node)>) -> Result<(), String> {
+        check_scene_graph(&nodes.into_iter().collect())
+    }
+
+    #[test]
+    fn scene_graph_trees_pass() {
+        assert!(graph(vec![(0, trn(1)), (1, grp(vec![2, 4])), (2, trn(3)), (3, shp()), (4, trn(5)), (5, shp())]).is_ok());
+        // A link to a missing node is tolerated.
+        assert!(graph(vec![(0, trn(1)), (1, grp(vec![2, 99])), (2, trn(3)), (3, shp())]).is_ok());
+        assert!(graph(vec![]).is_ok());
+    }
+
+    #[test]
+    fn scene_graph_shared_shapes_pass() {
+        // Older files (version 150) let several transforms use one shape.
+        assert!(graph(vec![(0, trn(1)), (1, grp(vec![2, 4])), (2, trn(3)), (4, trn(3)), (3, shp())]).is_ok());
+        assert!(graph(vec![(0, trn(1)), (1, grp(vec![2, 2])), (2, trn(3)), (3, shp())]).is_ok());
+    }
+
+    #[test]
+    fn scene_graph_that_unfolds_exponentially_is_refused() {
+        // 40 levels of a group using the level below twice: 2^40 objects.
+        let mut nodes = vec![(0, trn(1)), (1, grp(vec![2, 2]))];
+        for l in 0..40 {
+            let (t, g) = (2 + 2 * l, 3 + 2 * l);
+            nodes.push((t, trn(g)));
+            nodes.push((g, if l == 39 { shp() } else { grp(vec![g + 1, g + 1]) }));
+        }
+        let e = graph(nodes).unwrap_err();
+        assert!(e.contains("unfolds"), "{e}");
+    }
+
+    #[test]
+    fn scene_graph_loops_are_refused() {
+        // Back to the root.
+        let e = graph(vec![(0, trn(1)), (1, grp(vec![2])), (2, trn(0))]).unwrap_err();
+        assert!(e.contains("loop"), "{e}");
+        // A node that is its own child.
+        assert!(graph(vec![(0, trn(1)), (1, grp(vec![])), (5, trn(5))]).unwrap_err().contains("node 5"));
+        // A loop cut off from the root.
+        assert!(graph(vec![(0, trn(1)), (1, grp(vec![])), (7, trn(8)), (8, grp(vec![7]))]).is_err());
     }
 
     #[test]

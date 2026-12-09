@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.5
+
+- Fixed: a damaged or crafted .vox whose scene graph loops, or unfolds into more than 10 million
+  objects through shared groups, is refused with a message instead of hanging the app. Shared
+  shapes, which older MagicaVoxel files (version 150) use, still open: all 823 .vox files tried
+  open as before. A test also opens every .vox in the repo.
+
 ## 0.15.4
 
 - Changed: the Outliner is grouped by layer. Each layer is a row with its name, how many objects
