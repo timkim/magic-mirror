@@ -120,9 +120,28 @@ impl Export {
     }
 }
 
+/// Render animation's frames for a timeline whose end is `end`: the range chosen in the Output
+/// section, where a last frame of -1 means the default, one before the end (frames count from
+/// 0: an end of 30 renders 0-29; a still, 0-0). See farm::default_last_frame.
+pub fn frame_range(chosen: (i32, i32), end: i32) -> (i32, i32) {
+    let first = chosen.0.clamp(0, end);
+    let last = if chosen.1 < 0 { crate::farm::default_last_frame(end) } else { chosen.1.clamp(0, end) };
+    (first, last.max(first))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_animation_defaults_to_one_before_the_end() {
+        assert_eq!(frame_range((0, -1), 30), (0, 29));
+        assert_eq!(frame_range((0, -1), 0), (0, 0));
+        // A range typed in is kept, up to the end itself.
+        assert_eq!(frame_range((3, 30), 30), (3, 30));
+        assert_eq!(frame_range((3, 12), 30), (3, 12));
+        assert_eq!(frame_range((30, -1), 30), (30, 30));
+    }
 
     fn wait(mut e: Export) -> Finished {
         loop {

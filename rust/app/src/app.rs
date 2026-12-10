@@ -1398,7 +1398,7 @@ impl MirrorApp {
         let Some(s) = &self.scene else { return };
         let name = magic_prism::coordinator::safe_name(&s.name);
         let end = self.timeline_end();
-        let (first, last) = (self.export_range.0.clamp(0, end), if self.export_range.1 < 0 { end } else { self.export_range.1.clamp(0, end) });
+        let (first, last) = crate::export::frame_range(self.export_range, end);
         if let Some(dir) = self.prefs.dialog("frames").set_title("Folder for the frames").pick_folder() {
             self.prefs.used_folder("frames", &dir);
             self.start_export(crate::export::Target::Animation { dir, name, first, last: last.max(first) });

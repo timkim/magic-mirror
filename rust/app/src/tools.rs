@@ -76,7 +76,7 @@ pub fn defs() -> Value {
         { "name": "undo", "description": "Undo the last steps (default 1).", "inputSchema": { "type": "object", "properties": { "steps": { "type": "integer" } } } },
         { "name": "save_vox", "description": "Save the scene to its .vox file (like Ctrl+S in the app).", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "farm_status", "description": "Progress of Magic Prism render farm jobs (frames done, frames rendering, average time per frame, video ready) and which worker PCs are online.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation, 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" } } } }
+        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation (frames 0 to the timeline end - 1: frames count from 0, so an end of 30 is frames 0-29), 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" } } } }
     ])
 }
 
@@ -631,7 +631,7 @@ impl MirrorApp {
                 let end = self.timeline_end();
                 let s = self.scene.as_ref().unwrap();
                 let first = a["first_frame"].as_i64().unwrap_or(0) as i32;
-                let last = a["last_frame"].as_i64().map(|v| v as i32).unwrap_or(end);
+                let last = a["last_frame"].as_i64().map(|v| v as i32).unwrap_or(crate::farm::default_last_frame(end));
                 let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
                 self.farm.send_job(&s.name, &s.bytes, &self.settings, first, last, a["samples"].as_u64().unwrap_or(256) as u32, hdr);
                 Ok(text(format!("Sending frames {first}-{last} to {}; check farm_status", self.farm.url())))
@@ -831,7 +831,7 @@ impl MirrorApp {
             "counts": { "objects": placed.len(), "groups": groups, "models": file.models.len(), "hidden": hidden, "top_level": top.len() },
             "world_bounds": [g.origin, hi],
             "ground_height": s.ground,
-            "animation": { "last_frame": self.timeline_end(), "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 30.0), "view_follows_camera_keys": self.tl.camera_follow },
+            "animation": { "last_frame": self.timeline_end(), "rendered_by_default": [0, crate::farm::default_last_frame(self.timeline_end())], "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 30.0), "view_follows_camera_keys": self.tl.camera_follow },
             "camera_keyframes": if keys.len() <= 12 { json!(keys) } else { json!(format!("{} keys from frame {} to {}", keys.len(), keys[0]["frame"], keys[keys.len() - 1]["frame"])) },
             "layers": file.layers.iter().filter(|(id, d)| d.contains_key("_name") || file.hidden_layers.contains(id)).map(|(id, d)| json!({ "id": id, "name": d.get("_name"), "hidden": file.hidden_layers.contains(id) })).collect::<Vec<_>>(),
             "top_level": top.iter().take(60).map(|(p, pl)| self.object_record(p, pl.as_ref())).collect::<Vec<_>>(),

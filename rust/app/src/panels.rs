@@ -249,7 +249,7 @@ impl MirrorApp {
             ui.label(theme::dim("/"));
             // (A scene with no animation has end 0: shown as 1, and not saved as a change.)
             let mut e = end.max(1);
-            if ui.add(egui::DragValue::new(&mut e).range(1..=100_000).speed(0.25)).on_hover_text("End frame: the last frame of the animation, for playback and rendering").changed() && e != end.max(1) {
+            if ui.add(egui::DragValue::new(&mut e).range(1..=100_000).speed(0.25)).on_hover_text("End frame: the length of the animation in frames, for playback and rendering. Frames count from 0, so Render animation and the farm render frames 0-29 for 30").changed() && e != end.max(1) {
                 self.settings.set("anim.end", json!(e));
                 self.keys_dirty = true;
                 if self.time > e {
@@ -1015,11 +1015,12 @@ impl MirrorApp {
             if end > 0 {
                 ui.label(theme::dim("Frames"));
                 ui.horizontal(|ui| {
-                    let (mut a, mut b) = (self.export_range.0.clamp(0, end), if self.export_range.1 < 0 { end } else { self.export_range.1.min(end) });
+                    let to = crate::farm::default_last_frame(end);
+                    let (mut a, mut b) = (self.export_range.0.clamp(0, end), if self.export_range.1 < 0 { to } else { self.export_range.1.min(end) });
                     ui.add(egui::DragValue::new(&mut a).range(0..=end));
                     ui.label("to");
                     ui.add(egui::DragValue::new(&mut b).range(a..=end));
-                    self.export_range = (a, if b == end { -1 } else { b });
+                    self.export_range = (a, if b == to { -1 } else { b });
                 });
                 ui.end_row();
             }
