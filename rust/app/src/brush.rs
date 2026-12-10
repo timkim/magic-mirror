@@ -192,27 +192,6 @@ pub fn centre_cells(a: Cell, b: Cell, axis: usize, circle: bool, filled: bool) -
     out
 }
 
-/// Align the view to the nearest face: yaw to the nearest quarter turn, pitch level, or
-/// straight down / up when it is steeper than 45° (the web app's key 5).
-pub fn align_view(yaw: f64, pitch: f64) -> (f64, f64) {
-    // Halves round up, as the web app's Math.round does.
-    let y = (yaw / 90.0 + 0.5).floor() * 90.0;
-    let y = if y > 180.0 { y - 360.0 } else if y <= -180.0 { y + 360.0 } else { y };
-    (y, if pitch.abs() > 45.0 { pitch.signum() * 89.0 } else { 0.0 })
-}
-
-impl crate::app::MirrorApp {
-    /// Turn the camera to face the nearest side of the scene straight on (or look straight
-    /// down or up when it is already steep). Target, distance and lens stay.
-    pub fn align_view(&mut self) {
-        let (yaw, pitch) = align_view(self.settings.num("cam.yaw", -135.0), self.settings.num("cam.pitch", 30.0));
-        self.settings.set("cam.yaw", serde_json::json!(yaw));
-        self.settings.set("cam.pitch", serde_json::json!(pitch));
-        self.changed();
-        self.say(format!("View aligned: yaw {yaw:.0}, pitch {pitch:.0}"));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! The cell counts of the web app's test/brush.test.ts, on the same models and hits.
@@ -298,14 +277,5 @@ mod tests {
         assert_eq!(centre_cells([5, 5, 0], [7, 5, 0], 2, false, false).len(), 16);
         assert!(centre_cells([5, 5, 3], [7, 6, 3], 2, false, true).iter().all(|c| c[2] == 3));
         assert_eq!(centre_cells([5, 5, 0], [5, 5, 0], 2, true, true), vec![[5, 5, 0]]);
-    }
-
-    #[test]
-    fn align_view_snaps_to_faces() {
-        assert_eq!(align_view(-135.0, 30.0), (-90.0, 0.0));
-        assert_eq!(align_view(100.0, 50.0), (90.0, 89.0));
-        assert_eq!(align_view(170.0, -60.0), (180.0, -89.0));
-        assert_eq!(align_view(-170.0, 10.0), (180.0, 0.0));
-        assert_eq!(align_view(20.0, -44.0), (0.0, 0.0));
     }
 }

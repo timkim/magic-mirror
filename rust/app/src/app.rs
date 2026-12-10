@@ -1620,12 +1620,10 @@ impl MirrorApp {
         if k(egui::Key::Num7) && self.scene.is_some() {
             self.store_slot(self.slot.unwrap_or(0));
         }
-        if k(egui::Key::Num5) && self.scene.is_some() {
-            self.reset_camera();
-        }
-        // 6 aligns the view to the nearest face; K keys the camera at this frame.
-        if k(egui::Key::Num6) && self.scene.is_some() {
-            self.align_view();
+        // 5 (and 6, as before) looks square at the nearest side, top or bottom (camera.rs
+        // `square_view`); K keys the camera at this frame.
+        if (k(egui::Key::Num5) || k(egui::Key::Num6)) && self.scene.is_some() {
+            self.square_view();
         }
         if k(egui::Key::K) && self.scene.is_some() {
             self.key_camera();

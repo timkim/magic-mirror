@@ -214,6 +214,11 @@ impl Editing {
         Some(p[0] as usize + self.size[0] as usize * (p[1] as usize + self.size[1] as usize * p[2] as usize))
     }
 
+    /// Whether cell `p` holds a voxel (false outside the model).
+    pub fn filled(&self, p: [i32; 3]) -> bool {
+        self.cell(p).is_some_and(|c| self.index[c] > 0)
+    }
+
     pub fn color_at(&self, file: &VoxFile, p: [i32; 3]) -> u8 {
         match self.cell(p).map(|c| self.index[c]) {
             Some(i) if i > 0 => file.models[self.model].voxels[i as usize - 1][3],
