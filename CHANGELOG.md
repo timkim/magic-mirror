@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.2
+
+- Fixed: in the Model view, an orthographic view straight down, straight up or side-on at yaw
+  -90, 90 or 180 smeared voxels into bars and cut the picture off. A view direction that should
+  have been exactly zero on one axis was a tiny negative number, and the voxel march stepped the
+  wrong way along it.
+- Fixed: in the Model view a pitch of exactly 90 or -90 now follows yaw, and panning straight
+  down follows the mouse.
+- Known, not fixed yet: the Render view and farm frames have the same fault in those
+  orthographic views.
+
 ## 0.16.1
 
 - Changed: the timeline ends one frame before its length. With 30 frames, playback, scrubbing,
