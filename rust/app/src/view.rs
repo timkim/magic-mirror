@@ -12,9 +12,9 @@ use magic_prism::scene::transform_voxel;
 use magic_prism::settings::{self, Camera};
 
 /// The camera as the shaders see it, for rays from the mouse and drawing outlines.
-struct Lens {
-    cam: Camera,
-    rect: Rect,
+pub(crate) struct Lens {
+    pub(crate) cam: Camera,
+    pub(crate) rect: Rect,
 }
 
 impl Lens {
@@ -25,7 +25,7 @@ impl Lens {
     }
 
     /// World ray under a screen point (same as previewRay in the Model view shader).
-    fn ray(&self, p: Pos2) -> ([f64; 3], [f64; 3]) {
+    pub(crate) fn ray(&self, p: Pos2) -> ([f64; 3], [f64; 3]) {
         let (x, y, aspect) = self.ndc(p);
         let c = &self.cam;
         let k = c.scale;
@@ -39,7 +39,7 @@ impl Lens {
         }
     }
 
-    fn project(&self, w: [f64; 3]) -> Option<Pos2> {
+    pub(crate) fn project(&self, w: [f64; 3]) -> Option<Pos2> {
         let c = &self.cam;
         let d = [0, 1, 2].map(|i| w[i] - c.position[i]);
         let dot = |a: [f64; 3]| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
@@ -183,6 +183,12 @@ pub struct Marquee {
     start: Pos2,
     voxels: std::collections::HashSet<[i32; 3]>,
     objects: Vec<i32>,
+}
+
+/// Where a selection rectangle being dragged ends: the same point for drawing it and for what
+/// it takes when let go.
+fn marquee_end(response: &egui::Response) -> Option<Pos2> {
+    response.interact_pointer_pos().or(response.hover_pos())
 }
 
 /// Whether a ray passes through a world box [lo, hi].
@@ -901,14 +907,16 @@ impl MirrorApp {
             let selecting = matches!(tool, edit::Tool::Marquee | edit::Tool::RegionSelect);
             // Marquee Rect, or a selecting drag that starts off the model: a screen rectangle.
             if response.drag_started_by(PointerButton::Primary) && selecting && (self.editor.opts.marquee == edit::MarqueeKind::Rect && tool == edit::Tool::Marquee || target.is_none()) {
-                if let Some(p) = response.interact_pointer_pos() {
+                // From where the button went down (a drag only starts once the pointer has moved
+                // a few points).
+                if let Some(p) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()) {
                     self.marquee = Some(Marquee { start: p, voxels: self.editor.selection.clone(), objects: vec![] });
                 }
             }
             if self.marquee.is_some() {
                 if ui.input(|i| i.pointer.primary_released()) {
                     let m = self.marquee.take().unwrap();
-                    if let Some(end) = response.interact_pointer_pos().or(response.hover_pos()) {
+                    if let Some(end) = marquee_end(response) {
                         let inside = self.voxels_in(lens, Rect::from_two_pos(m.start, end));
                         let scene = self.scene.as_ref().unwrap();
                         self.editor.select_cells(&scene.baker.file, &m.voxels, inside, mods);
@@ -980,7 +988,7 @@ impl MirrorApp {
                     // A drag on empty space selects with a rectangle.
                     let mut objects = self.editor.objects();
                     objects.retain(|_| shift || ctrl);
-                    self.marquee = Some(Marquee { start, voxels: Default::default(), objects });
+                    self.marquee = Some(Marquee { start: at, voxels: Default::default(), objects });
                 }
                 if grabbed {
                     let scene = self.scene.as_ref().unwrap();
@@ -1026,7 +1034,7 @@ impl MirrorApp {
         if self.marquee.is_some() {
             if ui.input(|i| i.pointer.primary_released()) {
                 let m = self.marquee.take().unwrap();
-                if let Some(end) = response.interact_pointer_pos().or(response.hover_pos()) {
+                if let Some(end) = marquee_end(response) {
                     let r = Rect::from_two_pos(m.start, end);
                     let inside = self.objects_in(lens, r);
                     let mut sel = m.objects;
@@ -1085,7 +1093,7 @@ impl MirrorApp {
     fn overlays(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
         let Some(scene) = &self.scene else { return };
         let painter = ui.painter_at(lens.rect);
-        if let (Some(m), Some(p)) = (&self.marquee, response.hover_pos().or(response.interact_pointer_pos())) {
+        if let (Some(m), Some(p)) = (&self.marquee, marquee_end(response)) {
             let r = Rect::from_two_pos(m.start, p);
             let c = if self.editor.editing.is_some() { Color32::from_rgb(0xff, 0xd8, 0x4a) } else { theme::LIVE };
             painter.rect_filled(r, 0.0, c.gamma_multiply(0.08));
@@ -1258,35 +1266,37 @@ impl MirrorApp {
         self.model_dirty = true;
     }
 
-    /// The edited model's voxels whose centres are inside a screen rectangle, front and back.
+    /// The edited model's voxels that a screen rectangle takes: those with a face you can see
+    /// inside it, even in part (marquee.rs).
     fn voxels_in(&self, lens: &Lens, r: Rect) -> Vec<[i32; 3]> {
         let Some(scene) = &self.scene else { return vec![] };
         let (Some(e), Some(pl)) = (&self.editor.editing, self.editor.edit_placement(&scene.baker)) else { return vec![] };
-        let file = &scene.baker.file;
-        file.models[e.model]
-            .voxels
-            .iter()
-            .map(|v| [v[0] as i32, v[1] as i32, v[2] as i32])
-            .filter(|c| {
-                let w = transform_voxel(file, &pl, c[0], c[1], c[2]);
-                lens.project(w.map(|v| v as f64 + 0.5)).is_some_and(|p| r.contains(p))
-            })
-            .collect()
+        crate::marquee::voxels_in(lens, r, &scene.baker.file, e.model, &pl, &|c| e.filled(c))
     }
 
-    /// The objects in the open group (or at the top level) whose middles are inside a screen
-    /// rectangle. Hidden ones are left out.
+    /// The objects in the open group (or at the top level) that a screen rectangle takes: those
+    /// with a voxel you can see inside it, or, with no voxels, whose box meets it (marquee.rs).
+    /// Hidden and locked ones are left out.
     fn objects_in(&self, lens: &Lens, r: Rect) -> Vec<i32> {
         let Some(scene) = &self.scene else { return vec![] };
         let file = &scene.baker.file;
-        crate::objects::children_at(file, &self.editor.focus)
+        let g = &scene.baker.grid;
+        let grid = (g.origin, [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1));
+        let solid = |c: [i32; 3]| (0..3).all(|i| c[i] >= grid.0[i] && c[i] <= grid.1[i]) && g.get((c[0] - grid.0[0]) as usize, (c[1] - grid.0[1]) as usize, (c[2] - grid.0[2]) as usize) != 0;
+        let focus = &self.editor.focus;
+        // Each model under the object at this level that it belongs to.
+        let mut places: std::collections::HashMap<i32, Vec<magic_prism::scene::Placed>> = Default::default();
+        for (path, p) in magic_prism::scene::placements(file, scene.baker.time) {
+            if path.len() > focus.len() && path[..focus.len()] == focus[..] {
+                places.entry(path[focus.len()]).or_default().push(p);
+            }
+        }
+        crate::objects::children_at(file, focus)
             .into_iter()
             .filter(|n| !crate::objects::is_hidden(file, *n) && !self.editor.locked(file, *n))
             .filter(|n| {
-                scene.bounds.get(n).is_some_and(|(lo, hi)| {
-                    let c = [0, 1, 2].map(|i| (lo[i] as f64 + hi[i] as f64 + 1.0) / 2.0);
-                    lens.project(c).is_some_and(|p| r.contains(p))
-                })
+                let Some(b) = scene.bounds.get(n) else { return false };
+                crate::marquee::object_in(lens, r, file, places.get(n).map_or(&[][..], |v| &v[..]), *b, grid, &solid)
             })
             .collect()
     }

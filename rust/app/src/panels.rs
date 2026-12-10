@@ -736,7 +736,7 @@ impl MirrorApp {
             }
             Tool::Marquee => {
                 ui.label(theme::dim("Marquee"));
-                let kinds = [(MarqueeKind::Rect, icons::RECTANGLE_DASHED, "Rectangle (R): everything inside it on screen, front to back"), (MarqueeKind::Brush, icons::PAINT_BRUSH, "Brush: paint the selection with the voxel brush"), (MarqueeKind::Box, icons::CUBE_TRANSPARENT, "Box: a rectangle on a face, all the way through the model")];
+                let kinds = [(MarqueeKind::Rect, icons::RECTANGLE_DASHED, "Rectangle (R): every voxel with a face you can see inside it, even in part (not the ones hidden behind)"), (MarqueeKind::Brush, icons::PAINT_BRUSH, "Brush: paint the selection with the voxel brush"), (MarqueeKind::Box, icons::CUBE_TRANSPARENT, "Box: a rectangle on a face, all the way through the model")];
                 if let Some(i) = button_rows(ui, kinds.iter().map(|(k, g, tip)| btn(*g, *tip).on(o.marquee == *k)).collect()) {
                     o.marquee = kinds[i].0;
                 }
@@ -1160,11 +1160,11 @@ impl MirrorApp {
             if ui.add_enabled(has, egui::Button::new(RichText::new(icons::SELECTION).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Frame the selection (F)").clicked() {
                 self.frame_selected();
             }
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Reset the camera (5): the view a newly opened scene gets, the whole scene from the front left (yaw -135, pitch 30, no roll); the lens stays").clicked() {
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::ARROW_COUNTER_CLOCKWISE).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Reset the camera: the view a newly opened scene gets, the whole scene from the front left (yaw -135, pitch 30, no roll); the lens stays").clicked() {
                 self.reset_camera();
             }
-            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::CUBE_FOCUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Align the view to the nearest face (6): straight on from the side, or from above or below").clicked() {
-                self.align_view();
+            if ui.add_enabled(has, egui::Button::new(RichText::new(icons::CUBE_FOCUS).size(16.0)).min_size(egui::vec2(30.0, 28.0))).on_hover_text("Straight on (5): look square at the nearest side, or from straight above or below when looking down or up more than 45°; no roll. Zoom, target and projection stay").clicked() {
+                self.square_view();
             }
             });
             ui.add_space(GAP);

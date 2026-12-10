@@ -49,6 +49,7 @@ mod swatches;
 mod palette_fit;
 mod column_fit;
 mod world;
+mod marquee;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]

@@ -136,9 +136,172 @@ pub fn reset(s: &mut Snapshot, lo: [f64; 3], hi: [f64; 3], aspect: f64) {
     frame_box(s, lo, hi, aspect);
 }
 
+/// The pitch of the straight-down (and, negated, straight-up) view. Not quite 90°: at exactly
+/// 90° the renderer's camera ignores yaw (its right is always +X), so the picture would turn
+/// whichever way you were facing; 0.01° short, yaw still decides which way is up on screen and a
+/// voxel's sides show less than a thousandth of a pixel at any zoom you'd use.
+pub const STRAIGHT_DOWN: f64 = 89.99;
+
+/// The nearest straight-on view to `yaw`, `pitch` (degrees): one of the four sides (pitch 0, yaw
+/// a multiple of 90°), or the top or bottom when the pitch is steeper than 45° (exactly 45°
+/// stays a side), with the yaw squared up too so the model's axes run along the screen's. Yaw
+/// halves go to the larger multiple (-135° to -90°, 135° to 180°, 45° to 90°), and the yaw
+/// comes back in (-180°, 180°].
+pub fn square_view(yaw: f64, pitch: f64) -> (f64, f64) {
+    let y = (yaw / 90.0 + 0.5).floor() * 90.0;
+    let y = y.rem_euclid(360.0);
+    let y = if y > 180.0 { y - 360.0 } else { y };
+    let y = if y == 0.0 { 0.0 } else { y };
+    (y, if pitch.abs() > 45.0 { pitch.signum() * STRAIGHT_DOWN } else { 0.0 })
+}
+
+/// Turn the camera to the nearest straight-on view (`square_view`) with no roll. Target,
+/// distance, zoom and projection stay. The new yaw and pitch, or None when the view already was
+/// straight on (then nothing is set).
+pub fn square_up(s: &mut Snapshot) -> Option<(f64, f64)> {
+    let (yaw, pitch, roll) = (s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0), s.num("cam.roll", 0.0));
+    let (y, p) = square_view(yaw, pitch);
+    let same_yaw = ((yaw - y).rem_euclid(360.0)).min((y - yaw).rem_euclid(360.0)) < 1e-6;
+    if same_yaw && (pitch - p).abs() < 1e-6 && roll.abs() < 1e-6 {
+        return None;
+    }
+    s.set("cam.yaw", json!(y));
+    s.set("cam.pitch", json!(p));
+    s.set("cam.roll", json!(0.0));
+    Some((y, p))
+}
+
+impl crate::app::MirrorApp {
+    /// Keys 5 and 6 (and the camera rail's button): look square at the nearest side, or the top
+    /// or bottom. A view change only: no undo step, and the scene doesn't become unsaved (the
+    /// view isn't part of what Save writes unless you store it in a camera slot or key it).
+    pub fn square_view(&mut self) {
+        match square_up(&mut self.settings) {
+            Some((yaw, pitch)) => {
+                self.changed();
+                let side = if pitch > 45.0 { "top" } else if pitch < -45.0 { "bottom" } else { "side" };
+                self.say(format!("View straight on from the {side} (yaw {yaw:.0}, pitch {pitch:.0})"));
+            }
+            None => self.say("The view is already straight on"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn square_view_takes_the_nearest_straight_on_view() {
+        let d = STRAIGHT_DOWN;
+        for (yaw, pitch, want) in [
+            // Sides.
+            (-135.0, 30.0, (-90.0, 0.0)),
+            (135.0, 30.0, (180.0, 0.0)),
+            (45.0, 0.0, (90.0, 0.0)),
+            (-45.0, 0.0, (0.0, 0.0)),
+            (359.0, 10.0, (0.0, 0.0)),
+            (-359.0, 10.0, (0.0, 0.0)),
+            (181.0, 0.0, (180.0, 0.0)),
+            (-179.0, -20.0, (180.0, 0.0)),
+            (-180.0, 0.0, (180.0, 0.0)),
+            (44.9, 44.9, (0.0, 0.0)),
+            (20.0, -44.0, (0.0, 0.0)),
+            // Exactly 45° stays a side.
+            (10.0, 45.0, (0.0, 0.0)),
+            (10.0, -45.0, (0.0, 0.0)),
+            // Top and bottom, the yaw squared up as well.
+            (100.0, 45.1, (90.0, d)),
+            (-135.0, 60.0, (-90.0, d)),
+            (170.0, -60.0, (180.0, -d)),
+            (-100.0, 89.0, (-90.0, d)),
+            (30.0, 90.0, (0.0, d)),
+            (-30.0, -90.0, (0.0, -d)),
+            // Already straight on: the same.
+            (0.0, 0.0, (0.0, 0.0)),
+            (90.0, 0.0, (90.0, 0.0)),
+            (-90.0, d, (-90.0, d)),
+            (180.0, -d, (180.0, -d)),
+        ] {
+            assert_eq!(square_view(yaw, pitch), want, "yaw {yaw}, pitch {pitch}");
+        }
+    }
+
+    /// 5 typed into a text or number field goes into the field: `keys` returns before the view
+    /// keys whenever a field has the keyboard (fields::typing), and only then.
+    #[test]
+    fn five_in_a_field_is_typed_not_a_view_key() {
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        let (mut text, mut size) = (String::new(), 32);
+        let (name, number) = (egui::Id::unique("name field"), egui::Id::unique("size field"));
+        // One frame as the app runs it: the keys' view of things first, then the fields.
+        let frame = |events: Vec<egui::Event>, focus: Option<egui::Id>, text: &mut String, size: &mut i32| {
+            let mut seen = (false, false);
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let ctx = ui.ctx().clone();
+                seen = (crate::fields::typing(&ctx), ctx.input(|i| i.key_pressed(egui::Key::Num5)));
+                ui.add(egui::TextEdit::singleline(text).id(name));
+                ui.push_id(number, |ui| ui.add(egui::DragValue::new(size)));
+                match focus {
+                    Some(f) => ui.memory_mut(|m| m.request_focus(f)),
+                    None => ui.memory_mut(|m| m.stop_text_input()),
+                }
+            });
+            out.textures_delta.clear();
+            seen
+        };
+        let five = || vec![egui::Event::Key { key: egui::Key::Num5, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, egui::Event::Text("5".into())];
+        frame(vec![], Some(name), &mut text, &mut size);
+        let (typing, pressed) = frame(five(), Some(name), &mut text, &mut size);
+        assert!(typing && pressed, "the key is there, but the app's keys stop at `typing`");
+        assert_eq!(text, "5");
+        // With no field in focus, 5 reaches the view keys.
+        frame(vec![], None, &mut text, &mut size);
+        frame(vec![], None, &mut text, &mut size);
+        assert_eq!(frame(five(), None, &mut text, &mut size), (false, true));
+        assert_eq!(text, "5");
+    }
+
+    #[test]
+    fn square_up_changes_only_the_turn_and_not_twice() {
+        let mut s = snap(-135.0, 30.0, 12.0);
+        s.set("cam.target", json!([3.0, 4.0, 5.0]));
+        s.set("cam.distance", json!(77.0));
+        s.set("cam.orthoSize", json!(21.0));
+        s.set("cam.projection", json!("orth"));
+        let before = s.0.clone();
+        assert_eq!(square_up(&mut s), Some((-90.0, 0.0)));
+        assert_eq!(s.num("cam.roll", 9.0), 0.0);
+        for (k, v) in &before {
+            if !["cam.yaw", "cam.pitch", "cam.roll"].contains(&k.as_str()) {
+                assert_eq!(s.0.get(k), Some(v), "{k}");
+            }
+        }
+        // Again: already straight on, nothing changes (no cycling between views).
+        let once = s.0.clone();
+        assert_eq!(square_up(&mut s), None);
+        assert_eq!(s.0, once);
+        // -180° is the same as 180°.
+        let mut s = snap(-180.0, 0.0, 0.0);
+        assert_eq!(square_up(&mut s), None);
+        // From above: straight down, with the picture square to the model's axes (right along
+        // a world axis, up along the other).
+        let mut s = snap(-120.0, 70.0, 0.0);
+        assert_eq!(square_up(&mut s), Some((-90.0, STRAIGHT_DOWN)));
+        let c = magic_prism::settings::frame(&s, 0.0).camera;
+        assert!(c.forward[2] < -0.99999);
+        for v in [c.right, c.up] {
+            let big = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            assert!(big > 0.99999 && v[2].abs() < 1e-3, "{v:?}");
+        }
+        // The view keys aren't saved with the scene: the fingerprint Save compares (what makes
+        // the scene unsaved) doesn't change.
+        let mut s = snap(-135.0, 30.0, 5.0);
+        let saved = magic_prism::vox_settings::settings_fingerprint(&s);
+        square_up(&mut s);
+        assert_eq!(magic_prism::vox_settings::settings_fingerprint(&s), saved);
+    }
 
     #[test]
     fn reset_is_the_view_a_new_scene_opens_with() {
