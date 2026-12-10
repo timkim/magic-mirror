@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.16.0
+
+- Fixed: pasting into a new, empty layer. The layer row last clicked (timeline or Outliner) is
+  now the current layer, marked on its row, and paste puts objects there. Ctrl+V over the
+  timeline pastes objects when objects were copied last.
+- New: in the Outliner, drag object or group rows onto another layer to move them there.
+- New: right-click menu on timeline and Outliner rows: Rename, Cut, Copy, Paste, Duplicate,
+  Delete, Hide/Show on objects; Rename, Paste onto this layer, Hide/Show, Lock/Unlock, Select
+  its objects, Move the selected objects here, Remove on layers.
+- Changed: a click on an Outliner layer row picks it as the current layer; the triangle or a
+  double-click opens and closes it. Named empty layers are listed.
+- Fixed: the Rect marquee missed voxels. It only took voxels whose centre was inside the
+  rectangle. It now takes every voxel with any visible face inside it, and no longer takes
+  voxels hidden behind others (the Box marquee still goes through). The world-view rectangle
+  had the same fault and is fixed the same way.
+- Changed: key 5 (and 6) snaps the view to the nearest straight-on view: a side, or top/bottom
+  when looking more down than across. Reset camera is the camera rail button.
+- Fixed: the default last frame for the farm, Render animation and the assistant's farm tool is
+  one before the timeline end, so "0 / 30" renders frames 0-29 (it rendered 31 frames).
+- New: when a farm job finishes the controller logs a summary: total time, time per frame, and
+  per computer the frames rendered, render time, average and re-issued frames. It is also saved
+  as `<name>_stats.txt` beside the frames and shown under the job in the farm panel.
+
 ## 0.15.5
 
 - Fixed: a damaged or crafted .vox whose scene graph loops, or unfolds into more than 10 million
