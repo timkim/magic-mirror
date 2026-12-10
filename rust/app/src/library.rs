@@ -465,19 +465,28 @@ impl MirrorApp {
         }
         let asset = self.library_bytes(e).and_then(|b| libstore::parse_asset(&b).map_err(|x| format!("Couldn't read {}: {x}", e.file)))?;
         let focus = if top_level { vec![] } else { self.editor.focus.clone() };
+        // On the current layer when one has been picked (at the top level: layers.rs).
+        let current = self.tl.current_layer;
         let s = self.scene.as_mut().unwrap();
-        let done = libstore::place(&mut self.editor, &mut s.baker.file, &focus, &asset, &e.name, at, quarters)?;
+        let done = crate::layers::place_on(&mut self.editor, &mut s.baker.file, &focus, &asset, &e.name, at, quarters, current)?;
+        let (onto, locked) = crate::layers::onto_words(&s.baker.file, &self.editor.locked_layers, crate::layers::paste_layer(&focus, current));
         s.frames = magic_prism::scene::animation_length(&s.baker.file);
         if done.added > 0 {
             self.palette_changed();
         }
         let root = done.roots[0];
-        if focus == self.editor.focus {
+        if locked {
+            // (It can't be selected on a locked layer.)
+            if focus == self.editor.focus {
+                self.editor.select_only(None);
+            }
+        } else if focus == self.editor.focus {
             self.editor.select_only(Some(root));
         }
         self.graph_changed(true);
         self.log.add("library", format!("Placed {} ({}) at {at:?}: {} palette colours added, {} matched to the nearest", e.name, e.file, done.added, done.nearest));
         let note = if done.nearest > 0 { format!("; the palette was full, so {} colour{} use the nearest one", done.nearest, if done.nearest == 1 { "" } else { "s" }) } else { String::new() };
-        Ok((root, format!("Added {}{note}", e.name)))
+        let then = if locked { " (the layer is locked: unlock it to move it)" } else { "" };
+        Ok((root, format!("Added {}{onto}{note}{then}", e.name)))
     }
 }

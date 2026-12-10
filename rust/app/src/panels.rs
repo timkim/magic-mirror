@@ -222,6 +222,12 @@ impl MirrorApp {
 
     pub fn timeline(&mut self, ui: &mut egui::Ui) {
         let end = self.timeline_end();
+        // The last frame: one before the length (frames.rs); nothing plays, scrubs or steps past it.
+        let last = crate::frames::last_frame(end);
+        if self.time > last {
+            // (The length got shorter, or the keys it came from went.)
+            self.set_time(last);
+        }
         ui.horizontal(|ui| {
             if icon(ui, icons::SKIP_BACK, "First frame", false).clicked() {
                 self.set_time(0);
@@ -230,30 +236,38 @@ impl MirrorApp {
                 self.set_time(self.time - 1);
             }
             let play = if self.playing { icons::PAUSE } else { icons::PLAY };
-            if icon(ui, play, "Play or pause (Space)", self.playing).clicked() && end > 0 {
+            if icon(ui, play, "Play or pause (Space)", self.playing).clicked() && last > 0 {
                 self.playing = !self.playing;
                 self.play_clock = Instant::now();
             }
             if icon(ui, icons::CARET_RIGHT, "Next frame (.)", false).clicked() {
                 self.set_time(self.time + 1);
             }
-            if icon(ui, icons::SKIP_FORWARD, "Last frame", false).clicked() {
-                self.set_time(end);
+            if icon(ui, icons::SKIP_FORWARD, &format!("Last frame ({last})"), false).clicked() {
+                self.set_time(last);
             }
-            // Current frame / end frame, and the playback settings, as their own group.
+            // Current frame / last frame, then the length in frames, and the playback settings,
+            // as their own group.
             ui.add_space(16.0);
             let mut t = self.time;
-            if ui.add(egui::DragValue::new(&mut t).range(0..=end).speed(0.25)).on_hover_text("Current frame").changed() {
+            if ui.add(egui::DragValue::new(&mut t).range(0..=last).speed(0.25)).on_hover_text(format!("Current frame: 0 to {last}, the last frame (one before the length)")).changed() {
                 self.set_time(t);
             }
-            ui.label(theme::dim("/"));
-            // (A scene with no animation has end 0: shown as 1, and not saved as a change.)
+            ui.label(theme::dim(format!("/ {last}"))).on_hover_text("The last frame: playback, scrubbing and rendering stop here");
+            ui.add_space(8.0);
+            // (A scene with no animation has length 0: shown as 1, and not saved as a change.)
             let mut e = end.max(1);
-            if ui.add(egui::DragValue::new(&mut e).range(1..=100_000).speed(0.25)).on_hover_text("End frame: the length of the animation in frames, for playback and rendering. Frames count from 0, so Render animation and the farm render frames 0-29 for 30").changed() && e != end.max(1) {
+            let unit = if e == 1 { " frame" } else { " frames" };
+            let tip = if e == 1 {
+                "Length of the animation in frames, for playback and rendering. Frames count from 0, so a length of 1 is frame 0 only (a still)".to_string()
+            } else {
+                format!("Length of the animation in frames, for playback and rendering. Frames count from 0, so {e} frames are 0 to {}. A key at frame {e} (as in a loop that repeats frame 0 there) stays on the timeline and shapes the motion up to frame {}, but the playhead doesn't go there and it isn't rendered: to see or render it, make the length {}", e - 1, e - 1, e + 1)
+            };
+            if ui.add(egui::DragValue::new(&mut e).range(1..=100_000).speed(0.25).suffix(unit)).on_hover_text(tip).changed() && e != end.max(1) {
                 self.settings.set("anim.end", json!(e));
                 self.keys_dirty = true;
-                if self.time > e {
-                    self.set_time(e);
+                if self.time > crate::frames::last_frame(e) {
+                    self.set_time(crate::frames::last_frame(e));
                 }
             }
             ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0), |ui| {
@@ -1016,11 +1030,12 @@ impl MirrorApp {
             if end > 0 {
                 ui.label(theme::dim("Frames"));
                 ui.horizontal(|ui| {
-                    let to = crate::farm::default_last_frame(end);
-                    let (mut a, mut b) = (self.export_range.0.clamp(0, end), if self.export_range.1 < 0 { to } else { self.export_range.1.min(end) });
-                    ui.add(egui::DragValue::new(&mut a).range(0..=end));
+                    // (0 to the last frame, one before the length: frames.rs.)
+                    let to = crate::frames::last_frame(end);
+                    let (mut a, mut b) = (self.export_range.0.clamp(0, to), if self.export_range.1 < 0 { to } else { self.export_range.1.min(to) });
+                    ui.add(egui::DragValue::new(&mut a).range(0..=to));
                     ui.label("to");
-                    ui.add(egui::DragValue::new(&mut b).range(a..=end));
+                    ui.add(egui::DragValue::new(&mut b).range(a..=to));
                     self.export_range = (a, if b == to { -1 } else { b });
                 });
                 ui.end_row();

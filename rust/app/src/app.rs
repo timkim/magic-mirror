@@ -645,9 +645,10 @@ impl MirrorApp {
     }
 
     pub fn set_time(&mut self, t: i32) {
-        let end = self.timeline_end();
+        let len = self.timeline_end();
         let Some(s) = &mut self.scene else { return };
-        let t = t.clamp(0, end);
+        // (0 to the last frame, one before the length: frames.rs.)
+        let t = crate::frames::clamp(t, len);
         if t == self.time {
             return;
         }
@@ -708,14 +709,21 @@ impl MirrorApp {
         self.changed();
     }
 
-    /// The last frame: the end frame set in the timeline, or else the last key in the scene.
+    /// The timeline's length in frames (the N of its end field): the end set in the timeline,
+    /// or else the last key in the scene. Frames 0 to N - 1 play and render: see `last_frame`.
     pub fn timeline_end(&self) -> i32 {
         let set = self.settings.num("anim.end", 0.0) as i32;
         if set > 0 {
             return set;
         }
         let last_key = self.camera_keys().iter().filter_map(|k| k["frame"].as_f64()).fold(0.0, f64::max) as i32;
-        self.scene.as_ref().map(|s| s.frames).unwrap_or(0).max(self.settings.num("anim.end", 0.0) as i32).max(last_key)
+        crate::frames::length(set, self.scene.as_ref().map(|s| s.frames).unwrap_or(0), last_key)
+    }
+
+    /// The last frame anywhere in the app (playback, scrubbing, stepping, rendering by default):
+    /// one before the timeline's length; 0 for a still (frames.rs).
+    pub fn last_frame(&self) -> i32 {
+        crate::frames::last_frame(self.timeline_end())
     }
 
     /// Camera keyframes (the `cam.keys` setting, as in the web app), sorted by frame.
@@ -1184,13 +1192,20 @@ impl MirrorApp {
         let size = self.sel_ui.new_size.map(|v| v.clamp(1, 256));
         // On the ground where the view looks, beside anything already there (world.rs).
         let at = self.new_model_place(size);
-        self.with_graph(true, |f, _, focus| crate::objects::add_model(f, focus, size, at, time));
-        // Straight into editing it (selected, one undo step with the add).
-        if let (Some(n), Some(s)) = (self.editor.selected, &self.scene) {
+        // On the current layer when one has been picked (layers.rs).
+        let current = self.tl.current_layer;
+        self.with_graph(true, |f, _, focus| crate::layers::add_model_on(f, focus, size, at, time, current));
+        let (onto, hidden, locked) = self.new_object_layer();
+        // Straight into editing it (selected, one undo step with the add); not on a hidden or
+        // locked layer, where it can't be seen or picked.
+        if locked {
+            self.editor.select_only(None);
+        } else if let (false, Some(n), Some(s)) = (hidden, self.editor.selected, &self.scene) {
             self.editor.enter(&s.baker, n);
         }
         self.model_dirty = true;
-        self.say(format!("New {} × {} × {} model: build on its floor", size[0], size[1], size[2]));
+        let then = if locked { " (the layer is locked: unlock it to edit it)" } else if hidden { " (show the layer to build on it)" } else { ": build on its floor" };
+        self.say(format!("New {} × {} × {} model{onto}{then}", size[0], size[1], size[2]));
     }
 
     /// Move the selected object by whole voxels.
@@ -1292,13 +1307,18 @@ impl MirrorApp {
         let t = self.settings.vec("cam.target", [0.0; 3]);
         let at = [t[0].round() as i32, t[1].round() as i32, self.model_ground() as i32];
         let time = self.time;
+        let current = self.tl.current_layer;
         self.with_graph(true, |f, _, focus| {
-            let n = crate::objects::add_model(f, focus, size, at, time)?;
+            let n = crate::layers::add_model_on(f, focus, size, at, time, current)?;
             let m = f.models.len() - 1;
             f.models[m].voxels = clip.cells.iter().filter(|(p, _)| (0..3).all(|i| p[i] < 256)).map(|(p, c)| [p[0] as u8, p[1] as u8, p[2] as u8, *c]).collect();
             Some(n)
         });
-        self.say("Pasted as a new model");
+        let (onto, _, locked) = self.new_object_layer();
+        if locked {
+            self.editor.select_only(None);
+        }
+        self.say(format!("Pasted as a new model{onto}{}", if locked { " (the layer is locked: unlock it to move it)" } else { "" }));
     }
 
     /// The scene as a .vox in memory, edits included (nothing is written to disk).
@@ -1767,8 +1787,8 @@ impl MirrorApp {
         if !self.playing || self.scene.is_none() {
             return;
         }
-        let end = self.timeline_end();
-        if end == 0 {
+        let last = self.last_frame();
+        if last == 0 {
             self.playing = false;
             return;
         }
@@ -1778,16 +1798,9 @@ impl MirrorApp {
         };
         if ready {
             self.play_clock = Instant::now();
-            let next = if self.time >= end {
-                if self.settings.boolean("anim.loop", true) {
-                    0
-                } else {
-                    self.playing = false;
-                    end
-                }
-            } else {
-                self.time + 1
-            };
+            // 0 to the last frame (one before the length), then round again or stop.
+            let (next, more) = crate::frames::next_played(self.time, last, self.settings.boolean("anim.loop", true));
+            self.playing = more;
             self.set_time(next);
         }
         ctx.request_repaint();

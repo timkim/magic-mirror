@@ -334,7 +334,10 @@ impl MirrorApp {
             self.tl.selected_here = false;
             self.tl.last_selection = sel;
         }
+        // The track spans 0 to the length N, so a key at N shows (and can be picked, moved and
+        // deleted); the playhead stops at the last frame, N - 1 (frames.rs).
         let end = self.timeline_end().max(1);
+        let last_frame = self.last_frame();
         let area = ui.available_rect_before_wrap();
         let track = Rect::from_min_max(Pos2::new(area.left() + NAMES, area.top()), area.right_bottom());
         // Zoom and pan: Ctrl + wheel zooms about the pointer, Shift + wheel (or a sideways
@@ -364,7 +367,7 @@ impl MirrorApp {
             st.last_time = self.time;
         }
         st.view_start = st.view_start.clamp(0.0, (end as f32 - span).max(0.0));
-        let geo = Geo { track, end, width: area.width(), start: st.view_start, span };
+        let geo = Geo { track, end, width: area.width(), start: st.view_start, span, last: last_frame };
         let x_of = |f: f32| geo.x_of(f);
         let frame_at = |x: f32| geo.frame_at(x);
 
@@ -478,6 +481,13 @@ impl MirrorApp {
             });
             self.tl.scroll_y = out.state.clamped_offset().y;
         });
+        // Past the last frame (to the length): shaded, as frames that don't play or render.
+        if end > 1 && end > last_frame {
+            let shade = Rect::from_min_max(Pos2::new(x_of(last_frame as f32 + 0.5).max(track.left()), area.top()), Pos2::new(x_of(end as f32 + 0.5).min(area.right()), area.bottom()));
+            if shade.width() > 0.0 {
+                ui.painter_at(track).rect_filled(shade, 0.0, Color32::from_black_alpha(48));
+            }
+        }
         // Playhead over the ruler and rows.
         let x = x_of(time as f32);
         let ph = ui.painter_at(Rect::from_min_max(Pos2::new(track.left(), area.top()), area.right_bottom()));
@@ -705,6 +715,8 @@ struct Geo {
     width: f32,
     start: f32,
     span: f32,
+    /// The last frame the playhead can stand on (one before the length `end`).
+    last: i32,
 }
 
 impl Geo {
@@ -848,7 +860,8 @@ impl MirrorApp {
         }
         if nav {
             let prev = row.keys.iter().rev().find(|&&f| f < time).copied();
-            let next = row.keys.iter().find(|&&f| f > time).copied();
+            // (Not a key at the length: the playhead can't go there.)
+            let next = row.keys.iter().find(|&&f| f > time && f <= geo.last).copied();
             let base = rect.left() + NAMES - 34.0;
             let items: [(&str, f32, Option<i32>, &str, u8); 2] = [(icons::CARET_LEFT, 0.0, prev, "Previous key", 0), (icons::CARET_RIGHT, 16.0, next, "Next key", 1)];
             for (glyph, dx, target, tip, which) in items {
