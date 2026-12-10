@@ -11,8 +11,9 @@
 //! (the same rule as the timeline's layer rows, plus the current layer).
 //!
 //! Clicking a layer row makes it the current layer (layers.rs: Paste goes onto it); its triangle
-//! or a double-click opens it. Top-level object rows can be dragged onto another layer's row (or
-//! any row under it) to move them there.
+//! or a double-click opens it. Rows can be dragged up and down (reorder.rs): objects between rows
+//! to reorder them, into or out of an open group, or onto another layer (between its rows, or on
+//! its row to go at its end); layers between layers to reorder the layers.
 
 use crate::theme;
 use eframe::egui;
@@ -201,26 +202,20 @@ pub struct View {
     pub current: Option<i32>,
     /// Objects have been copied (the menus' Paste), set by the panel before `show`.
     pub can_paste: bool,
-    /// Object rows being dragged onto another layer.
-    pub drag: Option<Drag>,
+    /// Rows being dragged up or down (reorder.rs).
+    pub drag: Option<crate::reorder::RowDrag>,
+    /// Whether the selection can move up / down (the menus' Move up / Move down), set by the
+    /// panel before `show`.
+    pub can_move: [bool; 2],
+    /// The list's rect last frame (scrolling while dragging near its edges).
+    list: Option<egui::Rect>,
 }
 
-/// Dragging top-level object rows onto another layer.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Drag {
-    /// The objects dragged (top-level transform nodes).
-    pub nodes: Vec<i32>,
-    /// The layers they're on (of those whose rows are listed).
-    pub from: Vec<i32>,
-    /// The layer of the row under the pointer, as of last frame.
-    pub over: Option<i32>,
-}
-
-impl Drag {
-    /// The layer a drop now would move them to: the one under the pointer, unless they're all
-    /// on it already (then a drop does nothing).
-    pub fn target(&self) -> Option<i32> {
-        self.over.filter(|l| !(self.from.len() == self.nodes.len() && self.from.iter().all(|f| f == l)))
+/// A row as reorder.rs sees it.
+pub fn line(row: &Row) -> crate::reorder::Line {
+    match row.key {
+        Key::Layer(l) => crate::reorder::Line::Layer(l),
+        Key::Node(_) => crate::reorder::Line::Object { path: row.path.clone(), layer: row.layer },
     }
 }
 
@@ -238,6 +233,17 @@ impl View {
             self.set.insert(key, open);
             self.flips += 1;
         }
+    }
+
+    /// Layers were renumbered (reorder.rs): their open or closed state goes with them.
+    pub fn relabel_layers(&mut self, map: &[(i32, i32)]) {
+        self.set = self.set.drain().map(|(k, v)| (if let Key::Layer(l) = k { Key::Layer(crate::reorder::remap(map, l)) } else { k }, v)).collect();
+        self.flips += 1;
+    }
+
+    /// Scroll a row into view (once it's listed).
+    pub fn show_key(&mut self, key: Key) {
+        self.scroll_to = Some(key);
     }
 
     #[cfg(test)]
@@ -314,10 +320,10 @@ pub enum Action {
     LockLayer(i32, bool),
     /// A layer row clicked (or right-clicked): make it the current layer.
     PickLayer(i32),
-    /// Object rows dropped on another layer: move them onto it.
-    MoveToLayer(Vec<i32>, i32),
     /// A command from a layer row's right-click menu, and where its name is.
     LayerCommand(i32, crate::layers::RowCmd, egui::Pos2),
+    /// Rows dragged and let go of (reorder.rs).
+    Drop(crate::reorder::RowDrag),
 }
 
 /// The name, cut with "…" to fit `width`.
@@ -329,13 +335,18 @@ fn elided(ui: &egui::Ui, text: &str, width: f32, colour: egui::Color32, italics:
 
 /// The list: only the rows in view are laid out (it stays quick with thousands of objects). Rows
 /// are exactly the column's width, so a long name never widens it. Returns the list's rect.
-pub fn show(ui: &mut egui::Ui, view: &mut View, selected: &[i32], locked: &HashSet<i32>, out: &mut Option<Action>) -> egui::Rect {
+pub fn show(ui: &mut egui::Ui, view: &mut View, file: &VoxFile, selected: &[i32], locked: &HashSet<i32>, out: &mut Option<Action>) -> egui::Rect {
+    use crate::reorder::{At, Plan};
     let rows = std::mem::take(&mut view.rows);
     let mut drag = view.drag.take();
     let pointer = ui.input(|i| i.pointer.latest_pos());
-    let mut over = None;
-    let cx = Cx { selected, locked, current: view.current, can_paste: view.can_paste, rows: &rows, pointer };
+    let on_layer = drag.as_ref().and_then(|d| match (d.at, &d.plan) {
+        (Some(At::OnLayer(l)), Plan::Objects(_)) => Some(l),
+        _ => None,
+    });
+    let cx = Cx { selected, locked, current: view.current, can_paste: view.can_paste, rows: &rows, can_move: view.can_move, on_layer };
     let mut toggles = vec![];
+    let mut started = None;
     let mut area = egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]);
     if let Some(i) = view.scroll_to.take().and_then(|k| rows.iter().position(|r| r.key == k)) {
         // (Before the list has been drawn its height isn't known: take its most.)
@@ -345,28 +356,56 @@ pub fn show(ui: &mut egui::Ui, view: &mut View, selected: &[i32], locked: &HashS
             area = area.vertical_scroll_offset((top - (height - ROW) / 2.0).max(0.0));
         }
     }
+    // Dragging near the list's top or bottom edge scrolls it.
+    if let (Some(_), Some(p), Some(r)) = (&drag, pointer, view.list) {
+        let d = crate::reorder::edge_scroll(p.y, r.top(), r.bottom());
+        if d != 0.0 && r.expand(40.0).contains(p) {
+            area = area.vertical_scroll_offset((view.seen.0 + d).max(0.0));
+            ui.ctx().request_repaint();
+        }
+    }
     let shown = ui
         .scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             area.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for row in &rows[range] {
-                    row_ui(ui, row, &cx, &mut drag, &mut over, &mut toggles, out);
+                    row_ui(ui, row, &cx, &mut started, &mut toggles, out);
                 }
             })
         })
         .inner;
     view.seen = (shown.state.clamped_offset().y, shown.inner_rect.height());
+    view.list = Some(shown.inner_rect);
+    if let Some(what) = started {
+        drag = Some(crate::reorder::RowDrag::new(what));
+    }
     if let Some(mut d) = drag {
-        d.over = over.filter(|_| pointer.is_some_and(|p| shown.inner_rect.contains(p)));
+        let inner = shown.inner_rect;
+        let offset = shown.state.clamped_offset().y;
+        let lines: Vec<crate::reorder::Line> = rows.iter().map(line).collect();
+        // The row under the pointer (from its height: only the rows in view are laid out), how
+        // far down it the pointer is, and the level its x points at.
+        let at = pointer.filter(|p| inner.contains(*p) && !rows.is_empty()).and_then(|p| {
+            let y = (p.y - inner.top() + offset) / ROW;
+            let (row, frac) = if y >= rows.len() as f32 { (rows.len() - 1, 1.0) } else { (y.max(0.0) as usize, y.max(0.0).fract()) };
+            let depth = ((p.x - inner.left() - 2.0) / INDENT).floor().max(0.0) as usize;
+            crate::reorder::hover(&lines, &d.what, row, frac, depth)
+        });
+        d.update(file, &lines, at);
         let (released, down) = ui.input(|i| (i.pointer.primary_released(), i.pointer.primary_down()));
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             // Cancelled.
         } else if released || !down {
-            if let Some(l) = d.target() {
-                *out = Some(Action::MoveToLayer(d.nodes.clone(), l));
-            }
+            *out = Some(Action::Drop(d));
         } else {
-            drag_label(ui, &d, &rows, pointer);
+            if let (Some(At::Gap { index, depth }), Plan::Objects(_) | Plan::Layers(_)) = (d.at, &d.plan) {
+                let y = inner.top() - offset + index as f32 * ROW;
+                let x = inner.left() + 2.0 + depth as f32 * INDENT + if depth > 0 { 8.0 } else { 0.0 };
+                crate::reorder::paint_line(&ui.painter_at(inner.expand2(egui::vec2(0.0, 2.0))), x, inner.right() - 4.0, y);
+            }
+            if let Some(p) = pointer {
+                crate::reorder::paint_label(ui.ctx(), &d.label, p, matches!(d.plan, Plan::Refuse(_)));
+            }
             view.drag = Some(d);
         }
     }
@@ -384,43 +423,22 @@ struct Cx<'a> {
     current: Option<i32>,
     can_paste: bool,
     rows: &'a [Row],
-    pointer: Option<egui::Pos2>,
+    /// The selection can move up / down.
+    can_move: [bool; 2],
+    /// Objects being dragged would go to the end of this layer (its row is under the pointer).
+    on_layer: Option<i32>,
 }
 
-/// What's being dragged and where it would go, by the pointer.
-fn drag_label(ui: &egui::Ui, d: &Drag, rows: &[Row], pointer: Option<egui::Pos2>) {
-    let Some(p) = pointer else { return };
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    let n = d.nodes.len();
-    let what = if n == 1 { "1 object".to_string() } else { format!("{n} objects") };
-    let text = match d.target() {
-        Some(l) => format!("Move {what} to {}", rows.iter().find(|r| r.key == Key::Layer(l)).map(|r| r.name.clone()).unwrap_or_else(|| format!("Layer {l}"))),
-        None if d.over.is_some() => format!("{what}: already on this layer"),
-        None => format!("{what}: drop on a layer (Esc cancels)"),
-    };
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("outline-drag")));
-    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), theme::INK);
-    let r = egui::Rect::from_min_size(p + egui::vec2(14.0, 10.0), galley.size() + egui::vec2(12.0, 6.0));
-    painter.rect_filled(r, 3.0, theme::SLAB);
-    painter.rect_stroke(r, 3.0, egui::Stroke::new(1.0, theme::RULE), egui::StrokeKind::Inside);
-    painter.galley(r.min + egui::vec2(6.0, 3.0), galley, theme::INK);
-}
-
-fn row_ui(ui: &mut egui::Ui, row: &Row, cx: &Cx, drag: &mut Option<Drag>, over: &mut Option<i32>, toggles: &mut Vec<Key>, out: &mut Option<Action>) {
+fn row_ui(ui: &mut egui::Ui, row: &Row, cx: &Cx, started: &mut Option<crate::reorder::Dragged>, toggles: &mut Vec<Key>, out: &mut Option<Action>) {
     let (selected, locked) = (cx.selected, cx.locked);
-    // Top-level objects can be dragged onto another layer (a drag starts once the pointer has
-    // moved a few pixels, so clicks and double-clicks are as before).
-    let sense = if row.depth == 1 { egui::Sense::click_and_drag() } else { egui::Sense::click() };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), sense);
+    // Rows can be dragged up and down (a drag starts once the pointer has moved a few pixels,
+    // so clicks and double-clicks are as before).
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click_and_drag());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let id = ui.make_persistent_id(("outline", row.key));
     let is_sel = matches!(row.key, Key::Node(n) if selected.contains(&n));
-    if drag.is_some() && cx.pointer.is_some_and(|p| rect.contains(p)) {
-        *over = Some(row.layer);
-    }
-    let target = drag.as_ref().and_then(|d| d.target());
     let p = ui.painter();
     if is_sel {
         p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.18));
@@ -432,14 +450,10 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, cx: &Cx, drag: &mut Option<Drag>, over: 
     if row.key == Key::Layer(row.layer) && cx.current == Some(row.layer) {
         crate::layers::paint_current(p, rect);
     }
-    // The drop target: its layer row outlined, and the row under the pointer lit.
-    if target == Some(row.layer) {
-        if row.key == Key::Layer(row.layer) {
-            p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.22));
-            p.rect_stroke(rect.shrink(0.5), 2.0, egui::Stroke::new(1.5, theme::LIVE), egui::StrokeKind::Inside);
-        } else if cx.pointer.is_some_and(|q| rect.contains(q)) {
-            p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.10));
-        }
+    // Dropping on a layer's row: it's outlined.
+    if row.key == Key::Layer(row.layer) && cx.on_layer == Some(row.layer) {
+        p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.22));
+        p.rect_stroke(rect.shrink(0.5), 2.0, egui::Stroke::new(1.5, theme::LIVE), egui::StrokeKind::Inside);
     }
     let cy = rect.center().y;
     let x = rect.left() + 2.0 + row.depth as f32 * INDENT;
@@ -482,7 +496,7 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, cx: &Cx, drag: &mut Option<Drag>, over: 
                 *out = Some(Action::LockLayer(layer, !is_locked));
             }
             let objects = if row.count == 1 { "1 object".to_string() } else { format!("{} objects", row.count) };
-            let how = "Click to make it the current layer (Paste goes onto it); double-click or the triangle opens or closes it; drag objects onto it to move them there; right-click for more";
+            let how = "Click to make it the current layer (Paste goes onto it); double-click or the triangle opens or closes it; drag objects onto it to move them to its end; drag it up or down to reorder the layers (MagicaVoxel lists layers by number, so they are renumbered); right-click for more";
             let tip = if elided_name { format!("{}: {objects}. {how}", row.name) } else { format!("{objects}. {how}") };
             let response = response.on_hover_text(tip);
             if response.double_clicked() {
@@ -493,8 +507,13 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, cx: &Cx, drag: &mut Option<Drag>, over: 
             } else if response.clicked() || response.secondary_clicked() {
                 *out = Some(Action::PickLayer(layer));
             }
+            if response.drag_started() {
+                *started = Some(crate::reorder::Dragged::Layer(layer));
+            }
             let at = egui::pos2(name_x - 6.0, rect.top() - 2.0);
-            let menu = crate::layers::MenuRow::Layer { hidden: row.hidden, locked: is_locked, has_objects: row.count > 0, selection: !selected.is_empty(), can_paste: cx.can_paste };
+            let first = cx.rows.iter().find(|r| r.depth == 0).map(|r| r.key);
+            let last = cx.rows.iter().rev().find(|r| r.depth == 0).map(|r| r.key);
+            let menu = crate::layers::MenuRow::Layer { hidden: row.hidden, locked: is_locked, has_objects: row.count > 0, selection: !selected.is_empty(), can_paste: cx.can_paste, can_up: first != Some(row.key), can_down: last != Some(row.key) };
             response.context_menu(|ui| {
                 if let Some(c) = crate::layers::menu_ui(ui, &crate::layers::menu(menu)) {
                     *out = Some(Action::LayerCommand(layer, c, at));
@@ -524,14 +543,18 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, cx: &Cx, drag: &mut Option<Drag>, over: 
                 // Right-click outside the selection: select it first.
                 *out = Some(Action::Select(row.path.clone()));
             }
-            if response.drag_started() && row.depth == 1 {
-                // The selection, when this row is in it; else this row alone.
-                let nodes: Vec<i32> = if is_sel { selected.to_vec() } else { row.path.clone() };
-                let from = cx.rows.iter().filter(|r| r.depth == 1 && matches!(r.key, Key::Node(n) if nodes.contains(&n))).map(|r| r.layer).collect();
-                *drag = Some(Drag { nodes, from, over: Some(row.layer) });
+            if response.drag_started() && !row_locked {
+                // The selection, when this row is in it; else this row alone. (They're in one
+                // group: the selection is made inside the open group.)
+                let node = *row.path.last().unwrap();
+                let nodes: Vec<i32> = if is_sel { selected.to_vec() } else { vec![node] };
+                *started = Some(crate::reorder::Dragged::Objects { nodes, from: row.path[..row.path.len() - 1].to_vec() });
             }
             let at = egui::pos2(name_x - 6.0, rect.top() - 2.0);
-            let menu = crate::layers::MenuRow::Object { hidden: row.hidden, locked: row_locked, can_paste: cx.can_paste };
+            // (A row outside the selection is selected by its right-click: the next frame's
+            // menu has its own answer.)
+            let [can_up, can_down] = if is_sel { cx.can_move } else { [true, true] };
+            let menu = crate::layers::MenuRow::Object { hidden: row.hidden, locked: row_locked, can_paste: cx.can_paste, can_up, can_down };
             response.context_menu(|ui| {
                 if let Some(c) = crate::layers::menu_ui(ui, &crate::layers::menu(menu)) {
                     *out = Some(Action::Command(row.path.clone(), c, at));

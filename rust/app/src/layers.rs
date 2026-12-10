@@ -6,7 +6,7 @@
 //!   any open group. Selecting objects leaves it as it is; opening another file clears it.
 //!   New models (the New model buttons, Ctrl+V of voxels outside a model, the assistant's
 //!   add_model) and library assets (a click, a drop, the assistant's place_asset) go on it too.
-//! - Moving objects to another layer (the Outliner's drag), as one undo step.
+//! - Moving objects to another layer: dragging rows (reorder.rs), as one undo step.
 //! - Renaming a layer or an object from its row (writes `_name`, as MagicaVoxel reads it).
 //! - The right-click menu of a row, one model (`menu`) for both panels.
 
@@ -36,6 +36,9 @@ pub enum RowCmd {
     MoveSelectedHere,
     /// A layer: stop using it, deleting its objects.
     RemoveLayer,
+    /// Move the selected objects (or the layer) one place up or down the list (reorder.rs).
+    MoveUp,
+    MoveDown,
 }
 
 /// What a right-clicked row is, as far as its menu goes.
@@ -43,9 +46,11 @@ pub enum RowCmd {
 pub enum MenuRow {
     /// An object (a model or a group). `locked`: its layer is locked (it can't be selected, so
     /// only Rename and Hide / Show, for it alone).
-    Object { hidden: bool, locked: bool, can_paste: bool },
-    /// A layer. `has_objects`: something is on it; `selection`: objects are selected.
-    Layer { hidden: bool, locked: bool, has_objects: bool, selection: bool, can_paste: bool },
+    /// `can_up` / `can_down`: Move up / Move down would do something.
+    Object { hidden: bool, locked: bool, can_paste: bool, can_up: bool, can_down: bool },
+    /// A layer. `has_objects`: something is on it; `selection`: objects are selected;
+    /// `can_up` / `can_down`: it isn't the first / last layer listed.
+    Layer { hidden: bool, locked: bool, has_objects: bool, selection: bool, can_paste: bool, can_up: bool, can_down: bool },
     /// The Lights layer.
     Lights { hidden: bool, locked: bool },
     /// One light.
@@ -74,7 +79,7 @@ pub fn menu(row: MenuRow) -> Vec<MenuItem> {
     let lock = |locked: bool| if locked { item(Unlock, "Unlock", "", true, false) } else { item(Lock, "Lock", "", true, false) };
     match row {
         MenuRow::Object { hidden, locked: true, .. } => vec![item(Rename, "Rename\u{2026}", "", true, false), hide(hidden, "", true)],
-        MenuRow::Object { hidden, locked: false, can_paste } => vec![
+        MenuRow::Object { hidden, locked: false, can_paste, can_up, can_down } => vec![
             item(Rename, "Rename\u{2026}", "", true, false),
             item(Cut, "Cut", "Ctrl+X", true, true),
             item(Copy, "Copy", "Ctrl+C", true, false),
@@ -82,14 +87,18 @@ pub fn menu(row: MenuRow) -> Vec<MenuItem> {
             item(Duplicate, "Duplicate", "Ctrl+D", true, false),
             item(Delete, "Delete", "Del", true, false),
             hide(hidden, "H", true),
+            item(MoveUp, "Move up", "Ctrl+[", can_up, true),
+            item(MoveDown, "Move down", "Ctrl+]", can_down, false),
         ],
-        MenuRow::Layer { hidden, locked, has_objects, selection, can_paste } => vec![
+        MenuRow::Layer { hidden, locked, has_objects, selection, can_paste, can_up, can_down } => vec![
             item(Rename, "Rename\u{2026}", "", true, false),
             item(Paste, "Paste onto this layer", "Ctrl+V", can_paste, true),
             hide(hidden, "", true),
             lock(locked),
             item(SelectObjects, "Select the objects on this layer", "", has_objects && !locked, true),
             item(MoveSelectedHere, "Move the selected objects here", "", selection, false),
+            item(MoveUp, "Move layer up", "", can_up, true),
+            item(MoveDown, "Move layer down", "", can_down, false),
             item(RemoveLayer, "Remove layer", "", true, true),
         ],
         MenuRow::Lights { hidden, locked } => vec![hide(hidden, "", false), lock(locked)],
@@ -115,7 +124,12 @@ pub fn menu_ui(ui: &mut egui::Ui, items: &[MenuItem]) -> Option<RowCmd> {
             b = b.shortcut_text(it.shortcut);
         }
         let r = ui.add_enabled(it.enabled, b);
-        let r = if it.cmd == RowCmd::RemoveLayer { r.on_hover_text("Deletes the layer's objects with it; Ctrl+Z brings them back") } else { r };
+        let r = match it.cmd {
+            RowCmd::RemoveLayer => r.on_hover_text("Deletes the layer's objects with it; Ctrl+Z brings them back"),
+            RowCmd::MoveUp | RowCmd::MoveDown if it.shortcut.is_empty() => r.on_hover_text("MagicaVoxel lists layers by number, so the layers are renumbered; names, eyes and locks go with them"),
+            RowCmd::MoveUp | RowCmd::MoveDown => r.on_hover_text("One place up or down in its group or layer (not past the layer's edge). Where objects overlap, the lower one in the list is drawn"),
+            _ => r,
+        };
         if r.clicked() {
             out = Some(it.cmd);
             ui.close();
@@ -212,23 +226,6 @@ pub fn layer_of(file: &VoxFile, node: i32) -> Option<i32> {
     }
 }
 
-/// Move top-level objects onto a layer (their transform nodes' layer id; what's inside a group
-/// stays in it and follows the group). One undo step; nothing (no step, no change to save) when
-/// they're all on it already. Returns the objects moved.
-pub fn move_to_layer(editor: &mut Editor, file: &mut VoxFile, nodes: &[i32], layer: i32) -> Vec<i32> {
-    let top = objects::children_at(file, &[]);
-    let moving: Vec<i32> = nodes.iter().copied().filter(|n| top.contains(n) && layer_of(file, *n).is_some_and(|l| l != layer)).collect();
-    if moving.is_empty() {
-        return moving;
-    }
-    let snap = editor.snapshot(file);
-    for &n in &moving {
-        objects::set_layer(file, n, layer);
-    }
-    editor.commit_graph(snap, file);
-    moving
-}
-
 /// Rename a layer or an object (its `_name`). One undo step; false (no step) when the name is
 /// empty or the same.
 pub fn rename(editor: &mut Editor, file: &mut VoxFile, key: RowKey, name: &str) -> bool {
@@ -297,38 +294,6 @@ impl MirrorApp {
         let layer = self.paste_target();
         let (onto, locked) = onto_words(&s.baker.file, &self.editor.locked_layers, layer);
         (onto, layer.is_some_and(|l| s.baker.file.hidden_layers.contains(&l)), locked)
-    }
-
-    /// Move top-level objects onto a layer (the Outliner's drag): one undo step, nothing when
-    /// they're on it already. On a hidden layer they're hidden with it; on a locked one they
-    /// are let go of (they can't be selected there).
-    pub fn move_nodes_to_layer(&mut self, nodes: &[i32], id: i32) {
-        let Some(s) = &mut self.scene else { return };
-        let moved = move_to_layer(&mut self.editor, &mut s.baker.file, nodes, id);
-        if moved.is_empty() {
-            return;
-        }
-        let name = crate::outliner::layer_name(&s.baker.file, id);
-        let hidden = s.baker.file.hidden_layers.contains(&id);
-        let locked = self.editor.locked_layers.contains(&id);
-        if locked {
-            let keep: Vec<i32> = self.editor.objects().into_iter().filter(|n| !moved.contains(n)).collect();
-            self.editor.select_only(keep.first().copied());
-            self.editor.also = keep.iter().skip(1).copied().collect();
-            if self.editor.editing.as_ref().is_some_and(|e| moved.contains(&e.node)) {
-                self.editor.editing = None;
-            }
-        }
-        self.graph_changed(true);
-        let n = moved.len();
-        self.log.add("layers", format!("Moved objects {moved:?} to layer {id} (Outliner drag)"));
-        let note = match (hidden, locked) {
-            (true, true) => " (the layer is hidden and locked)",
-            (true, false) => " (the layer is hidden, so they are too)",
-            (false, true) => " (the layer is locked, so they can't be selected)",
-            _ => "",
-        };
-        self.say(format!("Moved {n} object{} to {name}{note}", if n == 1 { "" } else { "s" }));
     }
 
     /// Open the rename field over a row's name.
@@ -412,6 +377,7 @@ impl MirrorApp {
                     // Next to it: in its group, or at the top level on its layer.
                     RowCmd::Paste => self.paste_objects_onto(if path.len() == 1 { top } else { None }),
                     RowCmd::Duplicate => self.duplicate_selected(),
+                    RowCmd::MoveUp | RowCmd::MoveDown => self.move_step(cmd == RowCmd::MoveUp),
                     RowCmd::Delete => self.delete_selected(),
                     RowCmd::Hide | RowCmd::Show => {
                         let hide = cmd == RowCmd::Hide;
@@ -434,6 +400,7 @@ impl MirrorApp {
                 RowCmd::Lock | RowCmd::Unlock => self.set_layer_locked(id, cmd == RowCmd::Lock),
                 RowCmd::SelectObjects => self.select_layer_objects(id),
                 RowCmd::MoveSelectedHere => self.move_selected_to_layer(id),
+                RowCmd::MoveUp | RowCmd::MoveDown => self.move_layer_step(id, cmd == RowCmd::MoveUp),
                 RowCmd::RemoveLayer => {
                     self.remove_layer(id);
                     if self.tl.current_layer == Some(id) {
@@ -617,51 +584,54 @@ mod tests {
         assert!(camera_row_lit(true, false, tl.current_layer));
     }
 
+    /// Dropping objects on a layer's row (reorder.rs): one undo step, to the end of the layer.
     #[test]
     fn dropping_two_objects_on_another_layer_is_one_step() {
+        use crate::reorder::{apply, plan_drop, At, Dragged, Plan};
         let (_, mut baker, [a, b, c], new_layer) = scene();
         let mut ed = Editor::new();
-        let moved = move_to_layer(&mut ed, &mut baker.file, &[a, b], new_layer);
-        assert_eq!(moved, vec![a, b]);
+        let lines: Vec<_> = outliner::rows(&baker.file, &outliner::build(&baker.file), &HashMap::new(), None).iter().map(outliner::line).collect();
+        let p = plan_drop(&baker.file, &lines, &Dragged::Objects { nodes: vec![a, b], from: vec![] }, At::OnLayer(new_layer));
+        assert!(matches!(&p, Plan::Objects(m) if m.nodes == vec![a, b]));
+        let snap = ed.snapshot(&baker.file);
+        apply(&mut baker.file, &p);
+        ed.commit_graph(snap, &baker.file);
         assert_eq!((layer(&baker.file, a), layer(&baker.file, b), layer(&baker.file, c)), (new_layer, new_layer, 0));
         assert_eq!(ed.undo_len(), 1);
         assert!(ed.changed_graph);
         ed.undo(&mut baker);
         assert_eq!((layer(&baker.file, a), layer(&baker.file, b)), (0, 0));
-        // Partly on it already: only the other moves.
-        let moved = move_to_layer(&mut ed, &mut baker.file, &[a], new_layer);
-        assert_eq!(moved, vec![a]);
-        assert_eq!(move_to_layer(&mut ed, &mut baker.file, &[a, b], new_layer), vec![b]);
-        // Something inside a group isn't moved by itself (it follows its group).
+        // Something inside a group goes with it onto the layer: out of the group.
         let g = objects::group(&mut baker.file, &[], &[c]).unwrap();
-        assert!(move_to_layer(&mut ed, &mut baker.file, &[c], new_layer).is_empty());
-        assert_eq!(move_to_layer(&mut ed, &mut baker.file, &[g], new_layer), vec![g]);
+        let p = plan_drop(&baker.file, &lines, &Dragged::Objects { nodes: vec![c], from: vec![g] }, At::OnLayer(new_layer));
+        assert!(matches!(&p, Plan::Objects(m) if m.to.is_empty() && m.layer == Some(new_layer)));
     }
 
     #[test]
     fn dropping_on_the_same_layer_changes_nothing() {
-        let (_, mut baker, [a, b, _], _) = scene();
-        let mut ed = Editor::new();
-        assert!(move_to_layer(&mut ed, &mut baker.file, &[a, b], 0).is_empty());
-        assert_eq!(ed.undo_len(), 0, "no undo step");
-        assert!(!ed.changed_graph, "nothing to save");
-        assert_eq!((layer(&baker.file, a), layer(&baker.file, b)), (0, 0));
+        use crate::reorder::{plan_drop, At, Dragged, Plan};
+        let (_, baker, [a, b, c], _) = scene();
+        let lines: Vec<_> = outliner::rows(&baker.file, &outliner::build(&baker.file), &HashMap::new(), None).iter().map(outliner::line).collect();
+        // The last two on layer 0, dropped on its row: already at its end.
+        assert_eq!(plan_drop(&baker.file, &lines, &Dragged::Objects { nodes: vec![b, c], from: vec![] }, At::OnLayer(0)), Plan::Nothing);
+        // (apply_plan makes no undo step and no unsaved mark for Plan::Nothing.)
+        assert!(matches!(plan_drop(&baker.file, &lines, &Dragged::Objects { nodes: vec![a], from: vec![] }, At::OnLayer(0)), Plan::Objects(m) if m.layer == Some(0) && m.children.last() == Some(&a)), "the first one goes to the end");
     }
 
     #[test]
     fn menus_for_object_layer_and_other_rows() {
         use RowCmd::*;
-        assert_eq!(enabled(MenuRow::Object { hidden: false, locked: false, can_paste: true }), vec![Rename, Cut, Copy, Paste, Duplicate, Delete, Hide]);
-        assert_eq!(enabled(MenuRow::Object { hidden: true, locked: false, can_paste: false }), vec![Rename, Cut, Copy, Duplicate, Delete, Show]);
-        assert_eq!(enabled(MenuRow::Object { hidden: false, locked: true, can_paste: true }), vec![Rename, Hide], "a locked layer's object can't be selected");
-        assert_eq!(enabled(MenuRow::Layer { hidden: false, locked: false, has_objects: true, selection: true, can_paste: true }), vec![Rename, Paste, Hide, Lock, SelectObjects, MoveSelectedHere, RemoveLayer]);
-        assert_eq!(enabled(MenuRow::Layer { hidden: true, locked: true, has_objects: false, selection: false, can_paste: false }), vec![Rename, Show, Unlock, RemoveLayer]);
-        assert_eq!(enabled(MenuRow::Layer { hidden: false, locked: true, has_objects: true, selection: false, can_paste: false }), vec![Rename, Hide, Unlock, RemoveLayer]);
+        assert_eq!(enabled(MenuRow::Object { hidden: false, locked: false, can_paste: true, can_up: true, can_down: true }), vec![Rename, Cut, Copy, Paste, Duplicate, Delete, Hide, MoveUp, MoveDown]);
+        assert_eq!(enabled(MenuRow::Object { hidden: true, locked: false, can_paste: false, can_up: false, can_down: true }), vec![Rename, Cut, Copy, Duplicate, Delete, Show, MoveDown], "first in its layer: no Move up");
+        assert_eq!(enabled(MenuRow::Object { hidden: false, locked: true, can_paste: true, can_up: true, can_down: true }), vec![Rename, Hide], "a locked layer's object can't be selected");
+        assert_eq!(enabled(MenuRow::Layer { hidden: false, locked: false, has_objects: true, selection: true, can_paste: true, can_up: true, can_down: false }), vec![Rename, Paste, Hide, Lock, SelectObjects, MoveSelectedHere, MoveUp, RemoveLayer]);
+        assert_eq!(enabled(MenuRow::Layer { hidden: true, locked: true, has_objects: false, selection: false, can_paste: false, can_up: false, can_down: false }), vec![Rename, Show, Unlock, RemoveLayer]);
+        assert_eq!(enabled(MenuRow::Layer { hidden: false, locked: true, has_objects: true, selection: false, can_paste: false, can_up: false, can_down: true }), vec![Rename, Hide, Unlock, MoveDown, RemoveLayer]);
         assert_eq!(enabled(MenuRow::Lights { hidden: false, locked: false }), vec![Hide, Lock]);
         assert_eq!(enabled(MenuRow::Light { hidden: true }), vec![Show]);
         // Shortcuts are shown where there is one.
-        let m = menu(MenuRow::Object { hidden: false, locked: false, can_paste: true });
-        assert_eq!(m.iter().map(|i| i.shortcut).collect::<Vec<_>>(), vec!["", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+D", "Del", "H"]);
+        let m = menu(MenuRow::Object { hidden: false, locked: false, can_paste: true, can_up: true, can_down: true });
+        assert_eq!(m.iter().map(|i| i.shortcut).collect::<Vec<_>>(), vec!["", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+D", "Del", "H", "Ctrl+[", "Ctrl+]"]);
     }
 
     #[test]

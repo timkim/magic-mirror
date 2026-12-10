@@ -1078,10 +1078,27 @@ impl MirrorApp {
         self.outl.can_paste = self.clips.objects.is_some();
         self.outl.refresh(self.tl.generation, &s.baker.file, &s.outline);
         let layers = self.outl.rows.iter().filter(|r| r.depth == 0).count();
-        ui.label(theme::dim(format!("{} objects on {layers} layer{} · double-click to open or edit", outliner::count(&s.outline), if layers == 1 { "" } else { "s" })))
-            .on_hover_text("The scene by layer (unnamed layers with nothing on them are left out). Click a layer to make it the current layer (Paste goes onto it); double-click it or click its triangle to open or close it. Click an object to select it (Shift adds a range, Ctrl adds or takes out), double-click to open a group or edit a model, drag it onto another layer to move it there, right-click for Rename, Cut, Copy, Paste, Duplicate, Delete and Hide");
+        let count = outliner::count(&s.outline);
+        let can = self.can_move();
+        self.outl.can_move = can;
+        let mut step = None;
+        ui.horizontal(|ui| {
+            // The count (cut short in a narrow column), then ▲ ▼ at the right.
+            let width = (ui.available_width() - 40.0).max(20.0);
+            ui.allocate_ui(egui::vec2(width, 18.0), |ui| ui.add(egui::Label::new(theme::dim(format!("{count} objects on {layers} layer{} · double-click to open or edit", if layers == 1 { "" } else { "s" }))).truncate()))
+                .inner
+                .on_hover_text("The scene by layer (unnamed layers with nothing on them are left out). Click a layer to make it the current layer (Paste goes onto it); double-click it or click its triangle to open or close it. Click an object to select it (Shift adds a range, Ctrl adds or takes out), double-click to open a group or edit a model, right-click for Rename, Cut, Copy, Paste, Duplicate, Delete, Hide and Move up / down. Drag rows up or down to reorder them: between rows of another layer or on a layer's row to move them there, between the rows of an open group to put them in it (keeping their place in the world), a layer row between layers to reorder the layers. Where objects overlap, the lower one in the list is drawn");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                step = crate::reorder::arrows(ui, can, true);
+            });
+        });
+        if let Some(up) = step {
+            self.move_step(up);
+        }
+        let Some(s) = &self.scene else { return };
         let mut action = None;
-        let shown = outliner::show(ui, &mut self.outl, &current, &self.editor.locked_layers, &mut action);
+        let shown = outliner::show(ui, &mut self.outl, &s.baker.file, &current, &self.editor.locked_layers, &mut action);
         self.clips.hover_rect(ui, shown, crate::clip::Area::Outliner);
         self.rename_window(ui.ctx());
         let Some(action) = action else { return };
@@ -1116,8 +1133,8 @@ impl MirrorApp {
             outliner::Action::HideLayer(id, hidden) => self.set_layer_hidden(id, hidden),
             outliner::Action::LockLayer(id, on) => self.set_layer_locked(id, on),
             outliner::Action::PickLayer(id) => self.pick_layer(id),
-            outliner::Action::MoveToLayer(nodes, id) => self.move_nodes_to_layer(&nodes, id),
             outliner::Action::LayerCommand(id, c, at) => self.row_command(crate::layers::Target::Layer(id), c, at),
+            outliner::Action::Drop(d) => self.drop_rows(d),
         }
         self.model_dirty = true;
     }

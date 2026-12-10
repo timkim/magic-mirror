@@ -52,6 +52,7 @@ mod world;
 mod layers;
 mod marquee;
 mod frames;
+mod reorder;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
