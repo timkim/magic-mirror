@@ -512,6 +512,7 @@ impl MirrorApp {
                 self.time = 0;
                 self.playing = false;
                 self.tl.generation += 1;
+                self.tl.opened();
                 self.outl = Default::default();
                 // A scene with camera keys opens on its keyed view.
                 if !self.camera_keys().is_empty() {
@@ -1432,9 +1433,11 @@ impl MirrorApp {
         };
         self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
         self.layers_dirty = true;
+        // It's the current layer: Paste goes onto it.
+        self.tl.set_current_layer(Some(id));
         self.graph_changed(false);
         self.log.add("layers", format!("Added layer {id}"));
-        self.say(format!("Added Layer {id}: right-click it to rename it or move the selected objects onto it"));
+        self.say(format!("Added Layer {id}, now the current layer (Paste goes onto it): right-click it to rename it, or drag objects onto it in the Outliner"));
     }
 
     /// Stop using a layer, deleting its objects (one undo step).
@@ -1454,15 +1457,6 @@ impl MirrorApp {
         self.graph_changed(true);
         self.log.add("layers", format!("Removed layer {id} and its {n} objects"));
         self.say(format!("Removed layer {id} and its {n} object{} (Ctrl+Z brings them back)", if n == 1 { "" } else { "s" }));
-    }
-
-    pub fn rename_layer(&mut self, id: i32, name: &str) {
-        let Some(s) = &mut self.scene else { return };
-        let before = crate::edit::layer_state(&s.baker.file);
-        crate::objects::rename_layer(&mut s.baker.file, id, name);
-        self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
-        self.layers_dirty = true;
-        self.graph_changed(false);
     }
 
     /// Move the selected top-level objects onto a layer.

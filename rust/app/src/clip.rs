@@ -29,6 +29,8 @@ pub enum Area {
 pub enum Last {
     Voxels,
     Objects,
+    /// Timeline keys (Ctrl+V over the timeline pastes objects when they were copied last).
+    Keys,
 }
 
 #[derive(Default)]
@@ -137,19 +139,27 @@ impl MirrorApp {
             (Area::Palette, Cmd::Paste) => self.paste_colour(text),
             (Area::Camera, Cmd::Copy | Cmd::Cut) => self.copy_camera(),
             (Area::Camera, Cmd::Paste) => self.paste_camera(text),
+            // Over the timeline with no keys selected: the selected objects (rows).
+            (Area::Timeline, Cmd::Copy) if self.tl.keys.is_empty() && !self.editor.objects().is_empty() => self.copy_objects(),
+            (Area::Timeline, Cmd::Cut) if self.tl.keys.is_empty() && !self.editor.objects().is_empty() => self.cut_objects(),
             (Area::Timeline | Area::Other, Cmd::Copy) => {
                 if !self.tl.keys.is_empty() {
                     self.copy_keys();
+                    self.clips.last = Some(Last::Keys);
                     self.clips.outgoing = Some(format!("{} Magic Mirror keys", self.tl.clip.len()));
                 }
             }
             (Area::Timeline | Area::Other, Cmd::Cut) => {
                 if !self.tl.keys.is_empty() {
                     self.copy_keys();
+                    self.clips.last = Some(Last::Keys);
                     self.clips.outgoing = Some(format!("{} Magic Mirror keys", self.tl.clip.len()));
                     self.delete_selected_keys();
                 }
             }
+            // Objects copied last (or no keys copied): paste the objects, onto the current layer
+            // (cut, click a layer row, Ctrl+V with the mouse still over the timeline).
+            (Area::Timeline | Area::Other, Cmd::Paste) if self.clips.objects.is_some() && !editing && (self.clips.last == Some(Last::Objects) || self.tl.clip.is_empty()) => self.paste_objects(),
             (Area::Timeline | Area::Other, Cmd::Paste) => {
                 if !self.tl.clip.is_empty() {
                     self.paste_keys();
@@ -190,7 +200,14 @@ impl MirrorApp {
         self.say(format!("Cut {n} object{}: Ctrl+V puts {} back (into the open group)", if n == 1 { "" } else { "s" }, if n == 1 { "it" } else { "them" }));
     }
 
+    /// Paste the copied objects into the open group, or at the top level onto the current
+    /// layer (layers.rs) when one has been picked.
     pub fn paste_objects(&mut self) {
+        self.paste_objects_onto(self.paste_target());
+    }
+
+    /// Paste the copied objects; at the top level onto `layer` when one is given (one undo step).
+    pub fn paste_objects_onto(&mut self, layer: Option<i32>) {
         let Some(frag) = self.clips.objects.clone() else {
             return self.say("No objects copied yet: select some, then Ctrl+C");
         };
@@ -205,7 +222,8 @@ impl MirrorApp {
         if self.clips.objects_from.as_ref() == Some(&s.path) {
             frag.palette.clear();
         }
-        let Some(done) = crate::libstore::insert_matched(&mut self.editor, &mut s.baker.file, &focus, &frag, [0; 3]) else { return };
+        let layer = layer.filter(|_| focus.is_empty());
+        let Some(done) = crate::layers::paste(&mut self.editor, &mut s.baker.file, &focus, &frag, layer) else { return };
         let new = done.roots;
         if new.is_empty() {
             return;
@@ -214,15 +232,30 @@ impl MirrorApp {
         if done.added > 0 {
             self.palette_changed();
         }
-        self.editor.select_only(new.first().copied());
-        self.editor.also = new[1..].to_vec();
+        let locked = layer.is_some_and(|l| self.editor.locked_layers.contains(&l));
+        let onto = match layer {
+            Some(l) => {
+                let file = &self.scene.as_ref().unwrap().baker.file;
+                let hidden = if file.hidden_layers.contains(&l) { ", which is hidden" } else { "" };
+                format!(" onto {}{hidden}", crate::outliner::layer_name(file, l))
+            }
+            None => String::new(),
+        };
+        if locked {
+            // (They can't be selected on a locked layer.)
+            self.editor.select_only(None);
+        } else {
+            self.editor.select_only(new.first().copied());
+            self.editor.also = new[1..].to_vec();
+        }
         self.graph_changed(true);
         let colours = match (done.added, done.nearest) {
             (0, 0) => String::new(),
             (a, 0) => format!(" ({a} colour{} added to the palette)", if a == 1 { "" } else { "s" }),
             (_, n) => format!(" (the palette was full, so {n} colour{} use the nearest one)", if n == 1 { "" } else { "s" }),
         };
-        self.say(format!("Pasted {} object{}{colours}: drag or use the arrow keys to move", new.len(), if new.len() == 1 { "" } else { "s" }));
+        let then = if locked { " (the layer is locked: unlock it to move them)" } else { ": drag or use the arrow keys to move" };
+        self.say(format!("Pasted {} object{}{onto}{colours}{then}", new.len(), if new.len() == 1 { "" } else { "s" }));
     }
 
     // ---- Palette ----

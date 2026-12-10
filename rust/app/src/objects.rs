@@ -897,6 +897,16 @@ pub struct Fragment {
 }
 
 impl Fragment {
+    /// Put the copied objects (its top-level transforms) on `layer`, so they paste onto it.
+    /// What's inside a group stays as it is: it follows the group's layer.
+    pub fn set_root_layers(&mut self, layer: i32) {
+        for r in &self.roots {
+            if let Some(Node::Transform { layer: l, .. }) = self.nodes.get_mut(r) {
+                *l = layer.clamp(0, 15);
+            }
+        }
+    }
+
     /// The colours its voxels use.
     pub fn colours(&self) -> std::collections::BTreeSet<u8> {
         self.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect()
