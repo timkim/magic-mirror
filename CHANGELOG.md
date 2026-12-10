@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.17.0
+
+- New: drag rows in the Outliner or by their name on the timeline to rearrange them. Objects
+  reorder within a layer, move to another layer at a chosen place, and go into or out of groups
+  keeping their place in the scene. Layer rows reorder layers. A line shows where the rows will
+  land; Esc cancels; each drop is one undo step.
+- New: Move up and Move down, as buttons in the Outliner header and the timeline, in the row
+  menus, and on Ctrl+[ and Ctrl+]. They move the selected objects one place within their layer,
+  or the current layer when no object is selected.
+- The order is saved in the .vox: object order is the group's child order, and reordering layers
+  renumbers them, with names, hidden state and locks following.
+- Note: where two objects overlap, the lower row is the one drawn, so reordering can change the
+  picture and renders in those spots.
+
 ## 0.16.2
 
 - Fixed: in the Model view, an orthographic view straight down, straight up or side-on at yaw
