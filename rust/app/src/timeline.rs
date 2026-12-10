@@ -79,9 +79,10 @@ pub struct State {
     reveal: Option<RowKey>,
     /// The rows' scroll offset last frame.
     scroll_y: f32,
-    /// A layer being renamed: its id, the name typed so far, whether to focus the field, and
-    /// where its row is on screen (the field goes over the row's name).
-    pub rename: Option<(i32, String, bool, Pos2)>,
+    /// A layer or object being renamed (from the timeline or the Outliner): its row, the name
+    /// typed so far, whether to focus the field, and where its row's name is on screen (the field
+    /// goes over it).
+    pub rename: Option<(RowKey, String, bool, Pos2)>,
     /// The view follows the camera keys when the frame changes. Off: move the view freely while
     /// editing (renders and exports still use the keys).
     pub camera_follow: bool,
@@ -89,11 +90,32 @@ pub struct State {
     last_editing: Option<i32>,
     /// The light row last clicked (the light itself or one of its properties).
     pub light_row: Option<RowKey>,
+    /// The current layer: the layer row last clicked, here or in the Outliner (layers.rs).
+    pub current_layer: Option<i32>,
+    /// The pass the rename field was last drawn in (both panels ask for it).
+    rename_pass: u64,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, rename: None, camera_follow: true, last_editing: None, light_row: None }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, rename: None, camera_follow: true, last_editing: None, light_row: None, current_layer: None, rename_pass: 0 }
+    }
+}
+
+impl State {
+    /// Make a layer the current one (or none). Its rows are rebuilt: an empty current layer is
+    /// listed in both panels so it can be clicked and dropped on.
+    pub fn set_current_layer(&mut self, id: Option<i32>) {
+        if self.current_layer != id {
+            self.current_layer = id;
+            self.generation += 1;
+        }
+    }
+
+    /// Another file was opened: forget what belonged to the last one's layers.
+    pub fn opened(&mut self) {
+        self.set_current_layer(None);
+        self.rename = None;
     }
 }
 
@@ -106,7 +128,7 @@ fn frames_of(file: &VoxFile, id: i32) -> Vec<i32> {
 }
 
 impl Cache {
-    fn build(&mut self, file: &VoxFile) {
+    fn build(&mut self, file: &VoxFile, current: Option<i32>) {
         *self = Cache { generation: self.generation, built: true, ..Default::default() };
         // Walk from the root, depth first, without recursion (deep files).
         let root_children = match file.nodes.get(&0) {
@@ -157,6 +179,7 @@ impl Cache {
             }
         }
         let mut ids: BTreeSet<i32> = by_layer.keys().copied().collect();
+        ids.extend(current);
         for (id, d) in &file.layers {
             if d.get("_name").is_some_and(|n| !n.is_empty()) {
                 ids.insert(*id);
@@ -288,7 +311,7 @@ impl MirrorApp {
     fn tracks(&mut self, ui: &mut egui::Ui) {
         if self.tl.cache.generation != self.tl.generation || !self.tl.cache.built {
             if let Some(s) = &self.scene {
-                self.tl.cache.build(&s.baker.file);
+                self.tl.cache.build(&s.baker.file, self.tl.current_layer);
             }
             self.tl.cache.generation = self.tl.generation;
         }
@@ -525,9 +548,36 @@ impl MirrorApp {
                     }
                 }
                 Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
-                Action::StartRename(id, name, at) => self.tl.rename = Some((id, name, true, at)),
-                Action::RemoveLayer(id) => self.remove_layer(id),
-                Action::LayerHere(id) => self.move_selected_to_layer(id),
+                Action::PickLayer(id) => self.pick_layer(id),
+                Action::RowMenu(key, cmd, at) => {
+                    use crate::layers::{RowCmd, Target};
+                    match (key, cmd) {
+                        (RowKey::Lights, RowCmd::Hide | RowCmd::Show) => self.set_lights_layer(cmd == RowCmd::Show),
+                        (RowKey::Lights, RowCmd::Lock | RowCmd::Unlock) => {
+                            self.lights_locked = cmd == RowCmd::Lock;
+                            if self.lights_locked {
+                                self.light_sel = None;
+                            }
+                            self.lights_dirty = true;
+                            self.model_dirty = true;
+                            self.log.add("layer", format!("{} {key:?}", if self.lights_locked { "Locked" } else { "Unlocked" }));
+                        }
+                        (RowKey::Light(i), RowCmd::Hide | RowCmd::Show) => {
+                            let mut lights = magic_prism::lights::from_settings(&self.settings);
+                            if let Some(l) = lights.get_mut(i) {
+                                l.visible = cmd == RowCmd::Show;
+                                self.set_lights(&lights);
+                            }
+                        }
+                        (RowKey::Layer(id), _) => self.row_command(Target::Layer(id), cmd, at),
+                        (RowKey::Node(n), _) => {
+                            let mut path = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
+                            path.push(n);
+                            self.row_command(Target::Node(path), cmd, at);
+                        }
+                        _ => {}
+                    }
+                }
                 Action::Enter(n) => {
                     if let Some(s) = &self.scene {
                         self.editor.focus = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
@@ -582,9 +632,12 @@ impl MirrorApp {
                     self.model_dirty = true;
                 }
                 Action::SelectLayer(id) if self.editor.locked_layers.contains(&id) => {
-                    self.say("This layer is locked: unlock it to select its objects");
+                    self.pick_layer(id);
+                    self.say("This layer is locked: unlock it to select its objects (pasting still goes onto it)");
                 }
                 Action::SelectLayer(id) => {
+                    // It's the current layer (where Paste goes), even when there's nothing on it.
+                    self.pick_layer(id);
                     // A layer: all its objects (Shift/Ctrl adds them to the selection); clicked
                     // again while they're all selected, nothing.
                     let objects = self.tl.cache.layers.iter().find(|l| l.0 == id).map(|l| l.2.clone()).unwrap_or_default();
@@ -674,7 +727,8 @@ impl MirrorApp {
         let p = ui.painter();
         let sel = match row.key {
             RowKey::Node(n) => selected.contains(&n),
-            RowKey::Camera => selected.is_empty(), // what + and − key when no object is selected
+            // What + and − key when no object is selected (unless a layer was picked since).
+            RowKey::Camera => crate::layers::camera_row_lit(selected.is_empty(), self.tl.camera_selected, self.tl.current_layer),
             RowKey::Layer(_) => false,
             RowKey::Voxels(n) => self.editor.editing.as_ref().is_some_and(|e| e.node == n),
             // Only the row clicked (a light, or one of its properties), not all of them.
@@ -685,6 +739,9 @@ impl MirrorApp {
             p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.18));
         } else if resp.hovered() {
             p.rect_filled(rect, 0.0, Color32::from_white_alpha(8));
+        }
+        if matches!(row.key, RowKey::Layer(id) if self.tl.current_layer == Some(id)) {
+            crate::layers::paint_current(p, Rect::from_min_max(rect.min, Pos2::new(rect.left() + NAMES, rect.bottom())));
         }
         p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, theme::RULE));
         // Name side.
@@ -869,26 +926,10 @@ impl MirrorApp {
             };
             resp.clone().on_hover_text(format!("Key at frame {f}{ease}: drag to move, Shift/Ctrl + click to select more, right-click to change the ease, Delete to remove"));
         }
-        // Right-click a layer: rename, remove, or move the selected objects onto it.
-        if let RowKey::Layer(id) = row.key {
-            resp.context_menu(|ui| {
-                if ui.button("Rename\u{2026}").clicked() {
-                    actions.push(Action::StartRename(id, row.name.clone(), Pos2::new(rect.left() + 40.0, rect.top())));
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Move the selected objects here").clicked() {
-                    actions.push(Action::LayerHere(id));
-                    ui.close();
-                }
-                if ui.button("Remove layer").on_hover_text("Deletes the layer's objects with it; Ctrl+Z brings them back").clicked() {
-                    actions.push(Action::RemoveLayer(id));
-                    ui.close();
-                }
-            });
-        }
-        // Right-click a key: how it moves to the next key (for every selected key).
+        // Right-click a key: how it moves to the next key (for every selected key). Anywhere
+        // else on a row: the row's menu (layers.rs), the row picked or selected first.
         let menu_id = ui.make_persistent_id("timeline").with(("ease-menu", row.key));
+        let row_menu = self.menu_row(row, selected);
         if resp.secondary_clicked() {
             if let Some(f) = hit_key.filter(|_| !matches!(row.key, RowKey::Voxels(_) | RowKey::LightProp(_, 0))) {
                 if !self.tl.keys.contains(&(row.key, f)) {
@@ -897,6 +938,22 @@ impl MirrorApp {
                 ui.ctx().data_mut(|d| d.insert_temp(menu_id, f));
             } else {
                 ui.ctx().data_mut(|d| d.remove::<i32>(menu_id));
+                match row.key {
+                    // (Not on a locked layer: it can't be selected; its menu acts on it alone.)
+                    RowKey::Node(n) if !selected.contains(&n) && matches!(row_menu, Some(crate::layers::MenuRow::Object { locked: false, .. })) => actions.push(Action::Select(n)),
+                    RowKey::Layer(id) => actions.push(Action::PickLayer(id)),
+                    _ => {}
+                }
+            }
+        }
+        let name_at = Pos2::new(rect.left() + 40.0, rect.top());
+        if ui.ctx().data(|d| d.get_temp::<i32>(menu_id)).is_none() {
+            if let Some(m) = row_menu {
+                resp.context_menu(|ui| {
+                    if let Some(c) = crate::layers::menu_ui(ui, &crate::layers::menu(m)) {
+                        actions.push(Action::RowMenu(row.key, c, name_at));
+                    }
+                });
             }
         }
         if let Some(f) = ui.ctx().data(|d| d.get_temp::<i32>(menu_id)) {
@@ -964,6 +1021,28 @@ impl MirrorApp {
     }
 }
 
+impl MirrorApp {
+    /// What a row's right-click menu holds (layers.rs); None: no menu (the Camera, voxel and
+    /// light property rows).
+    fn menu_row(&self, row: &Row, selected: &HashSet<i32>) -> Option<crate::layers::MenuRow> {
+        use crate::layers::MenuRow;
+        let can_paste = self.clips.objects.is_some();
+        let file = &self.scene.as_ref()?.baker.file;
+        let hidden = row.hidden.unwrap_or(false);
+        match row.key {
+            RowKey::Node(n) => {
+                let top = self.tl.cache.ancestors.get(&n).and_then(|a| a.first().copied()).unwrap_or(n);
+                let locked = crate::layers::layer_of(file, top).is_some_and(|l| self.editor.locked_layers.contains(&l));
+                Some(MenuRow::Object { hidden: crate::objects::is_hidden(file, n), locked, can_paste })
+            }
+            RowKey::Layer(_) => Some(MenuRow::Layer { hidden, locked: row.locked.unwrap_or(false), has_objects: row.can_open, selection: !selected.is_empty(), can_paste }),
+            RowKey::Lights => Some(MenuRow::Lights { hidden, locked: row.locked.unwrap_or(false) }),
+            RowKey::Light(_) => Some(MenuRow::Light { hidden }),
+            _ => None,
+        }
+    }
+}
+
 enum Action {
     Toggle(RowKey),
     Hide(i32, bool),
@@ -987,11 +1066,6 @@ enum Action {
     KeyDrop,
     /// Set the ease of the selected keys (and this one, the key right-clicked).
     Ease(RowKey, i32, &'static str),
-    /// Open the rename box for a layer (with its current name).
-    StartRename(i32, String, Pos2),
-    RemoveLayer(i32),
-    /// Move the selected objects onto this layer.
-    LayerHere(i32),
     /// The Lights layer's eye (on or off).
     LightsLayer(bool),
     /// A light's eye: shown or hidden.
@@ -1002,6 +1076,10 @@ enum Action {
     Lock(RowKey, bool),
     /// Add (true) or remove a light property's key at this frame.
     LightKey(usize, u8, bool),
+    /// A layer row right-clicked: it becomes the current layer.
+    PickLayer(i32),
+    /// A command from a row's right-click menu (where the row's name is, for Rename).
+    RowMenu(RowKey, crate::layers::RowCmd, Pos2),
 }
 
 fn ease_label(name: &str) -> &'static str {
@@ -1020,9 +1098,15 @@ impl MirrorApp {
         self.graph_changed(false);
     }
 
-    /// Renaming a layer: a small field over its row's name. Enter (or a click elsewhere)
-    /// renames, Esc cancels.
-    fn rename_window(&mut self, ctx: &egui::Context) {
+    /// Renaming a layer or an object: a small field over its row's name. Enter (or a click
+    /// elsewhere) renames (one undo step), Esc cancels. Called by the timeline and the
+    /// Outliner; drawn once a pass.
+    pub fn rename_window(&mut self, ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        if self.tl.rename.is_none() || self.tl.rename_pass == pass {
+            return;
+        }
+        self.tl.rename_pass = pass;
         let Some((id, mut name, focus, at)) = self.tl.rename.take() else { return };
         let mut done = None;
         let area = egui::Area::new(egui::Id::unique("layer-rename")).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -1044,10 +1128,7 @@ impl MirrorApp {
         }
         match done {
             Some(true) => {
-                let n = name.trim().to_string();
-                if !n.is_empty() {
-                    self.rename_layer(id, &n);
-                }
+                self.commit_rename(id, &name);
             }
             Some(false) => {}
             None => self.tl.rename = Some((id, name, false, at)),
