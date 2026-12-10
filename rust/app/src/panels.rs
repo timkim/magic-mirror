@@ -294,7 +294,8 @@ impl MirrorApp {
                 let sel = !self.tl.keys.is_empty();
                 let copied = !self.tl.clip.is_empty();
                 if ui.add_enabled_ui(copied, |ui| icon(ui, icons::CLIPBOARD, "Paste the copied keys at the current frame (Ctrl+V over the timeline)", false)).inner.clicked() {
-                    self.clipboard(Area::Timeline, Cmd::Paste, None);
+                    // (Keys only: Ctrl+V over the timeline may paste objects, clip.rs.)
+                    self.paste_keys();
                 }
                 if ui.add_enabled_ui(sel, |ui| icon(ui, icons::COPY, "Copy the selected keys (Ctrl+C over the timeline)", false)).inner.clicked() {
                     self.clipboard(Area::Timeline, Cmd::Copy, None);
@@ -1058,13 +1059,16 @@ impl MirrorApp {
             }
             self.outl.last_selection = Some(current.clone());
         }
+        self.outl.current = self.tl.current_layer;
+        self.outl.can_paste = self.clips.objects.is_some();
         self.outl.refresh(self.tl.generation, &s.baker.file, &s.outline);
         let layers = self.outl.rows.iter().filter(|r| r.depth == 0).count();
         ui.label(theme::dim(format!("{} objects on {layers} layer{} · double-click to open or edit", outliner::count(&s.outline), if layers == 1 { "" } else { "s" })))
-            .on_hover_text("The scene by layer (layers with nothing on them are left out). Click a layer or a triangle to open or close it; click an object to select it (Shift adds a range, Ctrl adds or takes out), double-click to open a group or edit a model, right-click for Cut, Copy, Paste, Duplicate and Delete");
+            .on_hover_text("The scene by layer (unnamed layers with nothing on them are left out). Click a layer to make it the current layer (Paste goes onto it); double-click it or click its triangle to open or close it. Click an object to select it (Shift adds a range, Ctrl adds or takes out), double-click to open a group or edit a model, drag it onto another layer to move it there, right-click for Rename, Cut, Copy, Paste, Duplicate, Delete and Hide");
         let mut action = None;
         let shown = outliner::show(ui, &mut self.outl, &current, &self.editor.locked_layers, &mut action);
         self.clips.hover_rect(ui, shown, crate::clip::Area::Outliner);
+        self.rename_window(ui.ctx());
         let Some(action) = action else { return };
         let s = self.scene.as_ref().unwrap();
         match action {
@@ -1085,23 +1089,8 @@ impl MirrorApp {
                     self.editor.select_only(Some(node));
                 }
             }
-            outliner::Action::Command(path, c) => {
-                self.editor.editing = None;
-                self.editor.focus = path[..path.len() - 1].to_vec();
-                // Right-clicking one of several selected objects acts on them all.
-                let last = *path.last().unwrap();
-                if !self.editor.objects().contains(&last) {
-                    self.editor.select_only(Some(last));
-                }
-                use crate::clip::{Area, Cmd};
-                match c {
-                    outliner::Command::Cut => self.clipboard(Area::Outliner, Cmd::Cut, None),
-                    outliner::Command::Copy => self.clipboard(Area::Outliner, Cmd::Copy, None),
-                    outliner::Command::Paste => self.clipboard(Area::Outliner, Cmd::Paste, None),
-                    outliner::Command::Duplicate => self.duplicate_selected(),
-                    outliner::Command::Delete => self.delete_selected(),
-                }
-            }
+            // Right-clicking one of several selected objects acts on them all (layers.rs).
+            outliner::Action::Command(path, c, at) => self.row_command(crate::layers::Target::Node(path), c, at),
             outliner::Action::Enter(path) => {
                 self.editor.editing = None;
                 self.editor.focus = path[..path.len() - 1].to_vec();
@@ -1111,6 +1100,9 @@ impl MirrorApp {
             outliner::Action::ToggleHidden(path) => self.toggle_hidden_node(*path.last().unwrap()),
             outliner::Action::HideLayer(id, hidden) => self.set_layer_hidden(id, hidden),
             outliner::Action::LockLayer(id, on) => self.set_layer_locked(id, on),
+            outliner::Action::PickLayer(id) => self.pick_layer(id),
+            outliner::Action::MoveToLayer(nodes, id) => self.move_nodes_to_layer(&nodes, id),
+            outliner::Action::LayerCommand(id, c, at) => self.row_command(crate::layers::Target::Layer(id), c, at),
         }
         self.model_dirty = true;
     }
