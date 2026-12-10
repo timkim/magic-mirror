@@ -19,7 +19,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
 - To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (fixed where it was when the scene was opened, 0 in a new scene, and saved with the scene; moving things doesn't move it). Anything below it is still shown and editable in the Model view, but the render (render_preview, Save image, Render animation, the farm) leaves it out: a model half below the ground is cut off at it. To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
-- Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys and the timeline end. The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
+- Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys, the timeline's length and its last frame (one before the length: a length of 30 plays and renders frames 0-29). The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
 - Every scene change is one undoable step. Keep replies short: say what you changed.
 
@@ -50,11 +50,11 @@ pub fn defs() -> Value {
           "inputSchema": { "type": "object", "properties": { "model_id": int("Model id"), "shapes": { "type": "array", "items": { "type": "object", "properties": {
               "shape": { "type": "string", "enum": ["box", "sphere", "cylinder", "line"] }, "from": vec3("box/line start"), "to": vec3("box/line end"), "center": vec3("sphere centre, or cylinder bottom centre"),
               "radius": { "type": "number" }, "height": { "type": "integer" }, "color": int("Palette index 1-255 (ignored for erase)"), "mode": { "type": "string", "enum": ["set", "add", "paint", "erase"] }, "hollow": { "type": "boolean" } }, "required": ["shape"] } } }, "required": ["model_id", "shapes"] } },
-        { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the CENTRE of the model's box (not its base): the box fills z from position z - floor(size z / 2) to that plus size z - 1, and likewise in x and y. To stand it on the ground use position z = ground_height (from get_scene) + floor(size z / 2), e.g. size z 10 on ground 0: z = 5. Returns model_id, object_id, the box's world_bounds [[min], [max]], its bottom_z and the ground_height.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre of the model's box; for a model standing on the ground z = ground_height + floor(size z / 2)") }, "required": ["name", "size", "position"] } },
+        { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the CENTRE of the model's box (not its base): the box fills z from position z - floor(size z / 2) to that plus size z - 1, and likewise in x and y. To stand it on the ground use position z = ground_height (from get_scene) + floor(size z / 2), e.g. size z 10 on ground 0: z = 5. Returns model_id, object_id, the box's world_bounds [[min], [max]], its bottom_z and the ground_height. It goes on the current layer (the layer row the user last clicked on the timeline or in the Outliner) when there is one, and the result then gives that layer (with a note if it is hidden or locked); otherwise on layer 0.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre of the model's box; for a model standing on the ground z = ground_height + floor(size z / 2)") }, "required": ["name", "size", "position"] } },
         { "name": "move_object", "description": "Place an object at a position (relative to its parent; usually world). Removes its animation keyframes. rotation_z: 0, 90, 180 or 270 degrees.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id from get_scene"), "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["object_id", "position"] } },
         { "name": "set_object", "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15).", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "move_by": vec3("Voxels to move by"), "rotate": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" }, "layer": { "type": "integer" } }, "required": ["object_id"] } },
         { "name": "list_assets", "description": "The asset library open in the app's Library panel: the user's own folder of reusable .vox pieces, or the starter set when they have chosen it (SimCity-style pieces on a 16-voxel tile grid: terrain and road tiles 16×16, buildings on 16/32 lots, props such as trees, cars, street lights). Optional category or search text. Place pieces from it only when the user asks for them.", "inputSchema": { "type": "object", "properties": { "category": { "type": "string" }, "search": { "type": "string" } } } },
-        { "name": "place_asset", "description": "Put a library asset in the scene, centred at position [x, y] with its base on the ground, or at [x, y, z] with its base at height z (e.g. on a rooftop). rotate: quarter turns about Z. Its colours are added to free palette slots if they differ. Returns the new object_id.", "inputSchema": { "type": "object", "properties": { "asset_id": { "type": "string" }, "position": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 }, "rotate": { "type": "integer" } }, "required": ["asset_id", "position"] } },
+        { "name": "place_asset", "description": "Put a library asset in the scene, centred at position [x, y] with its base on the ground, or at [x, y, z] with its base at height z (e.g. on a rooftop). rotate: quarter turns about Z. Its colours are added to free palette slots if they differ. It goes on the current layer (the layer row the user last clicked) when there is one. Returns the new object_id.", "inputSchema": { "type": "object", "properties": { "asset_id": { "type": "string" }, "position": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 }, "rotate": { "type": "integer" } }, "required": ["asset_id", "position"] } },
         { "name": "save_asset", "description": "Save an object or group from the scene into the user's library folder so it can be placed again, in this or other scenes. category defaults to My assets.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id"), "name": { "type": "string" }, "category": { "type": "string" } }, "required": ["object_id", "name"] } },
         { "name": "duplicate_object", "description": "Copy an object or group (with its own copy of the voxels). offset [dx,dy,dz] places the copy; default is just beside the original. Returns the new object_id.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id"), "offset": vec3("Where the copy goes, relative to the original") }, "required": ["object_id"] } },
         { "name": "delete_object", "description": "Remove an object or group from the scene.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id") }, "required": ["object_id"] } },
@@ -66,17 +66,17 @@ pub fn defs() -> Value {
         { "name": "list_settings", "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range. Optional group filter, e.g. \"cam\".", "inputSchema": { "type": "object", "properties": { "group": { "type": "string" } } } },
         { "name": "set_settings", "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1. post.exposure is MagicaVoxel's exposure (1 = as rendered, 2 = twice as bright). out.resolution is a preset or any \"WIDTHxHEIGHT\", e.g. \"1500x1000\".", "inputSchema": { "type": "object", "properties": { "values": { "type": "object" } }, "required": ["values"] } },
         { "name": "set_lights", "description": "Replace the scene's lights (Magic Mirror's Lights layer; saved next to the .vox, not inside it). They have no body and only show in the Render view. Each light: name, kind (point, sphere, spot, directional, area), on, position [x,y,z] (world voxels), yaw / pitch / roll in degrees (pitch 90 = shining straight down; roll only matters for area lights), color [r,g,b] 0-1, intensity (point/sphere/spot: brightness on a surface 30 voxels away; area: the same for a 10 x 10 light; directional: like the sun's), radius (sphere radius, or a directional light's size in degrees), cone (spot's full angle) and softness (0-1, how much of the cone fades), size [w,h] (area). Leave out what you don't need. aim_at [x,y,z] on a light points it there. keys animates properties: {property: [{frame, value: [numbers], ease?}]} where property is on [0 or 1], position [x,y,z], rotation [yaw,pitch,roll], intensity [v], color [r,g,b], radius [v], cone [deg], softness [v] or size [w,h]; ease is linear (default), smooth, in, out or hold. A keyed property ignores its plain field. layer_on switches the whole layer. Returns the lights as stored.", "inputSchema": { "type": "object", "properties": { "lights": { "type": "array", "items": { "type": "object" } }, "layer_on": { "type": "boolean" } } } },
-        { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (how it moves from this key to the next: \"smooth\" default, \"linear\", \"in\", \"out\" or \"hold\"). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the last frame of the timeline.",
+        { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (how it moves from this key to the next: \"smooth\" default, \"linear\", \"in\", \"out\" or \"hold\"). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the timeline's length in frames: frames 0 to end_frame - 1 play and render, so for a loop whose last key (at end_frame) repeats frame 0, give end_frame that key's frame.",
           "inputSchema": { "type": "object", "properties": { "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "target": vec3("Point the camera orbits and looks at"), "yaw": { "type": "number" }, "pitch": { "type": "number" }, "roll": { "type": "number", "description": "Tilt in degrees, positive counter-clockwise (as MagicaVoxel)" }, "distance": { "type": "number" }, "fov": { "type": "number" }, "ortho_size": { "type": "number" }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["frame"] } }, "replace": { "type": "boolean" }, "end_frame": { "type": "integer" } }, "required": ["keyframes"] } },
         { "name": "group_objects", "description": "Put objects that sit in the same group (or the top level) into a new group, without moving them. Returns the new group's id.", "inputSchema": { "type": "object", "properties": { "object_ids": { "type": "array", "items": { "type": "integer" } }, "name": { "type": "string" } }, "required": ["object_ids"] } },
         { "name": "ungroup", "description": "Take the objects out of a group (into the group's parent) and drop the group, keeping them where they are. A group's own keys are merged into its objects' keys.", "inputSchema": { "type": "object", "properties": { "group_id": int("Group id") }, "required": ["group_id"] } },
         { "name": "set_key_ease", "description": "Change how existing keys move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (stays until the next key). target is \"camera\" or an object id; frames lists the keys to change (all keys when left out).", "inputSchema": { "type": "object", "properties": { "target": { "description": "\"camera\" or an object id" }, "frames": { "type": "array", "items": { "type": "integer" } }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["target", "ease"] } },
-        { "name": "set_frame", "description": "Show an animation frame.", "inputSchema": { "type": "object", "properties": { "frame": { "type": "integer" } }, "required": ["frame"] } },
+        { "name": "set_frame", "description": "Show an animation frame: 0 to the timeline's last frame (the timeline's length - 1, as get_scene's animation.last_frame); a frame beyond it shows the last frame.", "inputSchema": { "type": "object", "properties": { "frame": { "type": "integer" } }, "required": ["frame"] } },
         { "name": "render_preview", "description": "Render the current view and return it as an image so you can check your work. samples default 32, max_size default 640 px.", "inputSchema": { "type": "object", "properties": { "samples": { "type": "integer", "maximum": 1024 }, "max_size": { "type": "integer", "maximum": 1600 } } } },
         { "name": "undo", "description": "Undo the last steps (default 1).", "inputSchema": { "type": "object", "properties": { "steps": { "type": "integer" } } } },
         { "name": "save_vox", "description": "Save the scene to its .vox file (like Ctrl+S in the app).", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "farm_status", "description": "Progress of Magic Prism render farm jobs (frames done, frames rendering, average time per frame, video ready) and which worker PCs are online.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation (frames 0 to the timeline end - 1: frames count from 0, so an end of 30 is frames 0-29), 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" } } } }
+        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation (frames 0 to the timeline's last frame, one before its length: frames count from 0, so a length of 30 is frames 0-29; last_frame goes no further), 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" } } } }
     ])
 }
 
@@ -302,8 +302,9 @@ impl MirrorApp {
     fn tool(&mut self, name: &str, a: &Value) -> Result<Value, String> {
         let time = self.time;
         // The tools that only need the scene, the editor and the settings (SceneTools below).
+        let layer = self.tl.current_layer;
         if let Some(s) = self.scene.as_mut() {
-            if let Some(r) = (SceneTools { baker: &mut s.baker, editor: &mut self.editor, settings: &mut self.settings, time, ground: s.ground }).run(name, a) {
+            if let Some(r) = (SceneTools { baker: &mut s.baker, editor: &mut self.editor, settings: &mut self.settings, time, ground: s.ground, layer }).run(name, a) {
                 let (v, fx) = r?;
                 self.apply_effects(fx);
                 return Ok(v);
@@ -628,10 +629,10 @@ impl MirrorApp {
             "farm_status" => Ok(text(self.farm.status_value())),
             "render_on_farm" => {
                 self.sync_ground();
-                let end = self.timeline_end();
+                let to = self.last_frame();
                 let s = self.scene.as_ref().unwrap();
-                let first = a["first_frame"].as_i64().unwrap_or(0) as i32;
-                let last = a["last_frame"].as_i64().map(|v| v as i32).unwrap_or(crate::farm::default_last_frame(end));
+                let first = (a["first_frame"].as_i64().unwrap_or(0) as i32).clamp(0, to);
+                let last = a["last_frame"].as_i64().map(|v| (v as i32).clamp(0, to)).unwrap_or(to);
                 let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
                 self.farm.send_job(&s.name, &s.bytes, &self.settings, first, last, a["samples"].as_u64().unwrap_or(256) as u32, hdr);
                 Ok(text(format!("Sending frames {first}-{last} to {}; check farm_status", self.farm.url())))
@@ -759,7 +760,7 @@ impl MirrorApp {
             "file": self.scene.as_ref().map(|s| s.path.display().to_string()),
             "unsaved_changes": self.unsaved(),
             "view": if self.view == crate::app::View::Render { "render" } else { "model" },
-            "frame": self.time, "end_frame": self.timeline_end(), "fps": st.num("anim.fps", 30.0), "playing": self.playing,
+            "frame": self.time, "end_frame": self.timeline_end(), "last_frame": self.last_frame(), "fps": st.num("anim.fps", 30.0), "playing": self.playing,
             "camera": {
                 "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", 0.0), "pitch": st.num("cam.pitch", 0.0), "roll": st.num("cam.roll", 0.0),
                 "distance": st.num("cam.distance", 0.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0), "aperture": st.num("cam.aperture", 0.0),
@@ -831,7 +832,7 @@ impl MirrorApp {
             "counts": { "objects": placed.len(), "groups": groups, "models": file.models.len(), "hidden": hidden, "top_level": top.len() },
             "world_bounds": [g.origin, hi],
             "ground_height": s.ground,
-            "animation": { "last_frame": self.timeline_end(), "rendered_by_default": [0, crate::farm::default_last_frame(self.timeline_end())], "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 30.0), "view_follows_camera_keys": self.tl.camera_follow },
+            "animation": { "length": self.timeline_end(), "last_frame": self.last_frame(), "rendered_by_default": [0, self.last_frame()], "scene_keyframes_end": s.frames, "current_frame": self.time, "fps": st.num("anim.fps", 30.0), "view_follows_camera_keys": self.tl.camera_follow },
             "camera_keyframes": if keys.len() <= 12 { json!(keys) } else { json!(format!("{} keys from frame {} to {}", keys.len(), keys[0]["frame"], keys[keys.len() - 1]["frame"])) },
             "layers": file.layers.iter().filter(|(id, d)| d.contains_key("_name") || file.hidden_layers.contains(id)).map(|(id, d)| json!({ "id": id, "name": d.get("_name"), "hidden": file.hidden_layers.contains(id) })).collect::<Vec<_>>(),
             "top_level": top.iter().take(60).map(|(p, pl)| self.object_record(p, pl.as_ref())).collect::<Vec<_>>(),
@@ -917,6 +918,8 @@ pub struct SceneTools<'a> {
     pub time: i32,
     /// The ground's height (Scene::ground), fixed while the scene is open.
     pub ground: i32,
+    /// The current layer (timeline::State::current_layer): add_model puts new models on it.
+    pub layer: Option<i32>,
 }
 
 /// Camera keyframes (the `cam.keys` setting), sorted by frame.
@@ -1002,14 +1005,30 @@ impl SceneTools<'_> {
                 let at = [pos[0], pos[1], pos[2] - size[2] / 2];
                 // The ground (fixed while the scene is open).
                 let ground = self.ground;
+                // At the top level, on the current layer when the user has picked one (layers.rs).
+                let layer = self.layer;
+                let mut made = None;
                 self.with_graph(fx, |f| {
-                    let n = objects::add_model(f, &[], size, at, time)?;
+                    let n = crate::layers::add_model_on(f, &[], size, at, time, layer)?;
                     objects::set_name(f, n, &name);
+                    made = Some(n);
                     Some(n)
                 });
-                let n = self.editor.selected.unwrap_or(-1);
+                let n = made.unwrap_or(-1);
                 let m = self.baker.file.models.len() - 1;
                 let mut out = json!({ "object_id": n, "model_id": m });
+                let (onto, locked) = crate::layers::onto_words(&self.baker.file, &self.editor.locked_layers, layer);
+                if let Some(l) = layer {
+                    out["layer"] = json!(l);
+                    let hidden = self.baker.file.hidden_layers.contains(&l);
+                    if locked {
+                        // (It can't be selected there.)
+                        self.editor.select_only(None);
+                    }
+                    if hidden || locked {
+                        out["note"] = json!(format!("Added{onto}{}", if locked { " (the layer is locked: unlock it to move it)" } else { "" }));
+                    }
+                }
                 for (k, v) in added_box(size, pos, ground).as_object().unwrap() {
                     out[k] = v.clone();
                 }
@@ -1156,20 +1175,21 @@ impl SceneTools<'_> {
                 fx.keys = true;
                 fx.changed = true;
                 magic_prism::settings::apply_camera_keys(self.settings, self.time as f64);
-                Ok(text(format!("{n} camera keys; the timeline ends at frame {}", self.timeline_end())))
+                let len = self.timeline_end();
+                Ok(text(format!("{n} camera keys; the timeline is {len} frames long (0 to {})", crate::frames::last_frame(len))))
             }
             _ => Err(format!("Unknown tool {name}")),
         }
     }
 
-    /// The timeline's last frame (as `MirrorApp::timeline_end`).
+    /// The timeline's length in frames (as `MirrorApp::timeline_end`; frames.rs).
     fn timeline_end(&self) -> i32 {
         let set = self.settings.num("anim.end", 0.0) as i32;
         if set > 0 {
             return set;
         }
         let last_key = camera_keys(self.settings).iter().filter_map(|k| k["frame"].as_f64()).fold(0.0, f64::max) as i32;
-        animation_length(&self.baker.file).max(last_key)
+        crate::frames::length(set, animation_length(&self.baker.file), last_key)
     }
 }
 
@@ -1234,6 +1254,8 @@ mod tests {
         settings: Snapshot,
         time: i32,
         ground: i32,
+        /// The current layer (what add_model puts new models on).
+        layer: Option<i32>,
     }
 
     impl Bench {
@@ -1242,7 +1264,7 @@ mod tests {
             let bytes = support::write_vox(&support::SceneSpec { objects: vec![support::Obj { name: "seed", size: [2, 2, 2], voxels: vec![[0, 0, 0, 3]], ..Default::default() }], ..Default::default() });
             let baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
             let ground = crate::world::opening_ground(&baker, false, &crate::schema::defaults());
-            Bench { baker, editor: Editor::new(), settings: crate::schema::defaults(), time: 0, ground }
+            Bench { baker, editor: Editor::new(), settings: crate::schema::defaults(), time: 0, ground, layer: None }
         }
 
         /// What the app does after an object change (`MirrorApp::graph_changed`).
@@ -1255,7 +1277,7 @@ mod tests {
 
         /// Run a scene tool as `MirrorApp::tool` does.
         fn run(&mut self, name: &str, a: Value) -> Result<(Value, Effects), String> {
-            let r = (SceneTools { baker: &mut self.baker, editor: &mut self.editor, settings: &mut self.settings, time: self.time, ground: self.ground }).run(name, &a).unwrap_or_else(|| panic!("{name} isn't a scene tool"));
+            let r = (SceneTools { baker: &mut self.baker, editor: &mut self.editor, settings: &mut self.settings, time: self.time, ground: self.ground, layer: self.layer }).run(name, &a).unwrap_or_else(|| panic!("{name} isn't a scene tool"));
             if matches!(&r, Ok((_, fx)) if fx.graph) {
                 self.placed();
             }
@@ -1450,6 +1472,33 @@ mod tests {
         assert_eq!(b.baker.file.palette[200], [255, 136, 0, 255]);
     }
 
+    /// add_model puts the new model on the current layer when the user has picked one (layer 0
+    /// without), and undo takes it away.
+    #[test]
+    fn add_model_goes_on_the_current_layer() {
+        let mut b = Bench::new();
+        let layer_of = |b: &Bench, n: i64| crate::layers::layer_of(&b.baker.file, n as i32).unwrap();
+        let made = b.ok("add_model", json!({ "name": "plain", "size": [4, 4, 4], "position": [0, 0, 2] }));
+        assert_eq!(layer_of(&b, made["object_id"].as_i64().unwrap()), 0);
+        assert!(made.get("layer").is_none());
+        let picked = crate::objects::add_layer(&mut b.baker.file).unwrap();
+        b.layer = Some(picked);
+        let steps = b.editor.undo_len();
+        let made = b.ok("add_model", json!({ "name": "on it", "size": [4, 4, 4], "position": [20, 0, 2] }));
+        let n = made["object_id"].as_i64().unwrap();
+        assert_eq!((layer_of(&b, n), made["layer"].as_i64()), (picked, Some(picked as i64)));
+        assert!(made.get("note").is_none());
+        assert_eq!(b.editor.undo_len(), steps + 1);
+        b.undo();
+        assert!(!crate::objects::children_at(&b.baker.file, &[]).contains(&(n as i32)));
+        // On a locked layer: still put there, not selected, and the result says so.
+        b.editor.locked_layers.insert(picked);
+        let made = b.ok("add_model", json!({ "name": "locked", "size": [4, 4, 4], "position": [40, 0, 2] }));
+        assert_eq!(layer_of(&b, made["object_id"].as_i64().unwrap()), picked);
+        assert!(made["note"].as_str().unwrap().contains("the layer is locked"));
+        assert_eq!(b.editor.selected, None);
+    }
+
     /// test/assistant.test.ts "animates the camera": missing values carry over, the keys drive
     /// the camera, and the keys with the timeline's end are one undo step.
     #[test]
@@ -1461,7 +1510,7 @@ mod tests {
             { "frame": 120, "yaw": 360 },
         ], "end_frame": 119 })).unwrap();
         assert!(fx.keys && fx.changed);
-        assert_eq!(said["content"][0]["text"], "2 camera keys; the timeline ends at frame 119");
+        assert_eq!(said["content"][0]["text"], "2 camera keys; the timeline is 119 frames long (0 to 118)");
         assert_eq!(b.camera_keys(), 2);
         magic_prism::settings::apply_camera_keys(&mut b.settings, 30.0);
         assert!((b.settings.num("cam.yaw", 0.0) - 90.0).abs() < 1e-6);
@@ -1531,7 +1580,7 @@ mod tests {
         assert!(b.run("move_object", json!({ "object_id": 99, "position": [0, 0, 0] })).is_err());
         assert!(b.run("draw_shapes", json!({ "model_id": 0, "shapes": [{ "shape": "blob" }] })).is_err());
         assert_eq!(b.editor.undo_len(), 0);
-        assert!((SceneTools { baker: &mut b.baker, editor: &mut b.editor, settings: &mut b.settings, time: 0, ground: b.ground }).run("get_scene", &json!({})).is_none());
+        assert!((SceneTools { baker: &mut b.baker, editor: &mut b.editor, settings: &mut b.settings, time: 0, ground: b.ground, layer: None }).run("get_scene", &json!({})).is_none());
 
         b.ok("move_object", json!({ "object_id": 2, "position": [5, 6, 7], "rotation_z": 90 }));
         let Some(Node::Transform { frames, .. }) = b.baker.file.nodes.get(&2) else { panic!() };

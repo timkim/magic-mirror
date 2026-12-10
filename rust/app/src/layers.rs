@@ -4,6 +4,8 @@
 //!   with a bar on its row in both. Pasted objects land on it (when nothing is open: pasting
 //!   into an open group puts them in the group, whose layer they follow). Picking a layer closes
 //!   any open group. Selecting objects leaves it as it is; opening another file clears it.
+//!   New models (the New model buttons, Ctrl+V of voxels outside a model, the assistant's
+//!   add_model) and library assets (a click, a drop, the assistant's place_asset) go on it too.
 //! - Moving objects to another layer (the Outliner's drag), as one undo step.
 //! - Renaming a layer or an object from its row (writes `_name`, as MagicaVoxel reads it).
 //! - The right-click menu of a row, one model (`menu`) for both panels.
@@ -152,6 +154,56 @@ pub fn paste(editor: &mut Editor, file: &mut VoxFile, focus: &[i32], frag: &Frag
     }
 }
 
+/// Put a new object (`node`, just added into the group at the end of `focus`) on the current
+/// layer, as paste does (`paste_layer`): at the top level only (inside an open group it follows
+/// the group's layer). For an object that is a group (a library asset of several objects) only
+/// its own node moves: what's inside keeps the layers it came with. Returns the layer it went
+/// on, if any. Call it inside the step that adds the object, so the add stays one undo step.
+pub fn onto_current(file: &mut VoxFile, focus: &[i32], node: i32, current: Option<i32>) -> Option<i32> {
+    let l = paste_layer(focus, current)?;
+    objects::set_layer(file, node, l);
+    Some(l)
+}
+
+/// Add an empty model (objects::add_model) on the current layer when one has been picked
+/// (`onto_current`): the New model buttons, Ctrl+V of copied voxels outside a model, and the
+/// assistant's add_model.
+pub fn add_model_on(file: &mut VoxFile, focus: &[i32], size: [i32; 3], at: [i32; 3], time: i32, current: Option<i32>) -> Option<i32> {
+    let n = objects::add_model(file, focus, size, at, time)?;
+    onto_current(file, focus, n, current);
+    Some(n)
+}
+
+/// Put a library asset into the scene (libstore::place) and its new object on the current layer
+/// (`onto_current`), all one undo step.
+#[allow(clippy::too_many_arguments)]
+pub fn place_on(editor: &mut Editor, file: &mut VoxFile, focus: &[i32], asset: &VoxFile, name: &str, at: [i32; 3], quarters: i32, current: Option<i32>) -> Result<crate::libstore::Inserted, String> {
+    let len = editor.undo_len();
+    let done = crate::libstore::place(editor, file, focus, asset, name, at, quarters)?;
+    if paste_layer(focus, current).is_some() {
+        let snap = editor.snapshot(file);
+        for &r in &done.roots {
+            onto_current(file, focus, r, current);
+        }
+        editor.commit_graph(snap, file);
+        editor.join_since(len);
+    }
+    Ok(done)
+}
+
+/// What the status line adds for objects put on `layer` (paste's wording): " onto <layer>"
+/// (", which is hidden" when it is), and whether the layer is locked (they can't be selected
+/// there: the caller says "(the layer is locked: unlock it to move them)").
+pub fn onto_words(file: &VoxFile, locked_layers: &std::collections::HashSet<i32>, layer: Option<i32>) -> (String, bool) {
+    match layer {
+        Some(l) => {
+            let hidden = if file.hidden_layers.contains(&l) { ", which is hidden" } else { "" };
+            (format!(" onto {}{hidden}", crate::outliner::layer_name(file, l)), locked_layers.contains(&l))
+        }
+        None => (String::new(), false),
+    }
+}
+
 /// The layer of a top-level object.
 pub fn layer_of(file: &VoxFile, node: i32) -> Option<i32> {
     match file.nodes.get(&node) {
@@ -235,6 +287,16 @@ impl MirrorApp {
     /// Paste the copied objects; at the top level onto `layer` when one is given.
     pub fn paste_target(&self) -> Option<i32> {
         paste_layer(&self.editor.focus, self.tl.current_layer)
+    }
+
+    /// Where a new object just went (`onto_current` with what's open now), for the status line:
+    /// " onto <layer>" (with ", which is hidden"), whether that layer is hidden, and whether it
+    /// is locked. Nothing when no layer was picked or a group is open.
+    pub fn new_object_layer(&self) -> (String, bool, bool) {
+        let Some(s) = &self.scene else { return (String::new(), false, false) };
+        let layer = self.paste_target();
+        let (onto, locked) = onto_words(&s.baker.file, &self.editor.locked_layers, layer);
+        (onto, layer.is_some_and(|l| s.baker.file.hidden_layers.contains(&l)), locked)
     }
 
     /// Move top-level objects onto a layer (the Outliner's drag): one undo step, nothing when
@@ -453,6 +515,78 @@ mod tests {
         assert!(!top.iter().any(|&n| layer(&baker.file, n) == new_layer));
         // Into an open group: no layer (the objects follow the group's).
         assert_eq!(paste_layer(&[7], Some(new_layer)), None);
+    }
+
+    /// Tim: new models go to the current layer like paste does. The New model buttons'
+    /// sequence (app.rs new_model: add_model_on inside with_graph): on the current layer, on
+    /// layer 0 with none, into an open group without a layer of their own; one undo step.
+    #[test]
+    fn a_new_model_goes_on_the_current_layer() {
+        let (_, mut baker, _, new_layer) = scene();
+        let mut ed = Editor::new();
+        let steps = ed.undo_len();
+        let snap = ed.snapshot(&baker.file);
+        let n = add_model_on(&mut baker.file, &[], [8, 8, 8], [0, 60, 0], 0, Some(new_layer)).unwrap();
+        ed.commit_graph(snap, &baker.file);
+        assert_eq!(layer(&baker.file, n), new_layer);
+        assert_eq!(ed.undo_len(), steps + 1, "one undo step");
+        ed.undo(&mut baker);
+        assert!(!objects::children_at(&baker.file, &[]).contains(&n), "undo takes it away");
+        // No layer picked: layer 0, as before.
+        let n = add_model_on(&mut baker.file, &[], [8, 8, 8], [0, 60, 0], 0, None).unwrap();
+        assert_eq!(layer(&baker.file, n), 0);
+        // Into an open group: it follows the group (its own layer isn't changed).
+        assert_eq!(onto_current(&mut baker.file, &[n], n, Some(new_layer)), None);
+        assert_eq!(layer(&baker.file, n), 0);
+    }
+
+    /// The status line on a hidden or locked current layer uses paste's wording.
+    #[test]
+    fn placing_on_a_hidden_or_locked_layer_says_so() {
+        let (_, mut baker, _, new_layer) = scene();
+        let mut locked = std::collections::HashSet::new();
+        let name = outliner::layer_name(&baker.file, new_layer);
+        assert_eq!(onto_words(&baker.file, &locked, Some(new_layer)), (format!(" onto {name}"), false));
+        objects::set_layer_hidden(&mut baker.file, new_layer, true);
+        locked.insert(new_layer);
+        assert_eq!(onto_words(&baker.file, &locked, Some(new_layer)), (format!(" onto {name}, which is hidden"), true));
+        assert_eq!(onto_words(&baker.file, &locked, None), (String::new(), false));
+    }
+
+    /// A library asset (a click, a drop, place_asset: library.rs place_entry with place_on) goes
+    /// on the current layer: a one-object asset's object, or the group a several-object asset is
+    /// gathered into, whose children keep the layers they had in the asset file. One undo step.
+    #[test]
+    fn a_library_asset_goes_on_the_current_layer() {
+        let (_, mut baker, _, new_layer) = scene();
+        // An asset of two objects on layers 0 and 3 (the asset file's own layer ids).
+        let mut asset = vox::parse(&new_scene()).unwrap();
+        let first = objects::children_at(&asset, &[])[0];
+        let second = objects::add_model(&mut asset, &[], [2, 2, 2], [50, 0, 0], 0).unwrap();
+        let m = asset.models.len() - 1;
+        asset.models[m].voxels = vec![[0, 0, 0, 1]];
+        objects::set_layer(&mut asset, second, 3);
+        let mut ed = Editor::new();
+        let steps = ed.undo_len();
+        let done = place_on(&mut ed, &mut baker.file, &[], &asset, "pair", [0, 80, 0], 1, Some(new_layer)).unwrap();
+        assert_eq!(done.roots.len(), 1);
+        let g = done.roots[0];
+        assert_eq!(layer(&baker.file, g), new_layer, "the asset's top-level node is on the current layer");
+        let inside: Vec<i32> = objects::children_at(&baker.file, &[g]).iter().map(|&c| layer(&baker.file, c)).collect();
+        assert_eq!(inside, vec![layer(&asset, first), 3], "what's inside keeps its layers");
+        assert_eq!(ed.undo_len(), steps + 1, "one undo step");
+        ed.undo(&mut baker);
+        assert!(!objects::children_at(&baker.file, &[]).contains(&g), "undo takes it away");
+        // A one-object asset, and no current layer: the asset's own layer, as before.
+        let mut one = asset.clone();
+        one.nodes.retain(|id, _| *id != second);
+        if let Some(Node::Group { children, .. }) = one.nodes.values_mut().find(|n| matches!(n, Node::Group { children, .. } if children.contains(&second))) {
+            children.retain(|c| *c != second);
+        }
+        let done = place_on(&mut ed, &mut baker.file, &[], &one, "one", [0, 80, 0], 0, Some(new_layer)).unwrap();
+        assert_eq!(layer(&baker.file, done.roots[0]), new_layer);
+        let done = place_on(&mut ed, &mut baker.file, &[], &one, "one", [0, 120, 0], 0, None).unwrap();
+        assert_eq!(layer(&baker.file, done.roots[0]), layer(&one, first));
     }
 
     #[test]

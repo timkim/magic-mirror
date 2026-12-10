@@ -232,15 +232,7 @@ impl MirrorApp {
         if done.added > 0 {
             self.palette_changed();
         }
-        let locked = layer.is_some_and(|l| self.editor.locked_layers.contains(&l));
-        let onto = match layer {
-            Some(l) => {
-                let file = &self.scene.as_ref().unwrap().baker.file;
-                let hidden = if file.hidden_layers.contains(&l) { ", which is hidden" } else { "" };
-                format!(" onto {}{hidden}", crate::outliner::layer_name(file, l))
-            }
-            None => String::new(),
-        };
+        let (onto, locked) = crate::layers::onto_words(&self.scene.as_ref().unwrap().baker.file, &self.editor.locked_layers, layer);
         if locked {
             // (They can't be selected on a locked layer.)
             self.editor.select_only(None);

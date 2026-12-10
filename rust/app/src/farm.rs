@@ -63,8 +63,8 @@ pub struct JobScene<'a> {
     pub name: &'a str,
     pub vox: &'a [u8],
     pub settings: &'a Snapshot,
-    /// The timeline's end (`MirrorApp::timeline_end`, the N of its "0 / N"): the panel's frames
-    /// default to 0 to `default_last_frame(last_frame)`.
+    /// The timeline's length (`MirrorApp::timeline_end`): the panel's frames default to 0 to
+    /// `frames::last_frame(last_frame)`, one before it, and go no further.
     pub last_frame: i32,
     /// The HDR sky, when the scene uses one.
     pub hdr: Option<&'a [u8]>,
@@ -89,14 +89,6 @@ pub struct Farm {
     coordinator: Option<magic_prism::coordinator::Coordinator>,
     port: u16,
     out: std::path::PathBuf,
-}
-
-/// The last frame rendered by default (the farm panel, Render animation, the assistant's
-/// render_on_farm) for a timeline whose end is `end`. Frames count from 0 and the end is the
-/// animation's length in frames, so an end of 30 renders frames 0-29 (30 frames); a still (end 0,
-/// shown as 1) renders frame 0.
-pub fn default_last_frame(end: i32) -> i32 {
-    (end - 1).max(0)
 }
 
 /// A job's line in the farm panel when the coordinator sent its stats: the short summary, and
@@ -331,7 +323,7 @@ impl Farm {
             if (s.name, s.last_frame) != (self.scene_frames.0.as_str(), self.scene_frames.1) {
                 self.scene_frames = (s.name.to_string(), s.last_frame);
                 self.first = 0;
-                self.last = default_last_frame(s.last_frame);
+                self.last = crate::frames::last_frame(s.last_frame);
             }
         }
 
@@ -395,7 +387,9 @@ impl Farm {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.first).range(0..=self.last.max(0)));
                 ui.label("to");
-                ui.add(egui::DragValue::new(&mut self.last).range(self.first..=100_000));
+                // (No further than the timeline's last frame: frames.rs.)
+                let to = scene.as_ref().map(|s| crate::frames::last_frame(s.last_frame)).unwrap_or(100_000);
+                ui.add(egui::DragValue::new(&mut self.last).range(self.first.min(to)..=to));
             });
             ui.end_row();
             ui.label(theme::dim("Samples"));
@@ -494,7 +488,6 @@ mod tests {
     /// 0-29, a still 0-0.
     #[test]
     fn default_frames_end_one_before_the_timeline_end() {
-        assert_eq!([default_last_frame(30), default_last_frame(1), default_last_frame(0)], [29, 0, 0]);
         let settings = crate::schema::defaults();
         let mut farm = Farm::new();
         let ctx = egui::Context::default();
@@ -505,9 +498,9 @@ mod tests {
         };
         assert_eq!(show(&mut farm, "a.vox", 30), (0, 29));
         assert_eq!(farm.job_spec(&JobScene { name: "a.vox", vox: &[], settings: &settings, last_frame: 30, hdr: None })["lastFrame"], json!(29));
-        // What the user typed stays while the scene does.
-        (farm.first, farm.last) = (5, 30);
-        assert_eq!(show(&mut farm, "a.vox", 30), (5, 30));
+        // What the user typed stays while the scene does (up to the last frame, 29).
+        (farm.first, farm.last) = (5, 20);
+        assert_eq!(show(&mut farm, "a.vox", 30), (5, 20));
         // Another file (even with the same end) or a new end goes back to the whole animation.
         assert_eq!(show(&mut farm, "b.vox", 30), (0, 29));
         assert_eq!(show(&mut farm, "b.vox", 0), (0, 0));
