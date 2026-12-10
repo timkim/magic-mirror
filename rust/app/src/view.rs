@@ -31,11 +31,11 @@ impl Lens {
         let k = c.scale;
         let side = |i: usize| c.right[i] * x * k * aspect + c.up[i] * y * k;
         if c.orthographic {
-            ([0, 1, 2].map(|i| c.position[i] + side(i)), c.forward)
+            ([0, 1, 2].map(|i| c.position[i] + side(i)), camera::clean(c.forward))
         } else {
             let d = [0, 1, 2].map(|i| c.forward[i] + side(i));
             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            (c.position, d.map(|v| v / l))
+            (c.position, camera::clean(d.map(|v| v / l)))
         }
     }
 
@@ -286,7 +286,9 @@ impl MirrorApp {
         }
 
         self.camera_input(ui, &response, rect);
-        let f = settings::frame(&self.settings, self.ground());
+        // The Model view's camera keeps yaw straight down (camera::frame); the Render view's is
+        // the path tracer's own.
+        let f = if self.view == View::Model { camera::frame(&self.settings, self.ground()) } else { settings::frame(&self.settings, self.ground()) };
         let lens = Lens { cam: f.camera.clone(), rect };
         let ppp = ui.ctx().pixels_per_point();
         match self.view {
@@ -305,7 +307,7 @@ impl MirrorApp {
                     let hide = crate::world::model_view_bits(&self.settings, self.editor.editing.is_some());
                     // On the Model view's own ground, fixed when the scene opened (the Render view
                     // keeps the scene's lowest voxel).
-                    self.renderer.draw_model(&settings::frame(&self.settings, self.model_ground()), focus, hide);
+                    self.renderer.draw_model(&camera::frame(&self.settings, self.model_ground()), focus, hide);
                     self.model_dirty = false;
                 }
                 let size = (self.renderer.model_width, self.renderer.model_height);
@@ -1787,7 +1789,7 @@ mod world_shots {
         }
 
         fn lens(&self) -> Lens {
-            Lens { cam: settings::frame(&self.s, self.ground()).camera, rect: Rect::from_min_size(Pos2::ZERO, eframe::egui::vec2(W as f32, H as f32)) }
+            Lens { cam: crate::camera::frame(&self.s, self.ground()).camera, rect: Rect::from_min_size(Pos2::ZERO, eframe::egui::vec2(W as f32, H as f32)) }
         }
 
         /// One Model view frame as `viewport` draws it, optionally editing `edit` (a level node).
@@ -1804,7 +1806,7 @@ mod world_shots {
             }
             self.r.set_focus_cells(own.as_deref());
             let hide = world::model_view_bits(&self.s, editing);
-            self.r.draw_model(&settings::frame(&self.s, self.ground()), focus, hide);
+            self.r.draw_model(&crate::camera::frame(&self.s, self.ground()), focus, hide);
             self.r.wait();
             self.r.read_model_pixels().unwrap().2
         }
@@ -1815,7 +1817,7 @@ mod world_shots {
             let t = Instant::now();
             for _ in 0..n {
                 let hide = world::model_view_bits(&self.s, false);
-                self.r.draw_model(&settings::frame(&self.s, self.ground()), None, hide);
+                self.r.draw_model(&crate::camera::frame(&self.s, self.ground()), None, hide);
                 self.r.wait();
             }
             t.elapsed().as_secs_f64() / n as f64
@@ -2112,5 +2114,198 @@ mod world_shots {
         shot.s.set("view.shadows", json!(true));
         let on = shot.time(3);
         println!("big scene at 2400 × 1500: Model view {:.1} ms, with Shadows {:.1} ms ({:.2}×)", off * 1000.0, on * 1000.0, on / off);
+    }
+
+    /// Tim's aquarium seen from above, rebuilt: a floor disc, a cylinder of blue water, a ring
+    /// of 40 tall thin orange slabs round its rim, a few one-voxel reeds standing in the water.
+    /// About 180 000 voxels in 46 models. Colour 1 grey, 2 blue, 3 orange, 4 green.
+    fn aquarium() -> VoxFile {
+        let mut objects = vec![];
+        let disc = |r: i32, h: u8, c: u8| -> Vec<[u8; 4]> {
+            let mut v = vec![];
+            for x in 0..2 * r {
+                for y in 0..2 * r {
+                    let (dx, dy) = (x as f64 + 0.5 - r as f64, y as f64 + 0.5 - r as f64);
+                    if dx.hypot(dy) <= r as f64 {
+                        v.extend((0..h).map(|z| [x as u8, y as u8, z, c]));
+                    }
+                }
+            }
+            v
+        };
+        objects.push(magic_prism::vox_write::NewObject { name: "floor".into(), size: [96, 96, 4], voxels: disc(48, 4, 1), translation: Some([0, 0, 2]), rotation: None });
+        objects.push(magic_prism::vox_write::NewObject { name: "water".into(), size: [84, 84, 20], voxels: disc(42, 20, 2), translation: Some([0, 0, 14]), rotation: None });
+        for k in 0..40 {
+            let a = k as f64 / 40.0 * std::f64::consts::TAU;
+            let at = [(a.cos() * 46.0).round() as i32, (a.sin() * 46.0).round() as i32, 19];
+            let voxels = (0..2u8).flat_map(|x| (0..2u8).flat_map(move |y| (0..30u8).map(move |z| [x, y, z, 3]))).collect();
+            objects.push(magic_prism::vox_write::NewObject { name: format!("slab {k}"), size: [2, 2, 30], voxels, translation: Some(at), rotation: None });
+        }
+        for (k, at) in [[-20, 5], [12, -17], [3, 25], [-9, -30]].into_iter().enumerate() {
+            let voxels = (0..40u8).map(|z| [0, 0, z, 4]).collect();
+            objects.push(magic_prism::vox_write::NewObject { name: format!("reed {k}"), size: [1, 1, 40], voxels, translation: Some([at[0], at[1], 24]), rotation: None });
+        }
+        let palette = vec![(1, [128, 128, 128]), (2, [40, 120, 200]), (3, [230, 120, 30]), (4, [40, 180, 60])];
+        vox::parse(&magic_prism::vox_write::write_new(&magic_prism::vox_write::NewScene { objects, palette, ..Default::default() })).unwrap()
+    }
+
+    /// Every world column (x, y) holding a voxel.
+    fn footprint(file: &VoxFile) -> std::collections::HashSet<(i32, i32)> {
+        let mut out = std::collections::HashSet::new();
+        for (_, p) in placements(file, 0) {
+            for v in &file.models[p.model].voxels {
+                let w = transform_voxel(file, &p, v[0] as i32, v[1] as i32, v[2] as i32);
+                out.insert((w[0], w[1]));
+            }
+        }
+        out
+    }
+
+    /// Pixels that aren't grey (a voxel's colour) where no voxel is under them from straight
+    /// above (checked a voxel round each pixel's column, so edges aren't counted). For views
+    /// from (nearly) straight above.
+    fn stray(px: &[u8], lens: &Lens, foot: &std::collections::HashSet<(i32, i32)>) -> usize {
+        let mut n = 0;
+        for y in 0..H {
+            for x in 0..W {
+                // Where the ray is half way up the scene (z 20).
+                let (o, d) = lens.ray(Pos2::new(x as f32 + 0.5, y as f32 + 0.5));
+                let t = (20.0 - o[2]) / d[2];
+                let (cx, cy) = ((o[0] + d[0] * t).floor() as i32, (o[1] + d[1] * t).floor() as i32);
+                if (-1..=1).any(|i| (-1..=1).any(|j| foot.contains(&(cx + i, cy + j)))) {
+                    continue;
+                }
+                let c = rgb(px, Pos2::new(x as f32, y as f32));
+                if (c[0] - c[1]).abs() > 12 || (c[1] - c[2]).abs() > 12 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// The share of pixels (0..1) whose colours differ by more than `tol` in some channel.
+    fn differ(a: &[u8], b: &[u8], tol: i32) -> f64 {
+        let n = a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| (0..3).any(|i| (p[i] as i32 - q[i] as i32).abs() > tol)).count();
+        n as f64 / (a.len() / 4) as f64
+    }
+
+    /// Straight down (and side on) in the Model view, orthographic and perspective, any yaw,
+    /// in the world and editing a slab with Background on: no voxel colour where nothing stands
+    /// under the pixel, the picture at exactly 90° is the one at 89.99° (and close to 89°), the
+    /// picture doesn't jump when the view is nudged off the axes, and Lens puts a reed's top on
+    /// the reed. The bug (0.16.1): at yaw -90, 90 or 180 the view direction had a component of
+    /// about -1e-17, and the grid march smeared voxels into stripes along that axis.
+    #[test]
+    #[ignore]
+    fn top_down_shots() {
+        let file = aquarium();
+        let foot = footprint(&file);
+        let mut shot = Shot::new(file);
+        let top = crate::objects::children_at(&shot.baker.file, &[]);
+        let slab = top[5];
+        let reed = *top.last().unwrap();
+        let (rlo, rhi) = magic_prism::scene::node_bounds(&shot.baker.file, 0)[&reed];
+        // The reed's top face, middle.
+        let reed_top = [rlo[0] as f64 + 0.5, rlo[1] as f64 + 0.5, rhi[2] as f64 + 1.0];
+        shot.s.set("view.grid", json!(false));
+        let view = |shot: &mut Shot, proj: &str, yaw: f64, pitch: f64, edit: bool| {
+            shot.s.set("cam.projection", json!(proj));
+            shot.s.set("cam.yaw", json!(yaw));
+            shot.s.set("cam.pitch", json!(pitch));
+            shot.draw(edit.then_some(slab))
+        };
+        for yaw in [-90.0, 0.0, 90.0, 180.0, 30.0, -135.0] {
+            for edit in [false, true] {
+                let down = view(&mut shot, "orth", yaw, 90.0, edit);
+                let lens = shot.lens();
+                let what = format!("yaw {yaw} edit {edit}");
+                let n = stray(&down, &lens, &foot);
+                assert_eq!(n, 0, "voxel colours where nothing stands, straight down, {what}");
+                // Lens and the picture agree: the reed's top is green.
+                let c = rgb(&down, lens.project(reed_top).unwrap());
+                assert!(c[1] > c[0] + 20 && c[1] > c[2] + 10, "reed top {c:?}, {what}");
+                // Yaw turns the picture: the axes on screen follow yaw.
+                let r = lens.cam.right;
+                let y = (yaw as f64).to_radians();
+                assert!((r[0] + y.sin()).abs() < 1e-9 && (r[1] - y.cos()).abs() < 1e-9, "right {r:?}, {what}");
+                let near = view(&mut shot, "orth", yaw, 89.99, edit);
+                let d = differ(&down, &near, 24);
+                let tilted = view(&mut shot, "orth", yaw, 89.0, edit);
+                let d89 = differ(&down, &tilted, 24);
+                // Nudged off the axes (no tiny components): the same picture.
+                let off = view(&mut shot, "orth", yaw + 0.001, 89.999, edit);
+                let doff = differ(&down, &off, 24);
+                println!("{what}: 90 vs 89.99 {:.4}%, vs 89 {:.2}%, vs nudged {:.4}%", d * 100.0, d89 * 100.0, doff * 100.0);
+                assert!(d < 0.001 && doff < 0.001, "{what}");
+                // At 89° the tall slabs' sides show (half a voxel): only near them.
+                assert!(d89 < 0.03, "{what}");
+                if edit && (yaw == -90.0 || yaw == 30.0) {
+                    save(&format!("top-ortho-yaw{yaw}-90-editing.png"), &down);
+                    save(&format!("top-ortho-yaw{yaw}-89-editing.png"), &tilted);
+                }
+                // Perspective straight down: the same top faces near the middle, no stripes
+                // (compared with a nudged view: an exact match apart from rounding).
+                let p = view(&mut shot, "pers", yaw, 90.0, edit);
+                let poff = view(&mut shot, "pers", yaw + 0.001, 89.999, edit);
+                assert!(differ(&p, &poff, 24) < 0.002, "perspective, {what}");
+                let plens = { shot.s.set("cam.pitch", json!(90.0)); shot.s.set("cam.yaw", json!(yaw)); shot.lens() };
+                let c = rgb(&p, plens.project(reed_top).unwrap());
+                assert!(c[1] > c[0] + 20 && c[1] > c[2] + 10, "perspective reed top {c:?}, {what}");
+                // Side on, orthographic: as nudged off the axis.
+                let side = view(&mut shot, "orth", yaw, 0.0, edit);
+                let soff = view(&mut shot, "orth", yaw + 0.001, 0.001, edit);
+                let ds = differ(&side, &soff, 24);
+                assert!(ds < 0.002, "side on {:.4}%, {what}", ds * 100.0);
+                if !edit && yaw == -90.0 {
+                    save("side-ortho-yaw-90.png", &side);
+                }
+            }
+        }
+        // Straight up from below the ground: no stripes either (nudged off the axis to compare).
+        for yaw in [-90.0, 180.0] {
+            let up = view(&mut shot, "orth", yaw, -90.0, false);
+            let off = view(&mut shot, "orth", yaw + 0.001, -89.999, false);
+            assert!(differ(&up, &off, 24) < 0.001, "straight up, yaw {yaw}");
+        }
+        // Tim's view: zoomed out (ortho height 495) with the grid on, editing a slab.
+        shot.s.set("view.grid", json!(true));
+        shot.s.set("cam.orthoSize", json!(495.0));
+        let px = view(&mut shot, "orth", -90.0, 90.0, true);
+        save("top-ortho-zoom495-grid.png", &px);
+        // The cost: straight down against an ordinary view, at Tim's Model view size.
+        shot.r.resize_model(2400, 1500);
+        shot.s.set("cam.projection", json!("orth"));
+        for (yaw, pitch) in [(-90.0, 90.0), (-90.0, 89.99), (-135.0, 30.0)] {
+            shot.s.set("cam.yaw", json!(yaw));
+            shot.s.set("cam.pitch", json!(pitch));
+            println!("2400 × 1500 orthographic yaw {yaw} pitch {pitch}: {:.1} ms", shot.time(3) * 1000.0);
+        }
+    }
+
+    /// The Render view (the path tracer, settings::frame) straight down, orthographic: a report,
+    /// not a check (the path tracer is the farm's; see the report).
+    #[test]
+    #[ignore]
+    fn top_down_render_view_report() {
+        let file = aquarium();
+        let foot = footprint(&file);
+        let mut shot = Shot::new(file);
+        shot.s.set("cam.projection", json!("orth"));
+        shot.r.resize(W, H);
+        for (yaw, pitch) in [(-90.0, 89.99), (-90.0, 90.0), (0.0, 89.99), (30.0, 90.0), (-90.0, 0.0)] {
+            shot.s.set("cam.yaw", json!(yaw));
+            shot.s.set("cam.pitch", json!(pitch));
+            for (name, f) in [("settings", settings::frame(&shot.s, shot.ground())), ("app", crate::camera::frame(&shot.s, shot.ground()))] {
+                shot.r.samples = 0;
+                shot.r.trace(&f, 4);
+                shot.r.wait();
+                let px = shot.r.read_pixels(&settings::post(&shot.s));
+                let lens = Lens { cam: f.camera.clone(), rect: Rect::from_min_size(Pos2::ZERO, eframe::egui::vec2(W as f32, H as f32)) };
+                let n = if pitch > 89.0 { stray(&px, &lens, &foot) } else { 0 };
+                println!("Render view, {name} camera, yaw {yaw} pitch {pitch}: {n} stray pixels; forward {:?} right {:?}", f.camera.forward, f.camera.right);
+                save(&format!("render-{name}-yaw{yaw}-pitch{pitch}.png"), &px);
+            }
+        }
     }
 }

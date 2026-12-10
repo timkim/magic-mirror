@@ -86,7 +86,7 @@ fn traceShown(ro: vec3f, rd: vec3f, tLimit: f32) -> Hit {
 // The light the Model view's shadows come from: the scene's sun when it's on and above the
 // horizon, else a fixed one high over the front left.
 fn shadowSun() -> vec3f {
-  if (P.sunColor.w > 0.5 && P.sunDir.z > 0.05) { return normalize(P.sunDir.xyz); }
+  if (P.sunColor.w > 0.5 && P.sunDir.z > 0.05) { return cleanDir(normalize(P.sunDir.xyz)); }
   return normalize(vec3f(-0.35, -0.5, 0.8));
 }
 
@@ -107,6 +107,13 @@ fn cornerAo(a: f32, b: f32, c: f32) -> f32 {
   return a + b + c;
 }
 
+// A direction with its tiny components set to exactly 0. traceGrid's safeInv turns a component
+// under 1e-9 into +1e-9 whatever its sign while the march steps by sign(rd), so a tiny negative
+// one (yaw -90 straight down: x = -1e-20) put the ray in the wrong brick and smeared voxels into
+// stripes along that axis. At 0 the march doesn't step along it at all. (camera::frame already
+// hands over clean axes; this keeps any ray, and the sun's, safe.)
+fn cleanDir(d: vec3f) -> vec3f { return select(d, vec3f(0.0), abs(d) < vec3f(1e-7)); }
+
 fn previewRay(px: vec2f, ro: ptr<function, vec3f>, rd: ptr<function, vec3f>) {
   let size = vec2f(f32(P.misc.x), f32(P.misc.y));
   let ndc = vec2f((px.x / size.x) * 2.0 - 1.0, 1.0 - (px.y / size.y) * 2.0);
@@ -114,11 +121,11 @@ fn previewRay(px: vec2f, ro: ptr<function, vec3f>, rd: ptr<function, vec3f>) {
   let k = P.camRight.w;
   if (P.camUp.w > 0.5) {
     *ro = P.camPos.xyz + P.camRight.xyz * (ndc.x * k * aspect) + P.camUp.xyz * (ndc.y * k);
-    *rd = P.camFwd.xyz;
+    *rd = cleanDir(P.camFwd.xyz);
     return;
   }
   *ro = P.camPos.xyz;
-  *rd = normalize(P.camFwd.xyz + P.camRight.xyz * (ndc.x * k * aspect) + P.camUp.xyz * (ndc.y * k));
+  *rd = cleanDir(normalize(P.camFwd.xyz + P.camRight.xyz * (ndc.x * k * aspect) + P.camUp.xyz * (ndc.y * k)));
 }
 
 // Width of one pixel, in world units, at distance t along the ray.

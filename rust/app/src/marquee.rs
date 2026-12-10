@@ -354,7 +354,8 @@ mod tests {
         s.set("cam.fov", json!(45.0));
         s.set("cam.orthoSize", json!(30.0));
         s.set("cam.projection", json!(if ortho { "orth" } else { "pers" }));
-        Lens { cam: settings::frame(&s, 0.0).camera, rect }
+        // The Model view's camera.
+        Lens { cam: crate::camera::frame(&s, 0.0).camera, rect }
     }
 
     /// A file whose model 0 is `size` with `cells` (colour 1).
@@ -404,7 +405,7 @@ mod tests {
         Space::placed(f, p).to_world(c)
     }
 
-    const VIEWS: [(bool, f64); 4] = [(true, 89.99), (false, 89.99), (true, 89.0), (false, 89.0)];
+    const VIEWS: [(bool, f64); 6] = [(true, 90.0), (false, 90.0), (true, 89.99), (false, 89.99), (true, 89.0), (false, 89.0)];
 
     /// Rectangles of every kind over the row, in every view: always the four row voxels.
     fn row_cases(f: &VoxFile, cells: &Cells, row: &[[i32; 3]], p: &Placed, view: Rect, yaw: f64) {
