@@ -930,6 +930,7 @@ impl MirrorApp {
                     self.undone(r);
                 }
             }
+            crate::edit::Undone::LayerIds(map) => self.relabel_layers(&map),
             crate::edit::Undone::Settings(values) => {
                 for (k, v) in values {
                     match v {
@@ -1537,6 +1538,11 @@ impl MirrorApp {
         if cmd && k(egui::Key::Y) {
             self.redo();
         }
+        // Ctrl+[ and Ctrl+]: move the selected objects (or the current layer) up or down the list
+        // (reorder.rs); held, they repeat.
+        if cmd && self.scene.is_some() && (k(egui::Key::OpenBracket) || k(egui::Key::CloseBracket)) {
+            self.move_step(k(egui::Key::OpenBracket));
+        }
         // A selected light takes Delete, Ctrl+D / C / V, the arrow keys, F and Esc, except over
         // the timeline (where they work on the selected keys), and not while its layer is locked.
         let light = self.light_sel.is_some() && self.editor.editing.is_none() && self.clip_area() != crate::clip::Area::Timeline;
@@ -1657,7 +1663,9 @@ impl MirrorApp {
         if k(egui::Key::F) && self.editor.editing.is_none() {
             self.frame_selected();
         }
-        if k(egui::Key::Escape) && !self.tl.keys.is_empty() {
+        if k(egui::Key::Escape) && (self.tl.row_drag.is_some() || self.outl.drag.is_some()) {
+            // (Cancels a row drag: the panels see the key.)
+        } else if k(egui::Key::Escape) && !self.tl.keys.is_empty() {
             self.tl.keys.clear();
         } else if light {
             // (Esc on a light: light_keys.)
@@ -1996,5 +2004,6 @@ fn undone_name(r: &crate::edit::Undone) -> &'static str {
         crate::edit::Undone::Layers => "layers",
         crate::edit::Undone::Lights(_) => "lights",
         crate::edit::Undone::Settings(_) => "settings",
+        crate::edit::Undone::LayerIds(_) => "layer order",
     }
 }
