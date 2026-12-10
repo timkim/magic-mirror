@@ -1220,19 +1220,6 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   // aren't fireflies: they keep their full strength and colour, which is what bloom spreads.
   radiance = min(radiance, vec3f(64.0)) + seen;
   let first = P.dims.w == 0u;
-  // A sample that is not a finite, non-negative number is dropped. Without this a single such
-  // sample would stay in the pixel's sum for good and show as a black speck that no number of
-  // further samples removes. (The comparisons are false for a NaN.)
-  let valid = radiance.r >= 0.0 && radiance.g >= 0.0 && radiance.b >= 0.0
-    && radiance.r < 1e30 && radiance.g < 1e30 && radiance.b < 1e30;
-  if (!valid) {
-    if (first) {
-      accum[pixel] = vec4f(0.0);
-      feat[2u * pixel] = vec4f(0.0);
-      feat[2u * pixel + 1u] = vec4f(0.0);
-    }
-    return;
-  }
   let prev = select(accum[pixel], vec4f(0.0), first);
   accum[pixel] = prev + vec4f(radiance, 1.0);
   let il = dot(radiance / max(fAlbedo, vec3f(0.02)), vec3f(0.2126, 0.7152, 0.0722));
