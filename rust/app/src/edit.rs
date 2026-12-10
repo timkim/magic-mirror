@@ -336,6 +336,9 @@ enum Step {
     /// edit/reply.rs): the reply's id, the undo depth the reply started at, and its last step
     /// (or, once the reply has been undone as a whole, all its steps).
     Reply { id: u64, from: usize, steps: Vec<Step> },
+    /// Layers renumbered by a reorder (reorder.rs): (old id, new id) for each; the locked
+    /// layers follow (the nodes and the layers' names are in the Graph and Layers steps with it).
+    LayerIds(Box<Vec<(i32, i32)>>),
 }
 
 /// The file's layers (LAYR dicts) and hidden layers.
@@ -385,6 +388,8 @@ pub enum Undone {
     Lights(String),
     /// Put these settings back (None = the key wasn't set).
     Settings(SettingValues),
+    /// Layers renumbered: (from, to) as just applied, for the views that keep layer ids.
+    LayerIds(Vec<(i32, i32)>),
 }
 
 struct Active {
@@ -2025,6 +2030,16 @@ impl Editor {
         }
     }
 
+    /// Record a renumbering of the layers (reorder.rs), to be joined with its Graph and Layers
+    /// steps.
+    pub fn push_layer_ids(&mut self, map: Vec<(i32, i32)>) {
+        if !map.is_empty() {
+            self.undo.push(Step::LayerIds(Box::new(map)));
+            self.redo.clear();
+            self.version += 1;
+        }
+    }
+
     /// How many steps there are to undo (to join the ones an action makes, with `join_since`).
     pub fn undo_len(&self) -> usize {
         self.undo.len()
@@ -2146,6 +2161,12 @@ impl Editor {
             }
             Step::Settings(b) => Undone::Settings(if forward { b.1.clone() } else { b.0.clone() }),
             Step::Reply { steps, .. } => self.step_reply(baker, steps, forward),
+            Step::LayerIds(m) => {
+                let m: Vec<(i32, i32)> = if forward { m.to_vec() } else { m.iter().map(|&(a, b)| (b, a)).collect() };
+                self.locked_layers = self.locked_layers.iter().map(|&l| crate::reorder::remap(&m, l)).collect();
+                self.version += 1;
+                Undone::LayerIds(m)
+            }
         }
     }
 

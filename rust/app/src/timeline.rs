@@ -94,11 +94,15 @@ pub struct State {
     pub current_layer: Option<i32>,
     /// The pass the rename field was last drawn in (both panels ask for it).
     rename_pass: u64,
+    /// Whether Move up / Move down can do anything now (reorder.rs).
+    pub move_cache: crate::reorder::MoveCache,
+    /// Rows being dragged up or down by their names (reorder.rs).
+    pub row_drag: Option<crate::reorder::RowDrag>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, rename: None, camera_follow: true, last_editing: None, light_row: None, current_layer: None, rename_pass: 0 }
+        State { open: HashSet::from([RowKey::Camera]), keys: HashSet::new(), key_drag: None, clip: vec![], camera_selected: false, cache: Cache::default(), generation: 1, zoom: 1.0, view_start: 0.0, last_time: -1, last_selection: vec![], scroll_to: None, selected_here: false, reveal: None, scroll_y: 0.0, rename: None, camera_follow: true, last_editing: None, light_row: None, current_layer: None, rename_pass: 0, move_cache: Default::default(), row_drag: None }
     }
 }
 
@@ -116,6 +120,12 @@ impl State {
     pub fn opened(&mut self) {
         self.set_current_layer(None);
         self.rename = None;
+        self.row_drag = None;
+    }
+
+    /// Scroll an object's row into view (after it moved in the list).
+    pub fn show_node(&mut self, n: i32) {
+        self.scroll_to = Some(n);
     }
 }
 
@@ -404,11 +414,17 @@ impl MirrorApp {
         let mut new_zoom = None;
         let geo_zoom = self.tl.zoom;
         let mut add_layer = false;
+        let can_move = self.can_move();
+        let mut step = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(ruler.min + egui::vec2(6.0, 0.0), egui::vec2(NAMES - 12.0, 20.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 if ui.add(egui::Button::new(egui::RichText::new(icons::STACK_PLUS).size(13.0)).frame(false)).on_hover_text("Add a layer (MagicaVoxel has 16). Right-click a layer to rename or remove it, or to move the selected objects onto it").clicked() {
                     add_layer = true;
                 }
+                let gap = ui.spacing().item_spacing.x;
+                ui.spacing_mut().item_spacing.x = 2.0;
+                step = crate::reorder::arrows(ui, can_move, false);
+                ui.spacing_mut().item_spacing.x = gap;
                 // Zoom into the frames (Ctrl + wheel over the keys does the same; Shift + wheel pans).
                 ui.label(egui::RichText::new(icons::MAGNIFYING_GLASS).size(12.0).color(theme::DIM)).on_hover_text("Zoom the timeline");
                 let mut z = geo_zoom;
@@ -420,6 +436,9 @@ impl MirrorApp {
         });
         if add_layer {
             self.add_layer();
+        }
+        if let Some(up) = step {
+            self.move_step(up);
         }
         self.rename_window(ui.ctx());
         if let Some(z) = new_zoom {
@@ -455,6 +474,14 @@ impl MirrorApp {
                     area_scroll = area_scroll.vertical_scroll_offset((i as f32 * pitch - (body.height() - ROW) / 2.0).max(0.0));
                 }
             }
+            // Dragging rows near the top or bottom edge scrolls the list.
+            if let (Some(_), Some(p)) = (&self.tl.row_drag, ui.input(|i| i.pointer.latest_pos())) {
+                let d = crate::reorder::edge_scroll(p.y, body.top(), body.bottom());
+                if d != 0.0 && body.expand(40.0).contains(p) {
+                    area_scroll = area_scroll.vertical_scroll_offset((self.tl.scroll_y + d).max(0.0));
+                    ui.ctx().request_repaint();
+                }
+            }
             let editing = self.editor.editing.as_ref().map(|e| e.node);
             if editing != self.tl.last_editing {
                 self.tl.last_editing = editing;
@@ -481,6 +508,7 @@ impl MirrorApp {
             });
             self.tl.scroll_y = out.state.clamped_offset().y;
         });
+        let dropped = self.row_drag_ui(ui, &rows, body);
         // Past the last frame (to the length): shaded, as frames that don't play or render.
         if end > 1 && end > last_frame {
             let shade = Rect::from_min_max(Pos2::new(x_of(last_frame as f32 + 0.5).max(track.left()), area.top()), Pos2::new(x_of(end as f32 + 0.5).min(area.right()), area.bottom()));
@@ -559,6 +587,7 @@ impl MirrorApp {
                 }
                 Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
                 Action::PickLayer(id) => self.pick_layer(id),
+                Action::RowDrag(what) => self.tl.row_drag = Some(crate::reorder::RowDrag::new(what)),
                 Action::RowMenu(key, cmd, at) => {
                     use crate::layers::{RowCmd, Target};
                     match (key, cmd) {
@@ -705,6 +734,67 @@ impl MirrorApp {
                 }
             }
         }
+        if let Some(d) = dropped {
+            self.drop_rows(d);
+        }
+    }
+
+    /// Rows being dragged by their names (reorder.rs): follow the pointer, draw where they'd go,
+    /// and on letting go return the drag to make. Esc cancels.
+    fn row_drag_ui(&mut self, ui: &mut egui::Ui, rows: &[Row], body: Rect) -> Option<crate::reorder::RowDrag> {
+        use crate::reorder::{At, Line, Plan};
+        let mut d = self.tl.row_drag.take()?;
+        let s = self.scene.as_ref()?;
+        // The rows as lines: layers, objects (with their path and layer), and the rest.
+        let mut layer = 0;
+        let lines: Vec<Line> = rows
+            .iter()
+            .map(|r| match r.key {
+                RowKey::Layer(id) => {
+                    layer = id;
+                    Line::Layer(id)
+                }
+                RowKey::Node(n) => {
+                    let mut path = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
+                    path.push(n);
+                    Line::Object { path, layer }
+                }
+                _ => Line::Other,
+            })
+            .collect();
+        let pitch = ROW + ui.spacing().item_spacing.y;
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let at = pointer.filter(|p| body.contains(*p) && !rows.is_empty()).and_then(|p| {
+            let y = (p.y - body.top() + self.tl.scroll_y) / pitch;
+            let (row, frac) = if y >= rows.len() as f32 { (rows.len() - 1, 1.0) } else { (y.max(0.0) as usize, y.max(0.0).fract()) };
+            let depth = ((p.x - body.left() - 6.0) / 14.0).floor().max(0.0) as usize;
+            crate::reorder::hover(&lines, &d.what, row, frac, depth)
+        });
+        d.update(&s.baker.file, &lines, at);
+        let (released, down) = ui.input(|i| (i.pointer.primary_released(), i.pointer.primary_down()));
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            return None;
+        }
+        if released || !down {
+            return Some(d);
+        }
+        if let (Some(At::Gap { index, depth }), Plan::Objects(_) | Plan::Layers(_)) = (d.at, &d.plan) {
+            let y = body.top() - self.tl.scroll_y + index as f32 * pitch - ui.spacing().item_spacing.y / 2.0;
+            let x = body.left() + 6.0 + depth as f32 * 14.0 + if depth > 0 { 8.0 } else { 0.0 };
+            crate::reorder::paint_line(&ui.painter_at(body.expand2(egui::vec2(0.0, 2.0))), x, body.left() + NAMES - 4.0, y);
+        }
+        if let Some(At::OnLayer(l)) = d.at.filter(|_| matches!(d.plan, Plan::Objects(_))) {
+            if let Some(i) = rows.iter().position(|r| r.key == RowKey::Layer(l)) {
+                let top = body.top() - self.tl.scroll_y + i as f32 * pitch;
+                let r = Rect::from_min_size(Pos2::new(body.left(), top), egui::vec2(NAMES, ROW));
+                ui.painter_at(body).rect_stroke(r.shrink(0.5), 2.0, Stroke::new(1.5, theme::LIVE), egui::StrokeKind::Inside);
+            }
+        }
+        if let Some(p) = pointer {
+            crate::reorder::paint_label(ui.ctx(), &d.label, p, matches!(d.plan, Plan::Refuse(_)));
+        }
+        self.tl.row_drag = Some(d);
+        None
     }
 }
 
@@ -987,12 +1077,27 @@ impl MirrorApp {
         let pressed_key = ui.input(|i| i.pointer.press_origin()).and_then(|o| {
             row.keys.iter().copied().find(|f| (x_of(*f as f32) - o.x).abs() < 6.0 && o.x > track.left())
         });
-        if resp.drag_started() && on_track {
+        // Dragging a layer's or an object's name moves its row up or down (reorder.rs); keys and
+        // scrubbing are on the track only.
+        let from_names = ui.input(|i| i.pointer.press_origin()).is_some_and(|o| o.x <= track.left());
+        if resp.drag_started() && from_names {
+            match row.key {
+                RowKey::Layer(id) => actions.push(Action::RowDrag(crate::reorder::Dragged::Layer(id))),
+                RowKey::Node(n) if matches!(row_menu, Some(crate::layers::MenuRow::Object { locked: false, .. })) => {
+                    // The selection, when this row is in it; else this row alone.
+                    let nodes = if selected.contains(&n) { self.editor.objects() } else { vec![n] };
+                    let from = self.tl.cache.ancestors.get(&n).cloned().unwrap_or_default();
+                    actions.push(Action::RowDrag(crate::reorder::Dragged::Objects { nodes, from }));
+                }
+                _ => {}
+            }
+        }
+        if resp.drag_started() && on_track && !from_names {
             match pressed_key {
                 Some(f) => actions.push(Action::KeyGrab(row.key, f, pos.unwrap().x, shift)),
                 None => actions.push(Action::Seek(frame_at(pos.unwrap().x))),
             }
-        } else if resp.dragged() && on_track {
+        } else if resp.dragged() && on_track && !from_names {
             match self.tl.key_drag {
                 Some((x0, _)) => actions.push(Action::KeyDrag(frame_at(pos.unwrap().x) - frame_at(x0))),
                 None => actions.push(Action::Seek(frame_at(pos.unwrap().x))),
@@ -1046,9 +1151,16 @@ impl MirrorApp {
             RowKey::Node(n) => {
                 let top = self.tl.cache.ancestors.get(&n).and_then(|a| a.first().copied()).unwrap_or(n);
                 let locked = crate::layers::layer_of(file, top).is_some_and(|l| self.editor.locked_layers.contains(&l));
-                Some(MenuRow::Object { hidden: crate::objects::is_hidden(file, n), locked, can_paste })
+                // (A row outside the selection is selected by its right-click: the next frame's
+                // menu has its own answer.)
+                let [can_up, can_down] = if selected.contains(&n) { self.tl.move_cache.can() } else { [true, true] };
+                Some(MenuRow::Object { hidden: crate::objects::is_hidden(file, n), locked, can_paste, can_up, can_down })
             }
-            RowKey::Layer(_) => Some(MenuRow::Layer { hidden, locked: row.locked.unwrap_or(false), has_objects: row.can_open, selection: !selected.is_empty(), can_paste }),
+            RowKey::Layer(id) => {
+                let layers = &self.tl.cache.layers;
+                let (can_up, can_down) = (layers.first().is_some_and(|l| l.0 != id), layers.last().is_some_and(|l| l.0 != id));
+                Some(MenuRow::Layer { hidden, locked: row.locked.unwrap_or(false), has_objects: row.can_open, selection: !selected.is_empty(), can_paste, can_up, can_down })
+            }
             RowKey::Lights => Some(MenuRow::Lights { hidden, locked: row.locked.unwrap_or(false) }),
             RowKey::Light(_) => Some(MenuRow::Light { hidden }),
             _ => None,
@@ -1093,6 +1205,8 @@ enum Action {
     PickLayer(i32),
     /// A command from a row's right-click menu (where the row's name is, for Rename).
     RowMenu(RowKey, crate::layers::RowCmd, Pos2),
+    /// A row's name dragged: start moving it up or down (reorder.rs).
+    RowDrag(crate::reorder::Dragged),
 }
 
 fn ease_label(name: &str) -> &'static str {
