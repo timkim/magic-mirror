@@ -2,16 +2,53 @@
 //! MagicaVoxel's mouse: right-drag rotates, middle-drag (or Shift + right-drag) pans, the wheel
 //! zooms. Same in the Model and Render views.
 
-use magic_prism::settings::{orbit_direction, Snapshot};
+use magic_prism::settings::Snapshot;
 use serde_json::json;
-
-fn norm(v: [f64; 3]) -> [f64; 3] {
-    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
-    [v[0] / l, v[1] / l, v[2] / l]
-}
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// A direction component this small is taken as exactly 0 (as preview.wgsl's cleanDir does). The
+/// shaders' grid march treats a component under 1e-9 as +1e-9 whatever its sign while stepping
+/// by its sign, so a tiny negative one (yaw -90 gives x = -6e-17 from cos 90°) sent every ray of
+/// an orthographic view a brick the wrong way: voxels smeared into stripes along that axis.
+const TINY: f64 = 1e-7;
+
+pub fn clean(v: [f64; 3]) -> [f64; 3] {
+    v.map(|x| if x.abs() < TINY { 0.0 } else { x })
+}
+
+/// The camera's forward, right and up for `yaw`, `pitch`, `roll` (degrees), built from the
+/// angles rather than from a cross product with world up, so straight down or up (pitch ±90°)
+/// still turns with yaw (right is (-sin yaw, cos yaw, 0) at every pitch). The same as the path
+/// tracer's camera (`settings::frame`) everywhere it isn't degenerate (within 0.00006° of ±90°,
+/// where its right is always +X), with components under `TINY` set to exactly 0.
+pub fn basis(yaw: f64, pitch: f64, roll: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let (sy, cy) = yaw.to_radians().sin_cos();
+    let (sp, cp) = pitch.to_radians().sin_cos();
+    let forward = [-cp * cy, -cp * sy, -sp];
+    // Past ±90° the camera is upside down, as settings::frame's cross product has it.
+    let flip = if cp < 0.0 { -1.0 } else { 1.0 };
+    let right = [-sy * flip, cy * flip, 0.0];
+    let up = cross(right, forward);
+    let (right, up) = magic_prism::settings::roll_basis(right, up, roll);
+    (clean(forward), clean(right), clean(up))
+}
+
+/// The renderer's inputs for the Model view: `settings::frame` with the camera's axes from
+/// `basis` (so a straight-down view keeps its yaw and draws without stripes). The Lens of the
+/// Model view is this camera. The Render view keeps `settings::frame` as it is: that is what the
+/// path tracer and the farm render.
+pub fn frame(s: &Snapshot, ground: f64) -> magic_prism::settings::Frame {
+    let mut f = magic_prism::settings::frame(s, ground);
+    let (forward, right, up) = basis(s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0), s.num("cam.roll", 0.0));
+    let target = s.vec("cam.target", [0.0; 3]);
+    let dist = s.num("cam.distance", 100.0);
+    let c = &mut f.camera;
+    c.position = [0, 1, 2].map(|i| target[i] - forward[i] * dist);
+    (c.forward, c.right, c.up) = (forward, right, up);
+    f
 }
 
 pub fn orthographic(s: &Snapshot) -> bool {
@@ -56,11 +93,7 @@ pub fn orbit_about(s: &mut Snapshot, axis: usize, degrees: f64) {
 
 /// Move the target so the scene follows the mouse; `height` is the view's height in points.
 pub fn pan(s: &mut Snapshot, dx: f32, dy: f32, height: f32) {
-    let back = orbit_direction(s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0));
-    let forward = [-back[0], -back[1], -back[2]];
-    let right = norm(cross(forward, [0.0, 0.0, 1.0]));
-    let up = norm(cross(right, forward));
-    let (right, up) = magic_prism::settings::roll_basis(right, up, s.num("cam.roll", 0.0));
+    let (_, right, up) = basis(s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0), s.num("cam.roll", 0.0));
     // World units per point at the target.
     let span = if orthographic(s) {
         s.num("cam.orthoSize", 100.0)
@@ -99,7 +132,7 @@ pub fn output_aspect(s: &Snapshot) -> f64 {
 pub fn fit_box(s: &Snapshot, lo: [f64; 3], hi: [f64; 3], aspect: f64) -> ([f64; 3], f64, f64) {
     let center = [0, 1, 2].map(|i| (lo[i] + hi[i] + 1.0) / 2.0);
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
-    let cam = magic_prism::settings::frame(s, 0.0).camera;
+    let cam = frame(s, 0.0).camera;
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     // Half the frame's height and width per unit of depth (perspective), less the margin.
     let ky = (s.num("cam.fov", 45.0).to_radians() / 2.0).tan() * FILL;
@@ -136,8 +169,9 @@ pub fn reset(s: &mut Snapshot, lo: [f64; 3], hi: [f64; 3], aspect: f64) {
     frame_box(s, lo, hi, aspect);
 }
 
-/// The pitch of the straight-down (and, negated, straight-up) view. Not quite 90°: at exactly
-/// 90° the renderer's camera ignores yaw (its right is always +X), so the picture would turn
+/// The pitch of the straight-down (and, negated, straight-up) view. Not quite 90°: the Model
+/// view keeps yaw at exactly 90° (`frame`), but the path tracer's camera (settings::frame, also
+/// what the farm renders) ignores yaw there (its right is always +X), so the Render view would turn
 /// whichever way you were facing; 0.01° short, yaw still decides which way is up on screen and a
 /// voxel's sides show less than a thousandth of a pixel at any zoom you'd use.
 pub const STRAIGHT_DOWN: f64 = 89.99;
@@ -450,6 +484,81 @@ mod tests {
         orbit_about(&mut s, 0, -25.0);
         for (k, v) in [("cam.yaw", -135.0), ("cam.pitch", 30.0), ("cam.roll", 10.0)] {
             assert!((s.num(k, 0.0) - v).abs() < 1e-2, "{k} {}", s.num(k, 0.0));
+        }
+    }
+
+    fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    /// Straight down and straight up, at any yaw (and roll): an orthonormal, right-handed basis
+    /// looking along ∓Z whose right is (-sin yaw, cos yaw, 0) turned by roll, with no tiny
+    /// leftovers of cos 90° (they made the shaders' grid march draw stripes).
+    #[test]
+    fn straight_down_and_up_keep_yaw() {
+        for pitch in [90.0, -90.0] {
+            for yaw in [-180.0, -135.0, -90.0, -30.0, 0.0, 45.0, 90.0, 180.0] {
+                for roll in [0.0, 30.0] {
+                    let (f, r, u) = basis(yaw, pitch, roll);
+                    let what = format!("yaw {yaw} pitch {pitch} roll {roll}");
+                    for (a, b) in [(f, r), (r, u), (u, f)] {
+                        assert!(dot(a, b).abs() < 1e-12, "{what}");
+                    }
+                    for v in [f, r, u] {
+                        assert!((dot(v, v) - 1.0).abs() < 1e-12, "{what}");
+                        assert!(v.iter().all(|x| *x == 0.0 || x.abs() >= TINY), "a tiny component: {v:?}, {what}");
+                    }
+                    assert_eq!(f, [0.0, 0.0, -pitch.signum()], "{what}");
+                    // Right-handed: right × up is backwards (towards the camera).
+                    let c = cross(r, u);
+                    assert!((0..3).all(|i| (c[i] + f[i]).abs() < 1e-12), "{what}");
+                    let (y, k) = (yaw.to_radians(), roll.to_radians());
+                    let flat = [-y.sin(), y.cos(), 0.0];
+                    assert!((dot(r, flat) - k.cos()).abs() < 1e-12, "yaw ignored: right {r:?}, {what}");
+                }
+            }
+        }
+        // Different yaws give different pictures straight down.
+        assert_ne!(basis(0.0, 90.0, 0.0).1, basis(-90.0, 90.0, 0.0).1);
+    }
+
+    /// Approaching straight down the axes slide smoothly into the straight-down ones (no jump at
+    /// the last step, as settings::frame's right had when it fell back to +X), and away from
+    /// ±90° they are the path tracer's (settings::frame) to rounding.
+    #[test]
+    fn basis_is_continuous_and_matches_the_path_tracer() {
+        for yaw in [-90.0, 0.0, 37.0, 180.0] {
+            let (f0, r0, u0) = basis(yaw, 90.0, 0.0);
+            for eps in [1.0, 1e-2, 1e-4, 1e-6, 1e-8] {
+                let (f, r, u) = basis(yaw, 90.0 - eps, 0.0);
+                let gap = [(f, f0), (r, r0), (u, u0)].iter().map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+                assert!(gap <= eps.to_radians() * 1.01 + 1e-9, "yaw {yaw}, 90 - {eps}: gap {gap}");
+            }
+            for pitch in [-89.99, -45.0, 0.0, 30.0, 89.0, 89.99] {
+                let mut s = snap(yaw, pitch, 15.0);
+                s.set("cam.target", json!([3.0, -4.0, 5.0]));
+                let (a, b) = (magic_prism::settings::frame(&s, 0.0).camera, frame(&s, 0.0).camera);
+                for (p, q) in [(a.forward, b.forward), (a.right, b.right), (a.up, b.up), (a.position, b.position)] {
+                    assert!((0..3).all(|i| (p[i] - q[i]).abs() < 1e-6), "yaw {yaw} pitch {pitch}: {p:?} {q:?}");
+                }
+            }
+        }
+    }
+
+    /// Panning straight down moves the target along the picture's own axes, whatever the yaw
+    /// (at exactly 90° it used to divide a 1e-17 vector and barely move sideways).
+    #[test]
+    fn pan_straight_down_follows_the_picture() {
+        for yaw in [-90.0, 0.0, 30.0] {
+            let mut s = snap(yaw, 90.0, 0.0);
+            s.set("cam.projection", json!("orth"));
+            s.set("cam.orthoSize", json!(100.0));
+            s.set("cam.target", json!([0.0, 0.0, 0.0]));
+            pan(&mut s, 10.0, 0.0, 100.0);
+            let t = s.vec("cam.target", [9.0; 3]);
+            let (_, r, _) = basis(yaw, 90.0, 0.0);
+            // Dragging right by a tenth of the view's height moves the target 10 voxels left.
+            assert!((0..3).all(|i| (t[i] + 10.0 * r[i]).abs() < 1e-9), "yaw {yaw}: {t:?}");
         }
     }
 }
