@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.1
+
+- Changed: the path tracer drops a sample that is not a finite, non-negative number. One such
+  sample used to stay in a pixel's sum for good and show as a black speck that more samples
+  never removed. This is a guard against specks seen in a dense cloud scene on an RTX 3080 Ti;
+  the specks did not reproduce on the software renderer, so the cause is not yet confirmed
+  (prism 0.2.14; farm PCs need this build).
+
 ## 0.17.0
 
 - New: drag rows in the Outliner or by their name on the timeline to rearrange them. Objects
