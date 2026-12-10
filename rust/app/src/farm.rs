@@ -63,6 +63,8 @@ pub struct JobScene<'a> {
     pub name: &'a str,
     pub vox: &'a [u8],
     pub settings: &'a Snapshot,
+    /// The timeline's end (`MirrorApp::timeline_end`, the N of its "0 / N"): the panel's frames
+    /// default to 0 to `default_last_frame(last_frame)`.
     pub last_frame: i32,
     /// The HDR sky, when the scene uses one.
     pub hdr: Option<&'a [u8]>,
@@ -81,11 +83,31 @@ pub struct Farm {
     last_poll: Option<Instant>,
     sending: Option<Receiver<Result<String, String>>>,
     message: Option<String>,
-    scene_frames: i32,
+    /// The scene (name) and timeline end the frame range was last set for.
+    scene_frames: (String, i32),
     /// The coordinator, when this PC runs the farm.
     coordinator: Option<magic_prism::coordinator::Coordinator>,
     port: u16,
     out: std::path::PathBuf,
+}
+
+/// The last frame rendered by default (the farm panel, Render animation, the assistant's
+/// render_on_farm) for a timeline whose end is `end`. Frames count from 0 and the end is the
+/// animation's length in frames, so an end of 30 renders frames 0-29 (30 frames); a still (end 0,
+/// shown as 1) renders frame 0.
+pub fn default_last_frame(end: i32) -> i32 {
+    (end - 1).max(0)
+}
+
+/// A job's line in the farm panel when the coordinator sent its stats: the short summary, and
+/// the full text (with the per-computer table) for its hover.
+fn job_stats_text(job: &Value) -> Option<(String, String)> {
+    let st = &job["stats"];
+    let summary = st["summary"].as_str()?;
+    if !matches!(job["status"].as_str(), Some("done" | "cancelled")) && st["wallMs"].is_null() {
+        return None;
+    }
+    Some((summary.to_string(), st["text"].as_str().unwrap_or(summary).to_string()))
 }
 
 fn default_out() -> std::path::PathBuf {
@@ -124,7 +146,7 @@ impl Farm {
             last_poll: None,
             sending: None,
             message: None,
-            scene_frames: -1,
+            scene_frames: (String::new(), -1),
             coordinator: None,
             port: 8080,
             out: default_out(),
@@ -305,10 +327,11 @@ impl Farm {
             }
         }
         if let Some(s) = &scene {
-            if s.last_frame != self.scene_frames {
-                self.scene_frames = s.last_frame;
+            // Another file, or the timeline's end changed: back to the whole animation.
+            if (s.name, s.last_frame) != (self.scene_frames.0.as_str(), self.scene_frames.1) {
+                self.scene_frames = (s.name.to_string(), s.last_frame);
                 self.first = 0;
-                self.last = s.last_frame;
+                self.last = default_last_frame(s.last_frame);
             }
         }
 
@@ -404,6 +427,9 @@ impl Farm {
                     let (done, total) = (j["done"].as_u64().unwrap_or(0), j["total"].as_u64().unwrap_or(0).max(1));
                     ui.label(format!("{} · {}", j["name"].as_str().unwrap_or("job"), j["status"].as_str().unwrap_or("")));
                     ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(format!("{done} / {total} frames")).desired_height(16.0));
+                    if let Some((summary, text)) = job_stats_text(j) {
+                        ui.add(egui::Label::new(theme::dim(summary)).truncate()).on_hover_text(egui::RichText::new(text).monospace());
+                    }
                 }
             }
         }
@@ -430,7 +456,12 @@ impl Farm {
         if !log.is_empty() {
             egui::ScrollArea::vertical().max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
                 for line in log.iter() {
-                    ui.label(theme::dim(line.clone()));
+                    // The coordinator's stats table: indented lines, monospace so its columns line up.
+                    if line.starts_with("  ") {
+                        ui.label(egui::RichText::new(line.clone()).small().monospace().color(ui.visuals().weak_text_color()));
+                    } else {
+                        ui.label(theme::dim(line.clone()));
+                    }
                 }
             });
         }
@@ -457,6 +488,38 @@ mod tests {
         assert_eq!(worker_row(&json!({ "name": "pc-e", "online": true })), ("pc-e".to_string(), "The coordinator doesn't check versions".to_string(), false));
         let line = out_of_sync_text(&magic_prism::farm::OutOfSync { prism: "9.9.9".into(), render: "x".into() });
         assert!(line.contains("the farm has prism 9.9.9") && line.contains(magic_prism::version::PRISM));
+    }
+
+    /// Frames count from 0 and the timeline's end is the length: a 30-frame animation renders
+    /// 0-29, a still 0-0.
+    #[test]
+    fn default_frames_end_one_before_the_timeline_end() {
+        assert_eq!([default_last_frame(30), default_last_frame(1), default_last_frame(0)], [29, 0, 0]);
+        let settings = crate::schema::defaults();
+        let mut farm = Farm::new();
+        let ctx = egui::Context::default();
+        let show = |farm: &mut Farm, name: &str, end: i32| {
+            let mut out = ctx.run_ui(Default::default(), |ui| farm.ui(ui, Some(JobScene { name, vox: &[], settings: &settings, last_frame: end, hdr: None })));
+            out.textures_delta.clear();
+            (farm.first, farm.last)
+        };
+        assert_eq!(show(&mut farm, "a.vox", 30), (0, 29));
+        assert_eq!(farm.job_spec(&JobScene { name: "a.vox", vox: &[], settings: &settings, last_frame: 30, hdr: None })["lastFrame"], json!(29));
+        // What the user typed stays while the scene does.
+        (farm.first, farm.last) = (5, 30);
+        assert_eq!(show(&mut farm, "a.vox", 30), (5, 30));
+        // Another file (even with the same end) or a new end goes back to the whole animation.
+        assert_eq!(show(&mut farm, "b.vox", 30), (0, 29));
+        assert_eq!(show(&mut farm, "b.vox", 0), (0, 0));
+    }
+
+    #[test]
+    fn finished_jobs_show_their_stats() {
+        let done = json!({ "status": "done", "stats": { "wallMs": 252000, "summary": "30 frames in 4m 12s · 8.4s per frame · 2 computers", "text": "[prism] a: finished: ...\n  computer ..." } });
+        assert_eq!(job_stats_text(&done), Some(("30 frames in 4m 12s · 8.4s per frame · 2 computers".to_string(), "[prism] a: finished: ...\n  computer ...".to_string())));
+        // Not before any frame was handed out; nothing from a coordinator without stats.
+        assert_eq!(job_stats_text(&json!({ "status": "active", "stats": { "wallMs": null, "summary": "0 of 3 frames · 0 computers" } })), None);
+        assert_eq!(job_stats_text(&json!({ "status": "done" })), None);
     }
 
     /// The job carries the fixed ground (`ground.height`) when the scene has one, so workers,

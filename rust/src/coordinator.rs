@@ -80,6 +80,46 @@ pub struct Job {
     pub dir: PathBuf,
     scene: Option<Arc<Vec<u8>>>,
     hdr: Option<Arc<Vec<u8>>>,
+    /// For the stats (JobStats), all in the controller's clock, kept in memory only (a restarted
+    /// controller starts with no jobs): when the first frame was handed out and the last one came
+    /// back, when each worker got each frame it holds or held (frame, worker id), frames each
+    /// worker lost (its lease ran out or it reported a failure), and the image size (from the
+    /// first PNG).
+    pub started: Option<u64>,
+    pub last_done: Option<u64>,
+    pub handed: BTreeMap<(i32, String), u64>,
+    pub lost: BTreeMap<String, u32>,
+    pub size: Option<(u32, u32)>,
+}
+
+impl Job {
+    /// A job for frames `first..=last`, waiting for its scene.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(id: String, name: String, first: i32, last: i32, samples: u32, scale: f64, settings: Value, has_hdr: bool, created: u64, dir: PathBuf) -> Job {
+        Job {
+            id,
+            name,
+            first,
+            last,
+            samples,
+            scale,
+            settings,
+            has_hdr,
+            status: "uploading",
+            created,
+            finished: None,
+            frames: (first..=last).map(|f| (f, FrameState::Todo)).collect(),
+            video: None,
+            dir,
+            scene: None,
+            hdr: None,
+            started: None,
+            last_done: None,
+            handed: BTreeMap::new(),
+            lost: BTreeMap::new(),
+            size: None,
+        }
+    }
 }
 
 pub struct WorkerInfo {
@@ -235,9 +275,15 @@ impl Queue {
         for i in order {
             let job = &mut self.jobs[i];
             let pick = job.frames.iter().find(|(_, s)| **s == FrameState::Todo).map(|(f, _)| *f).or_else(|| {
-                job.frames.iter().find(|(_, s)| matches!(s, FrameState::Leased { since, .. } if now - since > lease)).map(|(f, _)| *f)
+                job.frames.iter().find(|(_, s)| matches!(s, FrameState::Leased { since, .. } if now.saturating_sub(*since) > lease)).map(|(f, _)| *f)
             });
             if let Some(f) = pick {
+                // A lease that ran out: that worker's frame is handed out again.
+                if let Some(FrameState::Leased { worker: gone, .. }) = job.frames.get(&f) {
+                    *job.lost.entry(gone.clone()).or_default() += 1;
+                }
+                job.started.get_or_insert(now);
+                job.handed.insert((f, worker.to_string()), now);
                 job.frames.insert(f, FrameState::Leased { worker: worker.into(), since: now });
                 let work = Work { job: job.id.clone(), frame: f, samples: job.samples, scale: job.scale };
                 self.seen(worker, name, now).current = Some((work.job.clone(), f));
@@ -256,7 +302,12 @@ impl Queue {
             Some(FrameState::Leased { since, .. }) => *since,
             Some(FrameState::Todo) => now,
         };
-        job.frames.insert(frame, FrameState::Done { worker: worker.into(), ms: now - since });
+        // Timed from when this worker got the frame (a late result after its lease ran out
+        // isn't timed from someone else's hand-out).
+        let since = job.handed.remove(&(frame, worker.to_string())).unwrap_or(since);
+        job.handed.retain(|(f, _), _| *f != frame);
+        job.frames.insert(frame, FrameState::Done { worker: worker.into(), ms: now.saturating_sub(since) });
+        job.last_done = Some(now);
         let finished = job.status == "active" && job.frames.values().all(|s| matches!(s, FrameState::Done { .. }));
         if finished {
             job.status = "done";
@@ -274,11 +325,63 @@ impl Queue {
         if let Some(job) = self.job(job_id) {
             if matches!(job.frames.get(&frame), Some(FrameState::Leased { worker: w, .. }) if w == worker) {
                 job.frames.insert(frame, FrameState::Todo);
+                job.handed.remove(&(frame, worker.to_string()));
+                *job.lost.entry(worker.to_string()).or_default() += 1;
             }
         }
         if let Some(w) = self.workers.iter_mut().find(|w| w.id == worker) {
             w.current = None;
         }
+    }
+
+    /// Cancel a job that isn't done; true when it was cancelled now.
+    pub fn cancel(&mut self, job_id: &str, now: u64) -> bool {
+        let Some(job) = self.job(job_id) else { return false };
+        if job.status == "done" || job.status == "cancelled" {
+            return false;
+        }
+        job.status = "cancelled";
+        job.finished = Some(now);
+        true
+    }
+
+    /// How a job went (so far): see JobStats.
+    pub fn job_stats(&self, job_id: &str, now: u64) -> Option<JobStats> {
+        let j = self.jobs.iter().find(|j| j.id == job_id)?;
+        let name_of = |id: &str| self.workers.iter().find(|w| w.id == id).map(|w| w.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(id).to_string();
+        let mut per: BTreeMap<&str, WorkerStats> = BTreeMap::new();
+        for s in j.frames.values() {
+            if let FrameState::Done { worker, ms } = s {
+                let w = per.entry(worker.as_str()).or_insert_with(|| WorkerStats { name: name_of(worker), ..Default::default() });
+                w.frames += 1;
+                w.ms += ms;
+            }
+        }
+        for (worker, n) in &j.lost {
+            per.entry(worker.as_str()).or_insert_with(|| WorkerStats { name: name_of(worker), ..Default::default() }).reissued += n;
+        }
+        let mut workers: Vec<WorkerStats> = per.into_values().collect();
+        workers.sort_by(|a, b| b.frames.cmp(&a.frames).then(a.name.cmp(&b.name)));
+        let done = workers.iter().map(|w| w.frames).sum();
+        // Until the end: to the last frame back (done), the cancel, or now (still running).
+        let end = match j.status {
+            "done" => j.last_done.or(j.finished).unwrap_or(now),
+            _ => j.finished.unwrap_or(now),
+        };
+        Some(JobStats {
+            name: j.name.clone(),
+            status: j.status,
+            first: j.first,
+            last: j.last,
+            total: j.frames.len() as u32,
+            done,
+            size: j.size,
+            samples: j.samples,
+            wall_ms: j.started.map(|s| end.saturating_sub(s)),
+            since_created_ms: end.saturating_sub(j.created),
+            reissued: j.lost.values().sum(),
+            workers,
+        })
     }
 
     pub fn status(&self, now: u64) -> Value {
@@ -293,6 +396,8 @@ impl Queue {
                     "rendering": j.frames.values().filter(|s| matches!(s, FrameState::Leased { .. })).count(),
                     "avgFrameMs": if done.is_empty() { Value::Null } else { json!(done.iter().sum::<u64>() / done.len() as u64) },
                     "video": j.video,
+                    // How it went (JobStats): times in ms, null until the first frame is handed out.
+                    "stats": self.job_stats(&j.id, now).map(|s| s.json()),
                 })
             })
             .collect();
@@ -315,6 +420,178 @@ impl Queue {
             "controller": { "prism": self.prism, "render": self.render, "allowUnversioned": self.allow_unversioned },
         })
     }
+}
+
+/// One computer's part in a job.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerStats {
+    pub name: String,
+    pub frames: u32,
+    /// Sum of its frames' times, each from hand-out to upload as the controller saw them (so
+    /// workers that report nothing, older builds and the web app, are timed too). Includes
+    /// fetching and loading the scene for its first frame, and the network.
+    pub ms: u64,
+    /// Frames it held that were handed out again: its lease ran out, or it reported a failure.
+    pub reissued: u32,
+}
+
+impl WorkerStats {
+    pub fn avg_ms(&self) -> Option<u64> {
+        (self.frames > 0).then(|| self.ms / self.frames as u64)
+    }
+}
+
+/// How a farm job went: logged when its last frame arrives (or it is cancelled), written to
+/// `<name>_stats.txt` in its folder, and in /api/status for the farm panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobStats {
+    pub name: String,
+    pub status: &'static str,
+    pub first: i32,
+    pub last: i32,
+    pub total: u32,
+    pub done: u32,
+    pub size: Option<(u32, u32)>,
+    pub samples: u32,
+    /// From the first frame handed out to the last one back (or the cancel, or now); None before
+    /// any frame was handed out.
+    pub wall_ms: Option<u64>,
+    /// The same end, from when the job was sent.
+    pub since_created_ms: u64,
+    pub reissued: u32,
+    /// Most frames first.
+    pub workers: Vec<WorkerStats>,
+}
+
+/// `12.3s`, `2m 05s`, `1h 02m 03s`.
+pub fn format_duration(ms: u64) -> String {
+    if ms < 59_950 {
+        return format!("{:.1}s", ms as f64 / 1000.0);
+    }
+    let s = (ms + 500) / 1000;
+    if s < 3600 {
+        format!("{}m {:02}s", s / 60, s % 60)
+    } else {
+        format!("{}h {:02}m {:02}s", s / 3600, s / 60 % 60, s % 60)
+    }
+}
+
+fn plural(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+impl JobStats {
+    /// Wall time per frame for the farm as a whole (its throughput).
+    pub fn per_frame_ms(&self) -> Option<u64> {
+        self.wall_ms.filter(|_| self.done > 0).map(|w| w / self.done as u64)
+    }
+
+    /// Computers that rendered at least one frame.
+    pub fn computers(&self) -> u32 {
+        self.workers.iter().filter(|w| w.frames > 0).count() as u32
+    }
+
+    /// The farm panel's line: "30 frames in 4m 12s · 8.4s per frame · 2 computers".
+    pub fn summary(&self) -> String {
+        let frames = if self.status == "done" { plural(self.done, "frame", "frames") } else { format!("{} of {} frames", self.done, self.total) };
+        let mut s = match self.wall_ms {
+            Some(w) => format!("{frames} in {}", format_duration(w)),
+            None => frames,
+        };
+        if let Some(p) = self.per_frame_ms() {
+            s += &format!(" · {} per frame", format_duration(p));
+        }
+        s += &format!(" · {}", plural(self.computers(), "computer", "computers"));
+        if self.reissued > 0 {
+            s += &format!(" · {} re-issued", self.reissued);
+        }
+        s
+    }
+
+    /// The per-computer table, aligned for a monospace font, header first.
+    pub fn table(&self) -> Vec<String> {
+        let width = self.workers.iter().map(|w| w.name.chars().count()).max().unwrap_or(0).max(8);
+        let mut out = vec![format!("{:<width$}  {:>6}  {:>5}  {:>11}  {:>9}  {:>9}", "computer", "frames", "share", "render time", "per frame", "re-issued")];
+        for w in &self.workers {
+            let share = if self.done > 0 { format!("{:.0}%", w.frames as f64 * 100.0 / self.done as f64) } else { "-".into() };
+            let avg = w.avg_ms().map(format_duration).unwrap_or_else(|| "-".into());
+            let total = if w.frames > 0 { format_duration(w.ms) } else { "-".into() };
+            out.push(format!("{:<width$}  {:>6}  {:>5}  {:>11}  {:>9}  {:>9}", w.name, w.frames, share, total, avg, w.reissued));
+        }
+        out
+    }
+
+    /// The summary as log lines: the first starts with `[prism] name:`, the rest are indented
+    /// two spaces (the farm panel shows those in a monospace font so the table lines up).
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![];
+        let size = self.size.map(|(w, h)| format!("{w}×{h}, ")).unwrap_or_default();
+        if self.status == "cancelled" {
+            out.push(format!("[prism] {}: cancelled: {}", self.name, self.summary()));
+            let who: Vec<String> = self.workers.iter().filter(|w| w.frames > 0).map(|w| format!("{} {}", w.name, w.frames)).collect();
+            if !who.is_empty() {
+                out.push(format!("  frames from {}", who.join(", ")));
+            }
+            return out;
+        }
+        out.push(format!("[prism] {}: {}: {}", self.name, if self.status == "done" { "finished" } else { "so far" }, self.summary()));
+        out.push(format!("  frames {}-{}, {size}{} samples", self.first, self.last, self.samples));
+        if let Some(w) = self.wall_ms {
+            let mut t = format!("  {} from the first frame handed out to the last one back", format_duration(w));
+            // The upload and any wait for a free worker before the first frame.
+            if self.since_created_ms >= w + 1000 {
+                t += &format!(" ({} since the job was sent)", format_duration(self.since_created_ms));
+            }
+            out.push(t);
+        }
+        out.extend(self.table().into_iter().map(|l| format!("  {l}")));
+        if self.reissued > 0 {
+            out.push(format!("  {} handed out again (a lease ran out or a render failed); render times count only the frames that came back", plural(self.reissued, "frame", "frames")));
+        }
+        out
+    }
+
+    /// For /api/status: times in ms.
+    pub fn json(&self) -> Value {
+        json!({
+            "wallMs": self.wall_ms,
+            "sinceCreatedMs": self.since_created_ms,
+            "perFrameMs": self.per_frame_ms(),
+            "size": self.size.map(|(w, h)| [w, h]),
+            "samples": self.samples,
+            "computers": self.computers(),
+            "reissued": self.reissued,
+            "workers": self.workers.iter().map(|w| json!({
+                "name": w.name, "frames": w.frames, "renderMs": w.ms, "avgMs": w.avg_ms(),
+                "share": if self.done > 0 { w.frames as f64 / self.done as f64 } else { 0.0 },
+                "reissued": w.reissued,
+            })).collect::<Vec<_>>(),
+            "summary": self.summary(),
+            "text": self.lines().join("\n"),
+        })
+    }
+}
+
+/// Log a finished or cancelled job's stats and write them to `<name>_stats.txt` in its folder.
+fn report_stats(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
+    let (stats, dir) = {
+        let q = queue.lock().unwrap();
+        let Some(j) = q.jobs.iter().find(|j| j.id == id) else { return };
+        let Some(s) = q.job_stats(id, now_ms()) else { return };
+        (s, j.dir.clone())
+    };
+    let lines = stats.lines();
+    let file = dir.join(format!("{}_stats.txt", safe_name(&stats.name)));
+    let _ = std::fs::write(&file, lines.join("\n") + "\n");
+    for l in lines {
+        log(l);
+    }
+    log(format!("  stats saved to {}", file.display()));
+}
+
+/// Width and height from a PNG's header.
+fn png_size(b: &[u8]) -> Option<(u32, u32)> {
+    (b.len() >= 24 && b.starts_with(b"\x89PNG")).then(|| (u32::from_be_bytes(b[16..20].try_into().unwrap()), u32::from_be_bytes(b[20..24].try_into().unwrap())))
 }
 
 /// The HTTP status of the reply to a worker turned away for its version: a 2xx that isn't 200,
@@ -527,24 +804,10 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
             let mut saved = spec.clone();
             saved["id"] = json!(id);
             let _ = std::fs::write(dir.join("job.json"), serde_json::to_string_pretty(&saved).unwrap_or_default());
-            let job = Job {
-                id: id.clone(),
-                name: name.clone(),
-                first,
-                last,
-                samples: spec["samples"].as_u64().unwrap_or(64).max(1) as u32,
-                scale: spec["scale"].as_f64().filter(|&s| s > 0.0).unwrap_or(1.0),
-                settings: spec.get("settings").cloned().unwrap_or(json!({})),
-                has_hdr: spec["hasHdr"].as_bool().unwrap_or(false),
-                status: "uploading",
-                created: now,
-                finished: None,
-                frames: (first..=last).map(|f| (f, FrameState::Todo)).collect(),
-                video: None,
-                dir,
-                scene: None,
-                hdr: None,
-            };
+            let samples = spec["samples"].as_u64().unwrap_or(64).max(1) as u32;
+            let scale = spec["scale"].as_f64().filter(|&s| s > 0.0).unwrap_or(1.0);
+            let settings = spec.get("settings").cloned().unwrap_or(json!({}));
+            let job = Job::new(id.clone(), name.clone(), first, last, samples, scale, settings, spec["hasHdr"].as_bool().unwrap_or(false), now, dir);
             log(format!("[prism] new job {name} ({id}): frames {first}-{last}, {} samples", job.samples));
             queue.lock().unwrap().jobs.push(job);
             json_reply(req, 201, json!({ "id": id }))
@@ -638,13 +901,11 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
                     respond(req, 204, vec![], "text/plain")
                 }
                 ("POST", ["cancel"]) => {
-                    let mut q = queue.lock().unwrap();
-                    let j = q.job(&id).unwrap();
-                    if j.status != "done" {
-                        j.status = "cancelled";
+                    let cancelled = queue.lock().unwrap().cancel(&id, now);
+                    respond(req, 204, vec![], "text/plain");
+                    if cancelled {
+                        report_stats(queue, &id, log);
                     }
-                    drop(q);
-                    respond(req, 204, vec![], "text/plain")
                 }
                 ("PUT", ["frames", n]) => {
                     let Ok(frame) = n.parse::<i32>() else { return json_reply(req, 400, json!({ "error": "bad frame" })) };
@@ -656,6 +917,9 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
                         let mut q = queue.lock().unwrap();
                         let (dir, name) = {
                             let j = q.job(&id).unwrap();
+                            if j.size.is_none() {
+                                j.size = png_size(&png);
+                            }
                             (j.dir.clone(), j.name.clone())
                         };
                         let _ = std::fs::write(dir.join(format!("{}_{frame:04}.png", safe_name(&name))), &png);
@@ -668,6 +932,7 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
                     log(line);
                     respond(req, 204, vec![], "text/plain");
                     if finished {
+                        report_stats(queue, &id, log);
                         stitch(queue, &id, log);
                     }
                 }
@@ -701,24 +966,9 @@ mod tests {
 
     fn job(q: &mut Queue, first: i32, last: i32, created: u64) -> String {
         let id = new_id();
-        q.jobs.push(Job {
-            id: id.clone(),
-            name: "t".into(),
-            first,
-            last,
-            samples: 8,
-            scale: 1.0,
-            settings: json!({}),
-            has_hdr: false,
-            status: "active",
-            created,
-            finished: None,
-            frames: (first..=last).map(|f| (f, FrameState::Todo)).collect(),
-            video: None,
-            dir: PathBuf::new(),
-            scene: None,
-            hdr: None,
-        });
+        let mut j = Job::new(id.clone(), "t".into(), first, last, 8, 1.0, json!({}), false, created, PathBuf::new());
+        j.status = "active";
+        q.jobs.push(j);
         id
     }
 
@@ -866,6 +1116,152 @@ mod tests {
         let lines = lines.lock().unwrap();
         assert_eq!(lines.iter().filter(|l| l.contains("gets no frames")).count(), 2, "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("worker other gets no frames") && l.contains("prism 0.0.1")));
+        c.stop();
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// Two workers on a fake clock: frames, times, shares, a failed frame and a lease that ran out.
+    fn two_worker_job() -> (Queue, String) {
+        let mut q = Queue::new(1000);
+        let id = job(&mut q, 0, 3, 0);
+        q.jobs[0].name = "city".into();
+        q.jobs[0].size = Some((540, 960));
+        assert_eq!(q.next_work("a", "pc-a", 5100).unwrap().frame, 0);
+        assert_eq!(q.next_work("b", "pc-b", 5100).unwrap().frame, 1);
+        assert!(!q.complete(&id, 0, "a", 5600)); // a: 0.5s
+        assert_eq!(q.next_work("a", "pc-a", 5600).unwrap().frame, 2);
+        q.fail(&id, 1, "b"); // b loses frame 1
+        assert_eq!(q.next_work("b", "pc-b", 5700).unwrap().frame, 1);
+        assert!(!q.complete(&id, 1, "b", 6500)); // b: 0.8s from its second hand-out
+        assert_eq!(q.next_work("b", "pc-b", 6500).unwrap().frame, 3);
+        assert!(!q.complete(&id, 3, "b", 6800)); // b: 0.3s
+        // a went quiet on frame 2: its lease runs out and b gets it.
+        assert_eq!(q.next_work("b", "pc-b", 6800).unwrap().frame, 2);
+        assert!(q.complete(&id, 2, "b", 7100)); // b: 0.3s, the last frame
+        // a's late upload doesn't count again.
+        assert!(!q.complete(&id, 2, "a", 7200));
+        (q, id)
+    }
+
+    #[test]
+    fn job_stats_per_worker() {
+        let (q, id) = two_worker_job();
+        let s = q.job_stats(&id, 99_999).unwrap();
+        assert_eq!((s.status, s.done, s.total, s.reissued, s.computers()), ("done", 4, 4, 2, 2));
+        // From the first hand-out (5.1s) to the last frame back (7.1s), whatever `now` is.
+        assert_eq!((s.wall_ms, s.since_created_ms, s.per_frame_ms()), (Some(2000), 7100, Some(500)));
+        let b = WorkerStats { name: "pc-b".into(), frames: 3, ms: 1400, reissued: 1 };
+        let a = WorkerStats { name: "pc-a".into(), frames: 1, ms: 500, reissued: 1 };
+        assert_eq!(s.workers, [b.clone(), a]);
+        assert_eq!(b.avg_ms(), Some(466));
+        assert_eq!(s.summary(), "4 frames in 2.0s · 0.5s per frame · 2 computers · 2 re-issued");
+        assert_eq!(
+            s.lines(),
+            [
+                "[prism] city: finished: 4 frames in 2.0s · 0.5s per frame · 2 computers · 2 re-issued",
+                "  frames 0-3, 540×960, 8 samples",
+                "  2.0s from the first frame handed out to the last one back (7.1s since the job was sent)",
+                "  computer  frames  share  render time  per frame  re-issued",
+                "  pc-b           3    75%         1.4s       0.5s          1",
+                "  pc-a           1    25%         0.5s       0.5s          1",
+                "  2 frames handed out again (a lease ran out or a render failed); render times count only the frames that came back",
+            ]
+        );
+        // The same in the status JSON.
+        let st = q.status(99_999);
+        let j = &st["jobs"][0]["stats"];
+        assert_eq!((&j["wallMs"], &j["perFrameMs"], &j["computers"], &j["reissued"], &j["size"]), (&json!(2000), &json!(500), &json!(2), &json!(2), &json!([540, 960])));
+        assert_eq!(j["workers"][0], json!({ "name": "pc-b", "frames": 3, "renderMs": 1400, "avgMs": 466, "share": 0.75, "reissued": 1 }));
+        assert_eq!(j["summary"], "4 frames in 2.0s · 0.5s per frame · 2 computers · 2 re-issued");
+        assert!(j["text"].as_str().unwrap().contains("pc-a           1    25%"));
+        // The per-frame average is the controller's measure too.
+        assert_eq!(st["jobs"][0]["avgFrameMs"], json!(475));
+    }
+
+    #[test]
+    fn job_stats_while_running_and_cancelled() {
+        let mut q = Queue::new(1000);
+        let id = job(&mut q, 0, 9, 0);
+        assert_eq!(q.job_stats(&id, 50).unwrap().wall_ms, None);
+        assert_eq!(q.status(50)["jobs"][0]["stats"]["summary"], "0 of 10 frames · 0 computers");
+        q.next_work("a", "pc-a", 1000);
+        q.next_work("b", "", 1000);
+        q.complete(&id, 0, "a", 4000);
+        q.complete(&id, 1, "b", 5000);
+        q.next_work("a", "pc-a", 5000);
+        // Still running: timed to now.
+        assert_eq!(q.job_stats(&id, 9000).unwrap().wall_ms, Some(8000));
+        assert!(q.cancel(&id, 11_000));
+        assert!(!q.cancel(&id, 12_000));
+        let s = q.job_stats(&id, 60_000).unwrap();
+        assert_eq!(s.wall_ms, Some(10_000));
+        // A worker without a name is shown by its id.
+        assert_eq!(s.lines(), ["[prism] t: cancelled: 2 of 10 frames in 10.0s · 5.0s per frame · 2 computers", "  frames from b 1, pc-a 1"]);
+        // A done job can't be cancelled.
+        let (mut q, id) = two_worker_job();
+        assert!(!q.cancel(&id, 10_000));
+    }
+
+    #[test]
+    fn durations() {
+        let d = format_duration;
+        assert_eq!([d(0), d(12_345), d(59_949), d(59_950), d(125_000), d(3_599_499), d(3_723_000), d(36_000_000)], ["0.0s", "12.3s", "59.9s", "1m 00s", "2m 05s", "59m 59s", "1h 02m 03s", "10h 00m 00s"]);
+    }
+
+    /// A real coordinator on localhost: a two-frame job from one worker logs its stats, writes
+    /// them next to the frames and shows them in /api/status; a cancelled job logs a short line.
+    #[test]
+    fn http_job_stats() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let out = std::env::temp_dir().join(format!("prism-stats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let lines = Arc::new(Mutex::new(vec![]));
+        let l = lines.clone();
+        let c = Coordinator::start(port, out.clone(), 600, Arc::new(move |s| l.lock().unwrap().push(s))).unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        let me = crate::version::build_id();
+        let send = |name: &str| -> String {
+            let made: Value = ureq::post(&format!("{base}/api/jobs")).send_json(json!({ "name": name, "firstFrame": 0, "lastFrame": 1, "samples": 4 })).unwrap().into_json().unwrap();
+            let id = made["id"].as_str().unwrap().to_string();
+            ureq::put(&format!("{base}/api/jobs/{id}/scene")).send_bytes(b"vox").unwrap();
+            ureq::post(&format!("{base}/api/jobs/{id}/start")).call().unwrap();
+            id
+        };
+        let id = send("tiny scene.vox");
+        let png = crate::renderer::encode_png(3, 2, &[200u8; 3 * 2 * 4]).unwrap();
+        for f in 0..2 {
+            let w: Value = ureq::post(&format!("{base}/api/work")).send_json(json!({ "worker": "w1", "name": "pc-one", "prism": me.prism, "render": me.render })).unwrap().into_json().unwrap();
+            assert_eq!((w["jobId"].as_str(), w["frame"].as_i64()), (Some(id.as_str()), Some(f)));
+            ureq::put(&format!("{base}/api/jobs/{id}/frames/{f}?worker=w1")).send_bytes(&png).unwrap();
+        }
+        let status: Value = ureq::get(&format!("{base}/api/status")).call().unwrap().into_json().unwrap();
+        let stats = &status["jobs"][0]["stats"];
+        assert!(stats["summary"].as_str().unwrap().starts_with("2 frames in "), "{stats}");
+        assert_eq!((&stats["size"], &stats["computers"], &stats["workers"][0]["name"], &stats["workers"][0]["frames"]), (&json!([3, 2]), &json!(1), &json!("pc-one"), &json!(2)));
+        // The stats are logged and saved before the video is made.
+        let file = c.queue.lock().unwrap().jobs[0].dir.join("tiny_scene_stats.txt");
+        let t0 = std::time::Instant::now();
+        while !lines.lock().unwrap().iter().any(|l| l.contains("stats saved")) && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("[prism] tiny scene.vox: finished: 2 frames in ") && text.contains("  frames 0-1, 3×2, 4 samples\n") && text.contains("  pc-one         2   100%"), "{text}");
+        {
+            let lines = lines.lock().unwrap();
+            let i = lines.iter().position(|l| l.starts_with("[prism] tiny scene.vox: finished:")).unwrap();
+            assert_eq!(lines[i..i + text.lines().count()].join("\n") + "\n", text);
+            println!("{}", lines.join("\n"));
+        }
+        // Cancelled after nothing was rendered: a short line, and a file too.
+        let id2 = send("other");
+        ureq::post(&format!("{base}/api/jobs/{id2}/cancel")).call().unwrap();
+        ureq::post(&format!("{base}/api/jobs/{id2}/cancel")).call().unwrap();
+        let t0 = std::time::Instant::now();
+        while !lines.lock().unwrap().iter().any(|l| l.contains("other_stats.txt")) && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(lines.lock().unwrap().iter().filter(|l| l.as_str() == "[prism] other: cancelled: 0 of 2 frames · 0 computers").count(), 1);
         c.stop();
         let _ = std::fs::remove_dir_all(&out);
     }
