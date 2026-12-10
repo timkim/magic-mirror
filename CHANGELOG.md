@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.1
+
+- Changed: the timeline ends one frame before its length. With 30 frames, playback, scrubbing,
+  stepping, the frame field, typed render and farm ranges and the assistant all stop at 29. The
+  counter reads "0 / 29" beside a "30 frames" length field. The length stored in the .vox is
+  unchanged.
+- A key at the length frame (30 here) still shows, can be edited and shapes the motion up to 29,
+  but is not visited or rendered; make the length one longer to see it.
+- Changed: New model, voxels pasted as a new model, library assets and the assistant's add_model
+  go on the current layer when one is picked.
+
 ## 0.16.0
 
 - Fixed: pasting into a new, empty layer. The layer row last clicked (timeline or Outliner) is
