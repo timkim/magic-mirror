@@ -5,9 +5,14 @@
 //!
 //! Which layer an object is under: a top-level object or group is under its own layer;
 //! everything inside a group stays under that group, whatever its own layer id (as MagicaVoxel
-//! and `move_selected_to_layer` have it: objects inside a group follow the group's layer). Layers
-//! with nothing on them are left out (MagicaVoxel files carry 16, most of them empty); the
-//! timeline's layer rows still show every named layer.
+//! and `move_selected_to_layer` have it: objects inside a group follow the group's layer). A layer
+//! is listed when something is on it, when it has a name (added with the timeline's +, or named
+//! by hand), or when it's the current layer; MagicaVoxel's 16 unnamed, empty layers are left out
+//! (the same rule as the timeline's layer rows, plus the current layer).
+//!
+//! Clicking a layer row makes it the current layer (layers.rs: Paste goes onto it); its triangle
+//! or a double-click opens it. Top-level object rows can be dragged onto another layer's row (or
+//! any row under it) to move them there.
 
 use crate::theme;
 use eframe::egui;
@@ -101,6 +106,8 @@ pub struct Row {
     /// An object: its transform nodes from the top level down to it (what Select and Enter
     /// take). A layer: empty.
     pub path: Vec<i32>,
+    /// The layer it's listed under (a layer: itself).
+    pub layer: i32,
 }
 
 /// The top-level objects of each layer in use, in layer id order (and file order within one).
@@ -127,32 +134,41 @@ fn open_by_default(key: Key, count: usize) -> bool {
 /// each open group, indented. `set` holds the rows opened or closed by hand (true: open); the
 /// others are as they start (layers open unless they're big, groups closed). Only open parts
 /// are walked.
-pub fn rows(file: &VoxFile, items: &[Item], set: &HashMap<Key, bool>) -> Vec<Row> {
-    fn add(file: &VoxFile, it: &Item, depth: usize, dim: bool, path: &mut Vec<i32>, set: &HashMap<Key, bool>, out: &mut Vec<Row>) {
+pub fn rows(file: &VoxFile, items: &[Item], set: &HashMap<Key, bool>, current: Option<i32>) -> Vec<Row> {
+    fn add(file: &VoxFile, it: &Item, depth: usize, dim: bool, layer: i32, path: &mut Vec<i32>, set: &HashMap<Key, bool>, out: &mut Vec<Row>) {
         path.push(it.id);
         let key = Key::Node(it.id);
         let can_open = it.group && !it.children.is_empty();
         let open = can_open && set.get(&key).copied().unwrap_or(open_by_default(key, 0));
         let dim = dim || it.hidden || file.hidden_layers.contains(&it.layer);
-        out.push(Row { key, depth, name: it.name.clone(), count: 0, can_open, open, hidden: it.hidden, dim, path: path.clone() });
+        out.push(Row { key, depth, name: it.name.clone(), count: 0, can_open, open, hidden: it.hidden, dim, path: path.clone(), layer });
         if open && depth < 256 {
             for c in &it.children {
-                add(file, c, depth + 1, dim, path, set, out);
+                add(file, c, depth + 1, dim, layer, path, set, out);
             }
         }
         path.pop();
     }
     let mut out = vec![];
-    for (id, its) in by_layer(items) {
+    let mut layers = by_layer(items);
+    for (id, d) in &file.layers {
+        if d.get("_name").is_some_and(|n| !n.is_empty()) {
+            layers.entry(*id).or_default();
+        }
+    }
+    if let Some(c) = current {
+        layers.entry(c).or_default();
+    }
+    for (id, its) in layers {
         let key = Key::Layer(id);
         let count = layer_count(&its);
         let open = set.get(&key).copied().unwrap_or_else(|| open_by_default(key, count));
         let hidden = file.hidden_layers.contains(&id);
-        out.push(Row { key, depth: 0, name: layer_name(file, id), count, can_open: true, open, hidden, dim: hidden, path: vec![] });
+        out.push(Row { key, depth: 0, name: layer_name(file, id), count, can_open: count > 0, open, hidden, dim: hidden, path: vec![], layer: id });
         if open {
             let mut path = vec![];
             for it in its {
-                add(file, it, 1, hidden, &mut path, set, &mut out);
+                add(file, it, 1, hidden, id, &mut path, set, &mut out);
             }
         }
     }
@@ -171,8 +187,8 @@ pub struct View {
     /// Bumped whenever `set` changes (the rows are rebuilt).
     flips: u64,
     /// What `rows` was built from: the scene's generation (timeline.rs, bumped on every change
-    /// to the scene graph or layers) and `flips`.
-    built: Option<(u64, u64)>,
+    /// to the scene graph or layers), `flips` and the current layer.
+    built: Option<(u64, u64, Option<i32>)>,
     pub rows: Vec<Row>,
     /// The selection the outliner last saw (a new one is revealed).
     pub last_selection: Option<Vec<i32>>,
@@ -180,6 +196,32 @@ pub struct View {
     scroll_to: Option<Key>,
     /// The list's scroll offset and height last frame (to tell whether a row is in view).
     seen: (f32, f32),
+    /// The current layer (layers.rs), set by the panel before `refresh`: listed even when
+    /// empty, and marked.
+    pub current: Option<i32>,
+    /// Objects have been copied (the menus' Paste), set by the panel before `show`.
+    pub can_paste: bool,
+    /// Object rows being dragged onto another layer.
+    pub drag: Option<Drag>,
+}
+
+/// Dragging top-level object rows onto another layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drag {
+    /// The objects dragged (top-level transform nodes).
+    pub nodes: Vec<i32>,
+    /// The layers they're on (of those whose rows are listed).
+    pub from: Vec<i32>,
+    /// The layer of the row under the pointer, as of last frame.
+    pub over: Option<i32>,
+}
+
+impl Drag {
+    /// The layer a drop now would move them to: the one under the pointer, unless they're all
+    /// on it already (then a drop does nothing).
+    pub fn target(&self) -> Option<i32> {
+        self.over.filter(|l| !(self.from.len() == self.nodes.len() && self.from.iter().all(|f| f == l)))
+    }
 }
 
 impl View {
@@ -205,7 +247,7 @@ impl View {
 
     /// Rebuild the rows if the scene or the open rows changed since they were built.
     pub fn refresh(&mut self, generation: u64, file: &VoxFile, items: &[Item]) {
-        if self.built != Some((generation, self.flips)) {
+        if self.built != Some((generation, self.flips, self.current)) {
             if self.built.map(|b| b.0) != Some(generation) {
                 // Forget groups that are gone, so a new group that reuses a deleted one's node
                 // id starts closed.
@@ -224,8 +266,8 @@ impl View {
                     Key::Node(n) => live.contains(n),
                 });
             }
-            self.rows = rows(file, items, &self.set);
-            self.built = Some((generation, self.flips));
+            self.rows = rows(file, items, &self.set, self.current);
+            self.built = Some((generation, self.flips, self.current));
         }
     }
 
@@ -261,23 +303,21 @@ pub enum Action {
     Select(Vec<i32>),
     /// Open the group, or start editing the model.
     Enter(Vec<i32>),
-    /// A command from the item's right-click menu (the item is selected first).
-    Command(Vec<i32>, Command),
+    /// A command from the item's right-click menu (layers.rs; it acts on the selection when the
+    /// item is in it, else on the item), and where its name is.
+    Command(Vec<i32>, crate::layers::RowCmd, egui::Pos2),
     /// The row's eye was clicked: hide the object, or show it again.
     ToggleHidden(Vec<i32>),
     /// A layer row's eye: hide the layer (true) or show it.
     HideLayer(i32, bool),
     /// A layer row's lock: lock the layer (true) or unlock it.
     LockLayer(i32, bool),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Command {
-    Cut,
-    Copy,
-    Paste,
-    Duplicate,
-    Delete,
+    /// A layer row clicked (or right-clicked): make it the current layer.
+    PickLayer(i32),
+    /// Object rows dropped on another layer: move them onto it.
+    MoveToLayer(Vec<i32>, i32),
+    /// A command from a layer row's right-click menu, and where its name is.
+    LayerCommand(i32, crate::layers::RowCmd, egui::Pos2),
 }
 
 /// The name, cut with "…" to fit `width`.
@@ -291,6 +331,10 @@ fn elided(ui: &egui::Ui, text: &str, width: f32, colour: egui::Color32, italics:
 /// are exactly the column's width, so a long name never widens it. Returns the list's rect.
 pub fn show(ui: &mut egui::Ui, view: &mut View, selected: &[i32], locked: &HashSet<i32>, out: &mut Option<Action>) -> egui::Rect {
     let rows = std::mem::take(&mut view.rows);
+    let mut drag = view.drag.take();
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let mut over = None;
+    let cx = Cx { selected, locked, current: view.current, can_paste: view.can_paste, rows: &rows, pointer };
     let mut toggles = vec![];
     let mut area = egui::ScrollArea::vertical().id_salt("outline").max_height(320.0).auto_shrink([false, true]);
     if let Some(i) = view.scroll_to.take().and_then(|k| rows.iter().position(|r| r.key == k)) {
@@ -306,12 +350,26 @@ pub fn show(ui: &mut egui::Ui, view: &mut View, selected: &[i32], locked: &HashS
             ui.spacing_mut().item_spacing.y = 0.0;
             area.show_rows(ui, ROW, rows.len(), |ui, range| {
                 for row in &rows[range] {
-                    row_ui(ui, row, selected, locked, &mut toggles, out);
+                    row_ui(ui, row, &cx, &mut drag, &mut over, &mut toggles, out);
                 }
             })
         })
         .inner;
     view.seen = (shown.state.clamped_offset().y, shown.inner_rect.height());
+    if let Some(mut d) = drag {
+        d.over = over.filter(|_| pointer.is_some_and(|p| shown.inner_rect.contains(p)));
+        let (released, down) = ui.input(|i| (i.pointer.primary_released(), i.pointer.primary_down()));
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            // Cancelled.
+        } else if released || !down {
+            if let Some(l) = d.target() {
+                *out = Some(Action::MoveToLayer(d.nodes.clone(), l));
+            }
+        } else {
+            drag_label(ui, &d, &rows, pointer);
+            view.drag = Some(d);
+        }
+    }
     view.rows = rows;
     for k in toggles {
         view.toggle(k);
@@ -319,13 +377,50 @@ pub fn show(ui: &mut egui::Ui, view: &mut View, selected: &[i32], locked: &HashS
     shown.inner_rect
 }
 
-fn row_ui(ui: &mut egui::Ui, row: &Row, selected: &[i32], locked: &HashSet<i32>, toggles: &mut Vec<Key>, out: &mut Option<Action>) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
+/// What every row needs to know.
+struct Cx<'a> {
+    selected: &'a [i32],
+    locked: &'a HashSet<i32>,
+    current: Option<i32>,
+    can_paste: bool,
+    rows: &'a [Row],
+    pointer: Option<egui::Pos2>,
+}
+
+/// What's being dragged and where it would go, by the pointer.
+fn drag_label(ui: &egui::Ui, d: &Drag, rows: &[Row], pointer: Option<egui::Pos2>) {
+    let Some(p) = pointer else { return };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    let n = d.nodes.len();
+    let what = if n == 1 { "1 object".to_string() } else { format!("{n} objects") };
+    let text = match d.target() {
+        Some(l) => format!("Move {what} to {}", rows.iter().find(|r| r.key == Key::Layer(l)).map(|r| r.name.clone()).unwrap_or_else(|| format!("Layer {l}"))),
+        None if d.over.is_some() => format!("{what}: already on this layer"),
+        None => format!("{what}: drop on a layer (Esc cancels)"),
+    };
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("outline-drag")));
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), theme::INK);
+    let r = egui::Rect::from_min_size(p + egui::vec2(14.0, 10.0), galley.size() + egui::vec2(12.0, 6.0));
+    painter.rect_filled(r, 3.0, theme::SLAB);
+    painter.rect_stroke(r, 3.0, egui::Stroke::new(1.0, theme::RULE), egui::StrokeKind::Inside);
+    painter.galley(r.min + egui::vec2(6.0, 3.0), galley, theme::INK);
+}
+
+fn row_ui(ui: &mut egui::Ui, row: &Row, cx: &Cx, drag: &mut Option<Drag>, over: &mut Option<i32>, toggles: &mut Vec<Key>, out: &mut Option<Action>) {
+    let (selected, locked) = (cx.selected, cx.locked);
+    // Top-level objects can be dragged onto another layer (a drag starts once the pointer has
+    // moved a few pixels, so clicks and double-clicks are as before).
+    let sense = if row.depth == 1 { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), sense);
     if !ui.is_rect_visible(rect) {
         return;
     }
     let id = ui.make_persistent_id(("outline", row.key));
     let is_sel = matches!(row.key, Key::Node(n) if selected.contains(&n));
+    if drag.is_some() && cx.pointer.is_some_and(|p| rect.contains(p)) {
+        *over = Some(row.layer);
+    }
+    let target = drag.as_ref().and_then(|d| d.target());
     let p = ui.painter();
     if is_sel {
         p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.18));
@@ -333,6 +428,18 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, selected: &[i32], locked: &HashSet<i32>,
         p.rect_filled(rect, 0.0, egui::Color32::from_white_alpha(8));
     } else if matches!(row.key, Key::Layer(_)) {
         p.rect_filled(rect, 0.0, egui::Color32::from_white_alpha(5));
+    }
+    if row.key == Key::Layer(row.layer) && cx.current == Some(row.layer) {
+        crate::layers::paint_current(p, rect);
+    }
+    // The drop target: its layer row outlined, and the row under the pointer lit.
+    if target == Some(row.layer) {
+        if row.key == Key::Layer(row.layer) {
+            p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.22));
+            p.rect_stroke(rect.shrink(0.5), 2.0, egui::Stroke::new(1.5, theme::LIVE), egui::StrokeKind::Inside);
+        } else if cx.pointer.is_some_and(|q| rect.contains(q)) {
+            p.rect_filled(rect, 0.0, theme::LIVE.gamma_multiply(0.10));
+        }
     }
     let cy = rect.center().y;
     let x = rect.left() + 2.0 + row.depth as f32 * INDENT;
@@ -375,12 +482,24 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, selected: &[i32], locked: &HashSet<i32>,
                 *out = Some(Action::LockLayer(layer, !is_locked));
             }
             let objects = if row.count == 1 { "1 object".to_string() } else { format!("{} objects", row.count) };
-            let tip = if elided_name { format!("{}: {objects}. Click to open or close", row.name) } else { format!("{objects}. Click to open or close") };
-            // (A double-click's second click would close it again.)
+            let how = "Click to make it the current layer (Paste goes onto it); double-click or the triangle opens or closes it; drag objects onto it to move them there; right-click for more";
+            let tip = if elided_name { format!("{}: {objects}. {how}", row.name) } else { format!("{objects}. {how}") };
             let response = response.on_hover_text(tip);
-            if response.clicked() && !response.double_clicked() {
-                toggles.push(row.key);
+            if response.double_clicked() {
+                // (Its first click made it current.)
+                if row.can_open {
+                    toggles.push(row.key);
+                }
+            } else if response.clicked() || response.secondary_clicked() {
+                *out = Some(Action::PickLayer(layer));
             }
+            let at = egui::pos2(name_x - 6.0, rect.top() - 2.0);
+            let menu = crate::layers::MenuRow::Layer { hidden: row.hidden, locked: is_locked, has_objects: row.count > 0, selection: !selected.is_empty(), can_paste: cx.can_paste };
+            response.context_menu(|ui| {
+                if let Some(c) = crate::layers::menu_ui(ui, &crate::layers::menu(menu)) {
+                    *out = Some(Action::LayerCommand(layer, c, at));
+                }
+            });
         }
         Key::Node(_) => {
             let eye_x = rect.right() - 12.0;
@@ -396,17 +515,26 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, selected: &[i32], locked: &HashSet<i32>,
                 }
             }
             let response = if elided_name { response.on_hover_text(&row.name) } else { response };
+            let row_locked = locked.contains(&row.layer);
             if response.double_clicked() {
                 *out = Some(Action::Enter(row.path.clone()));
             } else if response.clicked() {
                 *out = Some(Action::Select(row.path.clone()));
+            } else if response.secondary_clicked() && !is_sel && !row_locked {
+                // Right-click outside the selection: select it first.
+                *out = Some(Action::Select(row.path.clone()));
             }
+            if response.drag_started() && row.depth == 1 {
+                // The selection, when this row is in it; else this row alone.
+                let nodes: Vec<i32> = if is_sel { selected.to_vec() } else { row.path.clone() };
+                let from = cx.rows.iter().filter(|r| r.depth == 1 && matches!(r.key, Key::Node(n) if nodes.contains(&n))).map(|r| r.layer).collect();
+                *drag = Some(Drag { nodes, from, over: Some(row.layer) });
+            }
+            let at = egui::pos2(name_x - 6.0, rect.top() - 2.0);
+            let menu = crate::layers::MenuRow::Object { hidden: row.hidden, locked: row_locked, can_paste: cx.can_paste };
             response.context_menu(|ui| {
-                for (c, label, key) in [(Command::Cut, "Cut", "Ctrl+X"), (Command::Copy, "Copy", "Ctrl+C"), (Command::Paste, "Paste", "Ctrl+V"), (Command::Duplicate, "Duplicate", "Ctrl+D"), (Command::Delete, "Delete", "Del")] {
-                    if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() {
-                        *out = Some(Action::Command(row.path.clone(), c));
-                        ui.close();
-                    }
+                if let Some(c) = crate::layers::menu_ui(ui, &crate::layers::menu(menu)) {
+                    *out = Some(Action::Command(row.path.clone(), c, at));
                 }
             });
         }
@@ -496,20 +624,23 @@ mod tests {
     fn rows_are_layers_then_objects_then_group_contents() {
         let (f, [rock, outer, inner, eye, lily, _]) = scene();
         let items = build(&f);
-        let r = rows(&f, &items, &HashMap::new());
-        // Layers in id order, named or "Layer 3"; the empty "Empty one" (and layers 1, 4, ...)
-        // left out; the eye is under its group on layer 2 though its own layer is 7.
+        let r = rows(&f, &items, &HashMap::new(), None);
+        // Layers in id order, named or "Layer 3"; the empty but named "Empty one" listed (to be
+        // clicked and dropped on), the unnamed empty layers 1, 4, ... left out; the eye is under
+        // its group on layer 2 though its own layer is 7.
         assert_eq!(
             sketch(&r),
-            vec![(0, "Ground".into(), true), (1, "rock".into(), false), (0, "Fish".into(), true), (1, "koi".into(), false), (0, "Layer 3".into(), true), (1, "lily".into(), false)]
+            vec![(0, "Ground".into(), true), (1, "rock".into(), false), (0, "Fish".into(), true), (1, "koi".into(), false), (0, "Layer 3".into(), true), (1, "lily".into(), false), (0, "Empty one".into(), true)]
         );
+        assert!(!r[6].can_open && r[6].count == 0, "an empty layer has no triangle");
+        assert_eq!((r[1].layer, r[3].layer, r[5].layer), (0, 2, 3), "object rows know their layer (drop targets)");
         assert_eq!(r[2].count, 5, "koi, fin, head, tail and eye");
         assert_eq!((r[1].key, r[3].key, r[5].key), (Key::Node(rock), Key::Node(outer), Key::Node(lily)));
         assert!(r[3].can_open && !r[3].open, "groups start closed");
         assert!(!r[1].can_open, "a model has no triangle");
         // Opening the group and the group in it lists their contents, indented.
         let opened = HashMap::from([(Key::Node(outer), true), (Key::Node(inner), true)]);
-        let r = rows(&f, &items, &opened);
+        let r = rows(&f, &items, &opened, None);
         assert_eq!(
             sketch(&r)[2..7].to_vec(),
             vec![(0, "Fish".into(), true), (1, "koi".into(), true), (2, "fin".into(), false), (2, "head".into(), true), (3, "tail".into(), false)]
@@ -517,7 +648,7 @@ mod tests {
         let e = r.iter().find(|r| r.key == Key::Node(eye)).unwrap();
         assert_eq!((e.depth, e.path.clone()), (3, vec![outer, inner, eye]), "the eye: path through its groups, for Select");
         // Closing a layer leaves just its row.
-        let r = rows(&f, &items, &HashMap::from([(Key::Layer(2), false)]));
+        let r = rows(&f, &items, &HashMap::from([(Key::Layer(2), false)]), None);
         assert_eq!(sketch(&r)[2..4].to_vec(), vec![(0, "Fish".into(), false), (0, "Layer 3".into(), true)]);
     }
 
@@ -528,7 +659,7 @@ mod tests {
         objects::set_hidden(&mut f, lily, true);
         objects::set_layer_hidden(&mut f, 7, true);
         let items = build(&f);
-        let r = rows(&f, &items, &HashMap::from([(Key::Node(outer), true), (Key::Node(inner), true)]));
+        let r = rows(&f, &items, &HashMap::from([(Key::Node(outer), true), (Key::Node(inner), true)]), None);
         let get = |k: Key| r.iter().find(|r| r.key == k).unwrap().clone();
         assert!(get(Key::Layer(0)).hidden && get(Key::Node(rock)).dim && !get(Key::Node(rock)).hidden, "under a hidden layer: dimmed, its own eye still open");
         assert!(get(Key::Node(lily)).hidden && get(Key::Node(lily)).dim);
@@ -598,7 +729,7 @@ mod tests {
         assert_eq!(count(&items), 510, "500 models in 10 groups");
         let open: HashMap<Key, bool> = groups.iter().map(|&g| (Key::Node(g), true)).collect();
         let t = Instant::now();
-        let r = rows(&f, &items, &open);
+        let r = rows(&f, &items, &open, None);
         let took = t.elapsed();
         assert_eq!(r.len(), 5 + 510);
         assert!(took.as_millis() < 50, "{took:?}");
@@ -607,7 +738,7 @@ mod tests {
         for i in 0..(BIG_LAYER + 1) {
             model(&mut big, &format!("m{i}"), 1);
         }
-        let r = rows(&big, &build(&big), &HashMap::new());
+        let r = rows(&big, &build(&big), &HashMap::new(), None);
         assert_eq!(sketch(&r), vec![(0, "Layer 1".into(), false)]);
         assert_eq!(r[0].count, BIG_LAYER + 1);
         // Opened by hand, it stays open when deletes take it under BIG_LAYER.
