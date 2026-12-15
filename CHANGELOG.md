@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.2
+
+- Changed: a farm job's output folder holds just its frames, the stats file and job.json. The
+  controller no longer saves a copy of the scene (`scene.vox`) and sky (`sky.hdr`) there; workers
+  still get them from the controller as before. Only the controller needs this build, and the farm
+  build check is unchanged (prism 0.2.14).
+
 ## 0.18.1
 
 - Fixed: dragging a floating selection with the Transform tool lost the voxels it passed over.

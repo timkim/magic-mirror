@@ -860,8 +860,8 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
                     Ok(b) => {
                         let mut q = queue.lock().unwrap();
                         let j = q.job(&id).unwrap();
-                        let file = if *what == "scene" { "scene.vox" } else { "sky.hdr" };
-                        let _ = std::fs::write(j.dir.join(file), &b);
+                        // Kept in memory for the workers only: the job's folder holds the frames
+                        // and their stats, not copies of the scene and sky.
                         if *what == "scene" {
                             j.scene = Some(Arc::new(b));
                         } else {
@@ -1245,6 +1245,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let text = std::fs::read_to_string(&file).unwrap();
+        // The job's folder has the frames and the stats, not the uploaded scene.
+        let mut files: Vec<String> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        files.sort();
+        assert!(files.iter().all(|f| !f.ends_with(".vox") && !f.ends_with(".hdr")), "{files:?}");
+        assert!(files.contains(&"tiny_scene_0000.png".to_string()), "{files:?}");
         assert!(text.starts_with("[prism] tiny scene.vox: finished: 2 frames in ") && text.contains("  frames 0-1, 3×2, 4 samples\n") && text.contains("  pc-one         2   100%"), "{text}");
         {
             let lines = lines.lock().unwrap();
