@@ -405,6 +405,9 @@ struct Active {
     base: HashSet<[i32; 3]>,
     /// Transform: the voxels being moved, as they were.
     content: Vec<([i32; 3], u8)>,
+    /// Transform of a floating selection: the colours under it when the drag started (the
+    /// selection follows the drag, so `Editor::under` can't be asked again mid-drag).
+    under: HashMap<[i32; 3], u8>,
     /// The tool to go back to when the stroke ends (Shift swapped Attach and Erase for it).
     swapped_from: Option<Tool>,
 }
@@ -1460,6 +1463,7 @@ impl Editor {
             ray0: ray,
             base: self.selection.clone(),
             content: vec![],
+            under: HashMap::new(),
             swapped_from,
         };
         match self.tool {
@@ -1507,6 +1511,9 @@ impl Editor {
             }
             Tool::Transform => {
                 active.content = self.transform_content(file);
+                if !active.base.is_empty() {
+                    active.under = self.under();
+                }
                 self.active = Some(active);
                 return vec![];
             }
@@ -1555,8 +1562,7 @@ impl Editor {
                 // Take the content out (a floating selection puts back what was under it), then
                 // put it where it goes. A moved selection floats: what it lands on comes back
                 // when it moves off again, until something else is selected.
-                let under = if active.base.is_empty() { HashMap::new() } else { self.under() };
-                let out: Vec<([i32; 3], u8)> = active.content.iter().map(|&(c, _)| (c, under.get(&c).copied().unwrap_or(0))).collect();
+                let out: Vec<([i32; 3], u8)> = active.content.iter().map(|&(c, _)| (c, active.under.get(&c).copied().unwrap_or(0))).collect();
                 changed = Self::union(changed, self.apply(&mut baker.file, &out, &mut active.stroke, &mut active.added, true));
                 if !active.base.is_empty() {
                     let e = self.editing.as_ref().unwrap();
@@ -2693,6 +2699,37 @@ mod brush_tests {
         ed.tool = Tool::RegionRemove;
         ed.press(&mut b, Target { hit: [3, 3, 3], normal: [0, 0, 1] }, down(off, 3.5, 3.5), Mods::default());
         assert!(voxels(&b, &ed).is_empty());
+    }
+
+    #[test]
+    fn dragging_a_floating_selection_over_voxels_and_off_keeps_them() {
+        let (mut b, mut ed, off) = setup();
+        // A 3 × 1 bar at x 0..2 and a block of 3 at x 6..8, all on the floor.
+        let row: Vec<([i32; 3], u8)> = (0..3).map(|x| ([x, 0, 0], 1)).chain((6..9).map(|x| ([x, 0, 0], 2))).collect();
+        let model = ed.editing.as_ref().unwrap().model;
+        ed.set_cells(&mut b, model, &row);
+        let node = ed.editing.as_ref().unwrap().node;
+        ed.editing = None;
+        ed.start_editing(&b, node);
+        ed.selection = [[6, 0, 0], [7, 0, 0], [8, 0, 0]].into_iter().collect();
+        ed.tool = Tool::Transform;
+        ed.opts.transform = TransformKind::Move;
+        // Drag the block over the bar in several steps (as the mouse moves), then let go.
+        ed.press(&mut b, Target { hit: [7, 0, 0], normal: [0, 0, 1] }, down(off, 7.5, 0.5), Mods::default());
+        for x in [6.5, 4.5, 2.5, 1.5] {
+            ed.drag(&mut b, None, down(off, x, 0.5), Mods::default());
+        }
+        ed.release();
+        let colour = |b: &SceneBaker, ed: &Editor, x: i32| ed.editing.as_ref().unwrap().color_at(&b.file, [x, 0, 0]);
+        assert_eq!((0..3).map(|x| colour(&b, &ed, x)).collect::<Vec<_>>(), [2, 2, 2], "the block covers the bar");
+        // Drag it off again, in steps, past where it started.
+        ed.press(&mut b, Target { hit: [1, 0, 0], normal: [0, 0, 1] }, down(off, 1.5, 0.5), Mods::default());
+        for x in [3.5, 6.5, 9.5, 11.5] {
+            ed.drag(&mut b, None, down(off, x, 0.5), Mods::default());
+        }
+        ed.release();
+        let got: Vec<u8> = (0..14).map(|x| colour(&b, &ed, x)).collect();
+        assert_eq!(got, [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0], "the bar is back and the block sits at 10..12");
     }
 
     #[test]

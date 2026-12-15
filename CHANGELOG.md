@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.1
+
+- Fixed: dragging a floating selection with the Transform tool lost the voxels it passed over.
+  The selection follows the drag, so after the first step of a drag the voxels under it were no
+  longer known and came back empty when it moved on. They are now taken once when the drag
+  starts. The arrow keys and Flip were not affected.
+
 ## 0.18.0
 
 - Changed: Marquee Rect while editing goes all the way through the model, as in MagicaVoxel. It
