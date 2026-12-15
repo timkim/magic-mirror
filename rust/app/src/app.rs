@@ -104,7 +104,7 @@ pub struct Moving {
     pub start: egui::Pos2,
 }
 
-type HdrResult = Result<(String, Vec<u8>, magic_prism::hdr::Environment), String>;
+type HdrResult = Result<(std::path::PathBuf, Vec<u8>, magic_prism::hdr::Environment), String>;
 
 pub struct MirrorApp {
     pub renderer: Renderer,
@@ -130,7 +130,12 @@ pub struct MirrorApp {
     pub play_clock: Instant,
     /// The HDR sky in use: file name and bytes (sent with farm jobs).
     pub hdr: Option<(String, Vec<u8>)>,
-    hdr_loading: Option<Receiver<HdrResult>>,
+    /// Where the loaded HDR image is (saved in the sidecar so the scene opens with it).
+    pub hdr_path: Option<std::path::PathBuf>,
+    /// A different HDR image was picked since the scene was saved.
+    pub hdr_dirty: bool,
+    /// The HDR now loading, and whether it's the one the opened scene asked for (no change).
+    hdr_loading: Option<(Receiver<HdrResult>, bool)>,
     /// The camera slot last loaded or stored (None = auto framed).
     pub slot: Option<i32>,
     /// The Output panel under its toolbar button is open.
@@ -265,6 +270,8 @@ impl MirrorApp {
             playing: false,
             play_clock: Instant::now(),
             hdr: None,
+            hdr_path: None,
+            hdr_dirty: false,
             hdr_loading: None,
             slot: None,
             output_open: false,
@@ -330,7 +337,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || (self.scene.is_some() && vox_settings::settings_fingerprint(&self.settings) != self.saved_look)
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || self.hdr_dirty || (self.scene.is_some() && vox_settings::settings_fingerprint(&self.settings) != self.saved_look)
     }
 
     /// What `unsaved` sees, in words (for the log when a scene becomes unsaved).
@@ -344,6 +351,7 @@ impl MirrorApp {
             (self.layers_dirty, "layers"),
             (self.keys_dirty, "camera keys or end frame"),
             (self.lights_dirty, "lights"),
+            (self.hdr_dirty, "HDR sky image"),
         ]
         .iter()
         .filter(|(on, _)| *on)
@@ -481,9 +489,6 @@ impl MirrorApp {
                 if !had_camera {
                     self.frame_all();
                 }
-                if self.settings.string("sky.mode", "uniform") == "hdr" && self.hdr.is_none() {
-                    self.say("This scene uses an HDR sky: open the image under Sky to see it");
-                }
                 // In the world view, nothing being edited (a new scene's model selected).
                 crate::world::open_in_world(&mut self.editor, &self.scene.as_ref().unwrap().baker, untitled);
                 self.light_sel = None;
@@ -502,6 +507,20 @@ impl MirrorApp {
                     }
                     Ok(None) => {}
                     Err(e) => self.log.add("error", format!("Ignoring Magic Mirror's sidecar file: {e}")),
+                }
+                // The sky's HDR image, as saved with the scene.
+                self.hdr_dirty = false;
+                if self.settings.string("sky.mode", "uniform") == "hdr" {
+                    let saved = if untitled { None } else { crate::sidecar::load(&vox_path).ok().flatten().and_then(|s| s.hdr) };
+                    match saved.as_ref().and_then(|h| h.find(&vox_path)) {
+                        Some(p) if self.hdr_path.as_deref() == Some(p.as_path()) => {}
+                        Some(p) => self.load_hdr(p, true),
+                        None => match &saved {
+                            Some(h) => self.say(format!("This scene's HDR sky wasn't found ({}): open it under Sky", h.path)),
+                            None if self.hdr.is_none() => self.say("This scene uses an HDR sky: open the image under Sky to see it"),
+                            None => {}
+                        },
+                    }
                 }
                 self.palette_dirty = false;
                 self.materials_dirty = false;
@@ -587,12 +606,21 @@ impl MirrorApp {
             let turns = self.editor.turns.values().filter(|t| file.models.get(t.model).is_some_and(|m| crate::turn::fingerprint(m.size, &m.voxels) == t.result)).cloned().collect();
             let mut locked_layers: Vec<i32> = self.editor.locked_layers.iter().copied().collect();
             locked_layers.sort_unstable();
-            crate::sidecar::Sidecar { version: 1, lights: magic_prism::lights::from_settings(&self.settings), lights_on: Some(magic_prism::lights::layer_on(&self.settings)), turns, locked_layers, lights_locked: self.lights_locked }
+            crate::sidecar::Sidecar {
+                version: 1,
+                lights: magic_prism::lights::from_settings(&self.settings),
+                lights_on: Some(magic_prism::lights::layer_on(&self.settings)),
+                turns,
+                locked_layers,
+                lights_locked: self.lights_locked,
+                hdr: self.hdr_path.as_ref().filter(|_| self.hdr.is_some()).map(|h| crate::sidecar::HdrRef::new(&path, h)),
+            }
         };
         if let Err(e) = crate::sidecar::save(&path, &side) {
             self.say(format!("Saved the .vox, but couldn't save the lights and turns: {e}"));
         }
         self.lights_dirty = false;
+        self.hdr_dirty = false;
         // Later saves copy from what's on disk now.
         let chunks = magic_prism::vox::parse(&bytes).map(|f| f.chunks);
         let scene = self.scene.as_mut().unwrap();
@@ -862,25 +890,39 @@ impl MirrorApp {
     pub fn open_hdr(&mut self) {
         let Some(p) = self.prefs.dialog("hdr").add_filter("Radiance HDR", &["hdr"]).pick_file() else { return };
         self.prefs.used("hdr", &p);
+        self.load_hdr(p, false);
+    }
+
+    /// Load an HDR image for the sky in the background. `from_scene`: the one the opened scene
+    /// was saved with (not a change to save).
+    fn load_hdr(&mut self, p: std::path::PathBuf, from_scene: bool) {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let r = std::fs::read(&p).map_err(|e| e.to_string()).and_then(|bytes| {
+            let r = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display())).and_then(|bytes| {
                 let env = magic_prism::hdr::load_environment(&bytes)?;
-                Ok((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes, env))
+                Ok((p, bytes, env))
             });
             let _ = tx.send(r);
         });
-        self.hdr_loading = Some(rx);
+        self.hdr_loading = Some((rx, from_scene));
     }
 
     fn finish_hdr(&mut self) {
-        let Some(rx) = &self.hdr_loading else { return };
+        let Some((rx, from_scene)) = &self.hdr_loading else { return };
         let Ok(r) = rx.try_recv() else { return };
+        let from_scene = *from_scene;
         self.hdr_loading = None;
         match r {
-            Ok((name, bytes, env)) => {
+            Ok((path, bytes, env)) => {
                 self.renderer.set_environment(&env);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if from_scene {
+                    self.log.add("file", format!("Loaded the scene's HDR sky {}", path.display()));
+                } else if self.hdr_path.as_ref() != Some(&path) {
+                    self.hdr_dirty = true;
+                }
                 self.hdr = Some((name, bytes));
+                self.hdr_path = Some(path);
                 self.settings.set("sky.mode", serde_json::json!("hdr"));
                 self.changed();
             }

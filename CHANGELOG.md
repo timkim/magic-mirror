@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.3
+
+- Fixed: a scene with an HDR sky opens with its HDR image again. Which image was picked was never
+  saved, so after reopening the sky had no image. It is now saved in the scene's
+  `<name>.vox.mm.json` and loaded on open. It's looked for relative to the scene first (so a scene
+  and its skies folder can move together, to another PC or drive), then at its full path, then by
+  name beside the scene. If it can't be found the status bar says which file is missing.
+- Picking a different HDR image counts as an unsaved change.
+
 ## 0.18.2
 
 - Changed: a farm job's output folder holds just its frames, the stats file and job.json. The
