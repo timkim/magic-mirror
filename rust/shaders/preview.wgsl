@@ -107,11 +107,9 @@ fn cornerAo(a: f32, b: f32, c: f32) -> f32 {
   return a + b + c;
 }
 
-// A direction with its tiny components set to exactly 0. traceGrid's safeInv turns a component
-// under 1e-9 into +1e-9 whatever its sign while the march steps by sign(rd), so a tiny negative
-// one (yaw -90 straight down: x = -1e-20) put the ray in the wrong brick and smeared voxels into
-// stripes along that axis. At 0 the march doesn't step along it at all. (camera::frame already
-// hands over clean axes; this keeps any ray, and the sun's, safe.)
+// A direction with its tiny components set to exactly 0, so the march doesn't step along an axis
+// the ray barely moves on. (safeInv used to drop the sign of such a component, which smeared
+// voxels into stripes at yaw -90 straight down; it keeps the sign now, and this stays as a guard.)
 fn cleanDir(d: vec3f) -> vec3f { return select(d, vec3f(0.0), abs(d) < vec3f(1e-7)); }
 
 fn previewRay(px: vec2f, ro: ptr<function, vec3f>, rd: ptr<function, vec3f>) {

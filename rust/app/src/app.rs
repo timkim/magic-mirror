@@ -1278,7 +1278,7 @@ impl MirrorApp {
                 }
             }
         };
-        self.say(format!("Copied {n} voxels: Ctrl+V pastes them as a pattern while editing, or as a new model"));
+        self.say(format!("Copied {n} voxels: Ctrl+V pastes them in place while editing, or as a new model in the world"));
     }
 
     pub fn cut(&mut self) {
@@ -1289,19 +1289,26 @@ impl MirrorApp {
         self.run_command(crate::edit::Command::Clear);
     }
 
-    /// Ctrl+V: while editing, the clipboard becomes the pattern brush; in the world view, a new
-    /// model made from it at the camera's target.
+    /// Ctrl+V: while editing, the copied voxels go back into the edited model where they were
+    /// copied from, selected and floating, with the Transform tool on Move to drag them into
+    /// place (Flip then flips just them); in the world view, a new model made from them at the
+    /// camera's target.
     pub fn paste(&mut self) {
         let Some(clip) = self.editor.clip.clone() else {
             self.say("Nothing copied yet");
             return;
         };
         if self.editor.editing.is_some() {
-            self.editor.brush = crate::edit::Brush::Pattern;
-            if !self.editor.tool.draws() {
-                self.editor.tool = crate::edit::Tool::Attach;
+            let Some(s) = &mut self.scene else { return };
+            let (n, boxes) = self.editor.paste_in_place(&mut s.baker);
+            self.upload(&boxes);
+            if n == 0 {
+                self.say("The copied voxels don't fit in this model");
+                return;
             }
-            self.say("Pattern brush: click to stamp the copied voxels");
+            self.editor.tool = crate::edit::Tool::Transform;
+            self.editor.opts.transform = crate::edit::TransformKind::Move;
+            self.say(format!("Pasted {n} voxels in place, selected: drag to move them, Flip flips just them, and what they cover comes back as they move off it"));
             return;
         }
         let size = clip.size().map(|v| v.clamp(1, 256));

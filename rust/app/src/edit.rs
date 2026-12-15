@@ -160,6 +160,8 @@ struct LocalRay {
 #[derive(Clone, Default)]
 pub struct Clip {
     pub cells: Vec<([i32; 3], u8)>,
+    /// Where that corner was in the model they were copied from (Ctrl+V pastes them back there).
+    pub origin: [i32; 3],
 }
 
 impl Clip {
@@ -170,7 +172,7 @@ impl Clip {
     fn from(cells: impl Iterator<Item = ([i32; 3], u8)>) -> Clip {
         let cells: Vec<_> = cells.collect();
         let lo = [0, 1, 2].map(|i| cells.iter().map(|c| c.0[i]).min().unwrap_or(0));
-        Clip { cells: cells.into_iter().map(|(p, c)| ([p[0] - lo[0], p[1] - lo[1], p[2] - lo[2]], c)).collect() }
+        Clip { cells: cells.into_iter().map(|(p, c)| ([p[0] - lo[0], p[1] - lo[1], p[2] - lo[2]], c)).collect(), origin: lo }
     }
 
     /// Turned in quarter turns about x, y and z, back to a corner at 0.
@@ -192,7 +194,9 @@ impl Clip {
         for _ in 0..rot[2].rem_euclid(4) {
             turn(&mut out, 0, 1);
         }
-        Clip::from(out.into_iter())
+        let mut c = Clip::from(out.into_iter());
+        c.origin = self.origin;
+        c
     }
 }
 
@@ -212,11 +216,6 @@ impl Editing {
             return None;
         }
         Some(p[0] as usize + self.size[0] as usize * (p[1] as usize + self.size[1] as usize * p[2] as usize))
-    }
-
-    /// Whether cell `p` holds a voxel (false outside the model).
-    pub fn filled(&self, p: [i32; 3]) -> bool {
-        self.cell(p).is_some_and(|c| self.index[c] > 0)
     }
 
     pub fn color_at(&self, file: &VoxFile, p: [i32; 3]) -> u8 {
@@ -457,6 +456,12 @@ pub struct Editor {
     sel_depths: (usize, usize),
     /// Axis repeat: strokes repeat along the whole model on these axes (see `brush::axis_cells`).
     pub axis_repeat: [bool; 3],
+    /// A floating selection: pasted voxels, or selected voxels that have been moved or flipped,
+    /// sit on top of the model. For each of their cells, the colour under them (0: empty), put
+    /// back when they move off it. Only good while every cell is still selected (`under`).
+    floating: Option<HashMap<[i32; 3], u8>>,
+    /// What `floating` becomes when the Transform drag now going on ends.
+    float_next: Option<HashMap<[i32; 3], u8>>,
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -601,6 +606,8 @@ impl Editor {
             sel_base: SelectionState::default(),
             sel_depths: (0, 0),
             axis_repeat: [false; 3],
+            floating: None,
+            float_next: None,
         }
     }
 
@@ -715,6 +722,7 @@ impl Editor {
         self.selected = Some(node);
         self.also.clear();
         self.selection.clear();
+        self.floating = None;
         self.editing = Some(Editing { node, model: p.model, size: s, index });
     }
 
@@ -736,6 +744,7 @@ impl Editor {
         // Esc first drops a voxel selection, like MagicaVoxel.
         if self.editing.is_some() && !self.selection.is_empty() {
             self.selection.clear();
+            self.floating = None;
             self.version += 1;
             return;
         }
@@ -1262,9 +1271,28 @@ impl Editor {
         }
     }
 
+    /// The colours under a floating selection (see `floating`): empty when nothing floats, or the
+    /// selection has changed since (some floating cell is no longer selected).
+    fn under(&self) -> HashMap<[i32; 3], u8> {
+        match &self.floating {
+            Some(f) if !self.selection.is_empty() && f.keys().all(|p| self.selection.contains(p)) => f.clone(),
+            _ => HashMap::new(),
+        }
+    }
+
+    /// Whether the selection floats over the model (pasted, or moved or flipped since selected).
+    #[cfg(test)]
+    pub fn is_floating(&self) -> bool {
+        !self.under().is_empty()
+    }
+
     /// Change the selection by `cells` from what it was when the stroke started.
     fn select_into(&mut self, base: &HashSet<[i32; 3]>, cells: impl IntoIterator<Item = [i32; 3]>, mods: Mods, file: &VoxFile) {
         let Some(e) = &self.editing else { return };
+        if !(mods.add || mods.remove) {
+            // A new selection: whatever floated stays where it is.
+            self.floating = None;
+        }
         let mut sel = if mods.add || mods.remove { base.clone() } else { HashSet::new() };
         for c in cells {
             if e.color_at(file, c) == 0 {
@@ -1524,9 +1552,16 @@ impl Editor {
             Tool::Transform => {
                 changed = self.revert(&mut baker.file, &mut active.stroke);
                 let moved = self.transformed(&active, &ray, mods);
-                // Take the content out, then put it where it goes.
-                let out: Vec<([i32; 3], u8)> = active.content.iter().map(|&(c, _)| (c, 0)).collect();
+                // Take the content out (a floating selection puts back what was under it), then
+                // put it where it goes. A moved selection floats: what it lands on comes back
+                // when it moves off again, until something else is selected.
+                let under = if active.base.is_empty() { HashMap::new() } else { self.under() };
+                let out: Vec<([i32; 3], u8)> = active.content.iter().map(|&(c, _)| (c, under.get(&c).copied().unwrap_or(0))).collect();
                 changed = Self::union(changed, self.apply(&mut baker.file, &out, &mut active.stroke, &mut active.added, true));
+                if !active.base.is_empty() {
+                    let e = self.editing.as_ref().unwrap();
+                    self.float_next = Some(moved.iter().map(|&(c, _)| (c, e.color_at(&baker.file, c))).collect());
+                }
                 changed = Self::union(changed, self.apply(&mut baker.file, &moved, &mut active.stroke, &mut active.added, true));
                 if !active.base.is_empty() {
                     self.selection = moved.iter().map(|c| c.0).collect();
@@ -1606,6 +1641,37 @@ impl Editor {
         n
     }
 
+    /// Ctrl+V while editing: the copied voxels go into the edited model where they were copied
+    /// from (moved in to fit if they'd stick out), as one undo step, and become the selection,
+    /// floating: they cover what's there until moved, and it comes back as they move off it.
+    /// Returns how many were pasted.
+    pub fn paste_in_place(&mut self, baker: &mut SceneBaker) -> (usize, Vec<GridBox>) {
+        let (Some(clip), Some(e)) = (&self.clip, &self.editing) else { return (0, vec![]) };
+        let (model, size) = (e.model, e.size);
+        let cs = clip.size();
+        let at = [0, 1, 2].map(|i| clip.origin[i].min(size[i] - cs[i]).max(0));
+        let cells: Vec<([i32; 3], u8)> = clip.cells.iter().map(|&(p, c)| ([p[0] + at[0], p[1] + at[1], p[2] + at[2]], c)).filter(|(p, _)| (0..3).all(|i| p[i] >= 0 && p[i] < size[i])).collect();
+        if cells.is_empty() {
+            return (0, vec![]);
+        }
+        let under: HashMap<[i32; 3], u8> = cells.iter().map(|&(p, _)| (p, e.color_at(&baker.file, p))).collect();
+        let mut stroke = Stroke { model, cells: HashMap::new() };
+        let changed = self.apply(&mut baker.file, &cells, &mut stroke, &mut HashSet::new(), true);
+        if !stroke.cells.is_empty() {
+            self.undo.push(Step::Voxels(stroke));
+            self.redo.clear();
+        }
+        self.selection = cells.iter().map(|c| c.0).collect();
+        self.floating = Some(under);
+        self.version += 1;
+        let n = cells.len();
+        let boxes = match changed {
+            Some(_) => self.after(baker, model, changed),
+            None => vec![],
+        };
+        (n, boxes)
+    }
+
     /// Run a whole-model command as one undoable step.
     pub fn command(&mut self, baker: &mut SceneBaker, cmd: Command) -> Vec<GridBox> {
         let Some(e) = &self.editing else { return vec![] };
@@ -1622,10 +1688,35 @@ impl Editor {
             ([0, 1, 2].map(|i| sel.iter().map(|p| p[i]).min().unwrap()), [0, 1, 2].map(|i| sel.iter().map(|p| p[i]).max().unwrap()))
         };
         let in_box = |p: &[i32; 3]| (0..3).all(|i| p[i] >= slo[i] && p[i] <= shi[i]);
+        // Moving or flipping a selection: what was under it (if it floated) comes back, and it
+        // floats where it lands (see `floating`).
+        let under = self.under();
+        let revealed = |q: [i32; 3]| if sel.contains(&q) { under.get(&q).copied().unwrap_or(0) } else { get(q) };
+        let mut float_after: Option<HashMap<[i32; 3], u8>> = None;
+        let mut sel_after: Option<HashSet<[i32; 3]>> = None;
         match cmd {
             Command::Fill => cells.extend(all().filter(|p| in_box(p) && get(*p) == 0).map(|p| (p, self.color))),
             Command::Clear => cells.extend(all().filter(|p| picked(p) && get(*p) != 0).map(|p| (p, 0))),
             Command::PaintAll => cells.extend(all().filter(|p| picked(p) && get(*p) != 0).map(|p| (p, self.color))),
+            Command::Flip(a) if !sel.is_empty() => {
+                // Just the selection, mirrored inside its own box.
+                let mut out: HashMap<[i32; 3], u8> = sel.iter().map(|&p| (p, under.get(&p).copied().unwrap_or(0))).collect();
+                let mut next = HashMap::new();
+                let mut new_sel = HashSet::new();
+                for &p in sel {
+                    let mut q = p;
+                    q[a] = slo[a] + shi[a] - p[a];
+                    new_sel.insert(q);
+                    let c = get(p);
+                    if c != 0 {
+                        next.insert(q, revealed(q));
+                        out.insert(q, c);
+                    }
+                }
+                cells.extend(out);
+                float_after = Some(next);
+                sel_after = Some(new_sel);
+            }
             Command::Flip(a) => cells.extend(all().map(|p| {
                 let mut q = p;
                 q[a] = size[a] - 1 - p[a];
@@ -1648,14 +1739,18 @@ impl Editor {
                 if sel.is_empty() {
                     cells.extend(all().map(|p| (p, get(wrap([p[0] - d[0], p[1] - d[1], p[2] - d[2]])))));
                 } else {
-                    let mut out: HashMap<[i32; 3], u8> = sel.iter().map(|&p| (p, 0)).collect();
+                    let mut out: HashMap<[i32; 3], u8> = sel.iter().map(|&p| (p, under.get(&p).copied().unwrap_or(0))).collect();
+                    let mut next = HashMap::new();
                     for &p in sel {
                         let c = get(p);
                         if c != 0 {
-                            out.insert(wrap([p[0] + d[0], p[1] + d[1], p[2] + d[2]]), c);
+                            let q = wrap([p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+                            next.insert(q, revealed(q));
+                            out.insert(q, c);
                         }
                     }
                     cells.extend(out);
+                    float_after = Some(next);
                 }
             }
             Command::Hollow => {
@@ -1666,6 +1761,15 @@ impl Editor {
             }
         }
         cells.retain(|&(p, c)| get(p) != c);
+        if let Some(s) = sel_after {
+            if s != self.selection {
+                self.selection = s;
+                self.version += 1;
+            }
+        }
+        if float_after.is_some() {
+            self.floating = float_after;
+        }
         if cells.is_empty() {
             return vec![];
         }
@@ -1692,7 +1796,11 @@ impl Editor {
 
     pub fn release(&mut self) {
         self.end_swap();
+        let next = self.float_next.take();
         if let Some(a) = self.active.take() {
+            if let Some(next) = next.filter(|_| !a.stroke.cells.is_empty()) {
+                self.floating = Some(next);
+            }
             if !a.stroke.cells.is_empty() {
                 self.undo.push(Step::Voxels(a.stroke));
                 self.redo.clear();
@@ -2172,6 +2280,7 @@ impl Editor {
 
     pub fn undo(&mut self, baker: &mut SceneBaker) -> Undone {
         let Some(s) = self.undo.pop() else { return Undone::Nothing };
+        self.floating = None;
         let r = self.step(baker, &s, false);
         self.redo.push(s);
         r
@@ -2179,6 +2288,7 @@ impl Editor {
 
     pub fn redo(&mut self, baker: &mut SceneBaker) -> Undone {
         let Some(s) = self.redo.pop() else { return Undone::Nothing };
+        self.floating = None;
         let r = self.step(baker, &s, true);
         self.undo.push(s);
         r
@@ -2911,7 +3021,7 @@ mod brush_extras_tests {
     #[test]
     fn pattern_keeps_its_colours_along_the_axis() {
         let (mut b, mut ed, off) = setup([8, 8, 4], &[]);
-        ed.clip = Some(Clip { cells: vec![([0, 0, 0], 3), ([1, 0, 0], 5)] });
+        ed.clip = Some(Clip { cells: vec![([0, 0, 0], 3), ([1, 0, 0], 5)], origin: [0; 3] });
         ed.brush = Brush::Pattern;
         ed.axis_repeat = [false, false, true];
         ed.press(&mut b, floor(4, 4), down(off, 4.5, 4.5), Mods::default());
@@ -3033,5 +3143,97 @@ mod brush_extras_tests {
         // The defaults are as before: outlines, corner to corner.
         let o = Options::default();
         assert!(!o.fill && !o.from_centre && !o.surface && o.region == RegionKind::Colour);
+    }
+}
+
+/// The mirror workflow: finish half a model, select it, copy, paste in place, flip just the
+/// selection, move it across. The half underneath must survive.
+#[cfg(test)]
+mod floating_tests {
+    use super::*;
+
+    fn setup(size: [i32; 3], voxels: &[([i32; 3], u8)]) -> (SceneBaker, Editor) {
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        let node = crate::objects::add_model(&mut file, &[], size, [100, 100, 0], 0).unwrap();
+        let mut baker = SceneBaker::new(file, 0).unwrap();
+        let mut ed = Editor::new();
+        ed.start_editing(&baker, node);
+        let model = ed.editing.as_ref().unwrap().model;
+        ed.set_cells(&mut baker, model, voxels);
+        ed.editing = None;
+        ed.start_editing(&baker, node);
+        ed.undo.clear();
+        (baker, ed)
+    }
+
+    fn cells(b: &SceneBaker, ed: &Editor) -> HashMap<[i32; 3], u8> {
+        b.file.models[ed.editing.as_ref().unwrap().model].voxels.iter().map(|v| ([v[0] as i32, v[1] as i32, v[2] as i32], v[3])).collect()
+    }
+
+    /// The left half: colours change along x, and one voxel sticks up at x 0.
+    fn half() -> Vec<([i32; 3], u8)> {
+        let mut v: Vec<([i32; 3], u8)> = (0..6).flat_map(|x| (0..2).map(move |y| ([x, y, 0], x as u8 + 1))).collect();
+        v.push(([0, 0, 1], 9));
+        v
+    }
+
+    #[test]
+    fn paste_in_place_flip_and_move_keeps_the_half_underneath() {
+        let (mut b, mut ed) = setup([12, 2, 2], &half());
+        let original = cells(&b, &ed);
+        ed.selection = original.keys().copied().collect();
+        assert_eq!(ed.copy(&b.file), 13);
+        ed.selection.clear();
+        // Ctrl+V: back where it came from, selected, over identical voxels.
+        let (n, _) = ed.paste_in_place(&mut b);
+        assert_eq!(n, 13);
+        assert_eq!(cells(&b, &ed), original);
+        assert_eq!(ed.selection.len(), 13);
+        assert!(ed.is_floating());
+        // Flip X: only the selection, inside its own box.
+        ed.command(&mut b, Command::Flip(0));
+        let flipped = cells(&b, &ed);
+        assert_eq!(flipped[&[5, 0, 1]], 9);
+        assert_eq!(flipped[&[0, 0, 0]], 6);
+        assert_eq!(flipped[&[0, 0, 1]], 9, "the half shows where the flipped copy doesn't cover it");
+        assert!(ed.selection.contains(&[5, 0, 1]) && !ed.selection.contains(&[0, 0, 1]));
+        // Move it across (the arrow keys, 6 cells): the half comes back from underneath.
+        ed.command(&mut b, Command::Shift([6, 0, 0]));
+        let done = cells(&b, &ed);
+        for (p, c) in &original {
+            assert_eq!(done.get(p), Some(c), "original voxel {p:?}");
+            assert_eq!(done.get(&[11 - p[0], p[1], p[2]]), Some(c), "mirrored voxel of {p:?}");
+        }
+        assert_eq!(done.len(), 26);
+        // Moving it again keeps what it uncovers: nothing was under it on the right.
+        ed.command(&mut b, Command::Shift([0, 0, 0]));
+        assert_eq!(cells(&b, &ed).len(), 26);
+    }
+
+    #[test]
+    fn a_moved_selection_floats_until_something_else_is_selected() {
+        // A 3-long bar and a single voxel; the bar moved over the voxel and off again leaves it.
+        let (mut b, mut ed) = setup([8, 1, 1], &[([0, 0, 0], 1), ([1, 0, 0], 1), ([2, 0, 0], 1), ([4, 0, 0], 7)]);
+        ed.selection = [[0, 0, 0], [1, 0, 0], [2, 0, 0]].into_iter().collect();
+        ed.command(&mut b, Command::Shift([2, 0, 0]));
+        assert_eq!(cells(&b, &ed)[&[4, 0, 0]], 1, "the bar covers the voxel");
+        ed.command(&mut b, Command::Shift([3, 0, 0]));
+        let c = cells(&b, &ed);
+        assert_eq!(c[&[4, 0, 0]], 7, "the voxel comes back");
+        assert_eq!((5..8).filter(|x| c.get(&[*x, 0, 0]) == Some(&1)).count(), 3);
+        // Esc, then move a new selection over it: now it's overwritten for good.
+        ed.exit();
+        assert!(!ed.is_floating());
+    }
+
+    #[test]
+    fn paste_in_place_fits_the_copy_inside_a_smaller_model() {
+        let (mut b, mut ed) = setup([4, 1, 1], &[]);
+        ed.clip = Some(Clip { cells: vec![([0, 0, 0], 2), ([1, 0, 0], 3)], origin: [10, 0, 0] });
+        let (n, _) = ed.paste_in_place(&mut b);
+        assert_eq!(n, 2);
+        let c = cells(&b, &ed);
+        assert_eq!((c[&[2, 0, 0]], c[&[3, 0, 0]]), (2, 3));
     }
 }

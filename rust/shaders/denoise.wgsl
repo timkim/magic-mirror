@@ -12,14 +12,22 @@ struct D {
 @group(0) @binding(3) var<storage, read> src: array<vec4f>;       // illumination + variance
 @group(0) @binding(4) var<storage, read_write> dst: array<vec4f>;
 
+// A pixel's sum that isn't a finite number (NaN or infinity, checked on the bits so no compiler
+// can optimise the test away) reads as black, so one bad pixel can't spread through the blurs
+// and black out the whole frame.
+fn finite3(c: vec3f) -> vec3f {
+  let e = bitcast<vec3u>(c) & vec3u(0x7f800000u);
+  return select(c, vec3f(0.0), e == vec3u(0x7f800000u));
+}
+
 fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn idx(p: vec2i) -> u32 { return u32(p.y) * U.size.x + u32(p.x); }
 fn inside(p: vec2i) -> bool { return p.x >= 0 && p.y >= 0 && p.x < i32(U.size.x) && p.y < i32(U.size.y); }
 fn n_inv() -> f32 { return 1.0 / max(U.samples, 1.0); }
-fn albedoAt(i: u32) -> vec3f { return max(feat[2u * i].rgb * n_inv(), vec3f(0.02)); }
-fn depthAt(i: u32) -> f32 { return feat[2u * i].w * n_inv(); }
-fn normalAt(i: u32) -> vec3f { return feat[2u * i + 1u].xyz * n_inv(); }
-fn illumAt(i: u32) -> vec3f { return accum[i].rgb * n_inv() / albedoAt(i); }
+fn albedoAt(i: u32) -> vec3f { return max(finite3(feat[2u * i].rgb) * n_inv(), vec3f(0.02)); }
+fn depthAt(i: u32) -> f32 { return finite3(feat[2u * i].www).x * n_inv(); }
+fn normalAt(i: u32) -> vec3f { return finite3(feat[2u * i + 1u].xyz) * n_inv(); }
+fn illumAt(i: u32) -> vec3f { return finite3(accum[i].rgb) * n_inv() / albedoAt(i); }
 
 @compute @workgroup_size(8, 8)
 fn prep(@builtin(global_invocation_id) gid: vec3u) {

@@ -114,8 +114,21 @@ impl MirrorApp {
     /// Run a clipboard command on `area`. `text` is what Ctrl+V brought from the system clipboard.
     pub fn clipboard(&mut self, area: Area, cmd: Cmd, text: Option<&str>) {
         let editing = self.editor.editing.is_some();
+        // While editing a model the clipboard keys act on its voxels wherever the mouse is,
+        // except over the palette, the camera bar, and the timeline when keys are what's in play.
+        let keys_in_play = match cmd {
+            Cmd::Paste => self.clips.last == Some(Last::Keys) && !self.tl.clip.is_empty(),
+            _ => !self.tl.keys.is_empty(),
+        };
+        let voxels = editing
+            && (cmd != Cmd::Paste || self.editor.clip.is_some() || self.clips.objects.is_none())
+            && match area {
+                Area::View | Area::Outliner => true,
+                Area::Timeline | Area::Other => !keys_in_play,
+                Area::Palette | Area::Camera => false,
+            };
         match (area, cmd) {
-            (Area::View, _) if editing => {
+            (_, _) if voxels => {
                 match cmd {
                     Cmd::Copy => self.copy(),
                     Cmd::Cut => self.cut(),

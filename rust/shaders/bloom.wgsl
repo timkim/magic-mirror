@@ -11,6 +11,14 @@ struct Bloom {
 };
 @group(0) @binding(0) var<uniform> B: Bloom;
 @group(0) @binding(1) var<storage, read> accum: array<vec4f>;
+
+// A pixel's sum that isn't a finite number (NaN or infinity, checked on the bits so no compiler
+// can optimise the test away) reads as black, so one bad pixel can't spread through the blurs
+// and black out the whole frame.
+fn finite3(c: vec3f) -> vec3f {
+  let e = bitcast<vec3u>(c) & vec3u(0x7f800000u);
+  return select(c, vec3f(0.0), e == vec3u(0x7f800000u));
+}
 @group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var src: texture_2d<f32>;
 @group(0) @binding(4) var prev: texture_2d<f32>;
@@ -28,7 +36,7 @@ fn prep(@builtin(global_invocation_id) gid: vec3u) {
   for (var y = 0u; y < ny; y++) {
     for (var x = 0u; x < nx; x++) {
       let px = min(vec2u(x0 + x, y0 + y), B.srcSize - vec2u(1u));
-      c += accum[px.y * B.srcSize.x + px.x].rgb;
+      c += finite3(accum[px.y * B.srcSize.x + px.x].rgb);
       n += 1.0;
     }
   }

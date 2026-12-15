@@ -1,20 +1,24 @@
-//! What a selection rectangle dragged on the Model view takes (Marquee Rect while editing, and
-//! a drag on empty space in the world). The rule: a voxel is taken when any part of a face of it
-//! that you can see falls inside the rectangle (touching its edge counts); voxels hidden behind
-//! others are left. In the world an object is taken when one of its visible voxels is (an empty
-//! model, or a group with nothing in it, by its box).
+//! What a selection rectangle dragged on the Model view takes.
+//!
+//! Marquee Rect while editing (`voxels_in`) goes all the way through, as in MagicaVoxel: a voxel
+//! is taken when any part of it falls inside the rectangle on screen (touching its edge counts),
+//! however many voxels are in front of it, so a rectangle across a model takes the whole slice
+//! under it and a model can be cut apart.
+//!
+//! A drag on empty space in the world (`object_in`) takes an object when a voxel of it that you
+//! can see falls inside the rectangle; objects hidden behind others are left (an empty model, or
+//! a group with nothing in it, by its box).
 //!
 //! Everything is measured with the view's own `Lens` (the same `project` that draws the
 //! rectangle and the outlines, and the same `ray` that picks), in egui points: the rectangle,
 //! the view's rect and the pointer are all in points, whatever the display scale.
 //!
 //! Work: one pass over the model's voxel list (or, in the world, the voxels of the objects whose
-//! box meets the rectangle). Each voxel first goes through a cheap test that needs no screen
-//! maths (a voxel with all six neighbours filled has no face to see) and a cheap screen test
-//! (its centre's distance from the rectangle against its largest size on screen); only voxels
-//! that pass both have their open faces clipped to the rectangle and a few rays sent from the
-//! clipped part towards the camera (at most `MAX_SAMPLES` per face, stopping at the first one
-//! that gets through).
+//! box meets the rectangle). Each voxel first goes through a cheap screen test (its centre's
+//! distance from the rectangle against its largest size on screen); only voxels that pass have
+//! their faces clipped to the rectangle. In the world, a voxel with all six neighbours filled is
+//! skipped, and a few rays are sent from the clipped part of an open face towards the camera (at
+//! most `MAX_SAMPLES` per face, stopping at the first one that gets through).
 
 use crate::view::Lens;
 use eframe::egui::{Pos2, Rect};
@@ -134,6 +138,37 @@ impl<'a> RectTest<'a> {
         let Some(p) = self.lens.project(w) else { return !self.ortho };
         let r = self.rect.expand(reach as f32 + 1.0);
         r.contains(p)
+    }
+
+    /// Whether any part of cell `c` falls inside the rectangle on screen, hidden or not.
+    pub fn covered(&self, c: [i32; 3]) -> bool {
+        if !self.near(c) {
+            return false;
+        }
+        // Most cells under a big rectangle have their centre in it: no faces to clip.
+        let w = self.space.to_world(c.map(|v| v as f64 + 0.5));
+        if self.lens.project(w).is_some_and(|p| self.rect.contains(p)) {
+            return true;
+        }
+        NORMALS.iter().any(|&n| self.face_in_rect(c, n))
+    }
+
+    /// The face of cell `c` facing `n` meets the rectangle on screen (seen from either side).
+    fn face_in_rect(&self, c: [i32; 3], n: [i32; 3]) -> bool {
+        let a = (0..3).find(|&i| n[i] != 0).unwrap();
+        let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+        let mut quad = Vec::with_capacity(4);
+        for (du, dv) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let mut q = [0.0; 3];
+            q[a] = (c[a] + i32::from(n[a] > 0)) as f64;
+            q[u] = c[u] as f64 + du;
+            q[v] = c[v] as f64 + dv;
+            match self.lens.project(self.space.to_world(q)) {
+                Some(p) => quad.push(p),
+                None => return false,
+            }
+        }
+        !clip(&quad, self.rect).is_empty()
     }
 
     /// Whether a visible part of cell `c` (filled) falls inside the rectangle. `solid` says
@@ -294,14 +329,13 @@ fn convex_contains(poly: &[Pos2], p: Pos2) -> bool {
     true
 }
 
-/// The edited model's voxels (model coordinates) that the rectangle takes. `filled` says which
-/// cells of the model hold a voxel; only the edited model hides its own voxels, as when picking
-/// with the brush.
-pub fn voxels_in(lens: &Lens, rect: Rect, file: &VoxFile, model: usize, place: &Placed, filled: &impl Fn([i32; 3]) -> bool) -> Vec<[i32; 3]> {
+/// The edited model's voxels (model coordinates) that the rectangle takes: every one with any
+/// part inside it on screen, all the way through the model.
+pub fn voxels_in(lens: &Lens, rect: Rect, file: &VoxFile, model: usize, place: &Placed) -> Vec<[i32; 3]> {
     let m = &file.models[model];
     let hi = [m.size[0] - 1, m.size[1] - 1, m.size[2] - 1];
     let test = RectTest::new(lens, rect, Space::placed(file, place), [0; 3], hi);
-    m.voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).filter(|&c| test.seen(c, filled)).collect()
+    m.voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).filter(|&c| test.covered(c)).collect()
 }
 
 /// A world box [lo, hi + 1) on screen meets the rectangle (its faces clipped to it).
@@ -392,8 +426,18 @@ mod tests {
         Rect::from_points(&pts)
     }
 
+    /// The visible-voxel rule (`RectTest::seen`, what the world rectangle uses for objects).
     fn take(lens: &Lens, r: Rect, f: &VoxFile, p: &Placed, cells: &Cells) -> Cells {
-        voxels_in(lens, r, f, 0, p, &|c| cells.contains(&c)).into_iter().collect()
+        let m = &f.models[0];
+        let hi = [m.size[0] - 1, m.size[1] - 1, m.size[2] - 1];
+        let test = RectTest::new(lens, r, Space::placed(f, p), [0; 3], hi);
+        let solid = |c: [i32; 3]| cells.contains(&c);
+        m.voxels.iter().map(|v| [v[0] as i32, v[1] as i32, v[2] as i32]).filter(|&c| test.seen(c, &solid)).collect()
+    }
+
+    /// What Marquee Rect takes while editing: everything under the rectangle, all the way through.
+    fn through(lens: &Lens, r: Rect, f: &VoxFile, p: &Placed) -> Cells {
+        voxels_in(lens, r, f, 0, p).into_iter().collect()
     }
 
     /// What the view did before: voxels whose centres are inside the rectangle, front and back.
@@ -487,6 +531,36 @@ mod tests {
         let seen = take(&side, view, &f, &p, &cells);
         assert!(seen.contains(&[5, 3, 1]) && !seen.contains(&[4, 3, 1]), "{seen:?}");
         assert!(seen.iter().filter(|c| c[2] == 0).all(|c| c[0] == 7), "{seen:?}");
+    }
+
+    #[test]
+    fn marquee_rect_goes_all_the_way_through() {
+        // The row on the slab, from above: a rectangle over the row takes the row and the slab
+        // voxels under it; over the whole model, every voxel.
+        let (f, cells, row) = row_model(true);
+        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0] };
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        for (ortho, pitch) in VIEWS {
+            let l = lens(view, world_centre(&f, &p, [4.0, 3.5, 2.0]), 0.0, pitch, ortho);
+            let r = top_box(&l, &f, &p, &row).shrink(1.0);
+            let got = through(&l, r, &f, &p);
+            for c in &row {
+                assert!(got.contains(c) && got.contains(&[c[0], c[1], 0]), "{c:?} {ortho} {pitch}: {got:?}");
+            }
+            assert_eq!(through(&l, view, &f, &p), cells);
+        }
+        // From the side, looking along -X: a thin rectangle across the slab's height takes the
+        // whole slice of it, front to back, not only the +X column you can see.
+        let side = lens(view, world_centre(&f, &p, [4.0, 4.0, 1.0]), 0.0, 0.0, true);
+        let sp = Space::placed(&f, &p);
+        let a = side.project(sp.to_world([8.0, 3.2, 0.2])).unwrap();
+        let b = side.project(sp.to_world([8.0, 3.8, 0.8])).unwrap();
+        let got = through(&side, Rect::from_two_pos(a, b), &f, &p);
+        let want: Cells = (0..8).map(|x| [x, 3, 0]).collect();
+        assert_eq!(got, want);
+        // Nothing outside the rectangle: a rectangle off the model takes nothing.
+        let off = Rect::from_min_size(Pos2::new(-500.0, -500.0), vec2(20.0, 20.0));
+        assert!(through(&side, off, &f, &p).is_empty());
     }
 
     #[test]
@@ -604,8 +678,8 @@ mod tests {
         assert!(!has(gap, &a) && !has(gap, &b) && !has(gap, &empty));
     }
 
-    /// A rectangle over a whole solid 128³ model takes its seen surface, and how long it takes
-    /// (a 256³ model has 8 times the voxels; see the note at the top).
+    /// A rectangle over a whole solid 128³ model takes all of it (Marquee Rect goes through), and
+    /// how long it takes (a 256³ model has 8 times the voxels).
     #[test]
     fn a_big_solid_model_stays_quick() {
         let n = 128;
@@ -618,7 +692,6 @@ mod tests {
             }
         }
         let f = file([n as i32; 3], &v);
-        let filled = |c: [i32; 3]| (0..3).all(|i| c[i] >= 0 && c[i] < n as i32);
         let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0] };
         let view = Rect::from_min_size(Pos2::ZERO, vec2(1536.0, 864.0));
         let mut s = Snapshot(Default::default());
@@ -628,10 +701,9 @@ mod tests {
         s.set("cam.distance", json!(600.0));
         let l = Lens { cam: settings::frame(&s, 0.0).camera, rect: view };
         let t = std::time::Instant::now();
-        let got = voxels_in(&l, view, &f, 0, &p, &filled);
+        let got = voxels_in(&l, view, &f, 0, &p);
         let ms = t.elapsed().as_millis();
-        // The three faces turned to the camera: 3 n² - 3 n + 1 voxels.
-        assert_eq!(got.len(), 3 * n * n - 3 * n + 1);
+        assert_eq!(got.len(), n * n * n);
         eprintln!("128³ solid, whole model in the rectangle: {} voxels taken in {ms} ms (debug build)", got.len());
     }
 }

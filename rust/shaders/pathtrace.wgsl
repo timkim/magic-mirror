@@ -148,8 +148,14 @@ fn randomUnit() -> vec3f {
 // n points back towards the ray's origin, across the face that was crossed.
 struct Hit { t: f32, n: vec3f, id: u32, hit: bool };
 
+// 1/d with tiny components clamped to 1e-9 *keeping their sign*: the march steps by sign(d), so a
+// tiny negative component turned positive here (a camera ray almost exactly level, or straight
+// down at yaw -90) walked bricks behind the ray's origin, smeared voxels into stripes, and a hit
+// behind the camera could turn the pixel to NaN and, through bloom and the denoiser, black out the
+// whole frame. -0 stays +: sign(-0) is 0, so that axis isn't stepped at all.
 fn safeInv(d: vec3f) -> vec3f {
-  return 1.0 / select(d, vec3f(1e-9), abs(d) < vec3f(1e-9));
+  let s = select(vec3f(1.0), vec3f(-1.0), d < vec3f(0.0));
+  return 1.0 / select(d, s * 1e-9, abs(d) < vec3f(1e-9));
 }
 
 // Palette index of a voxel in a brick slot (slot 0 = empty brick); l is the voxel within the brick.

@@ -10,6 +10,14 @@ struct Post {
 };
 @group(0) @binding(0) var<uniform> post: Post;
 @group(0) @binding(1) var<storage, read> accum: array<vec4f>;
+
+// A pixel's sum that isn't a finite number (NaN or infinity, checked on the bits so no compiler
+// can optimise the test away) reads as black, so one bad pixel can't spread through the blurs
+// and black out the whole frame.
+fn finite3(c: vec3f) -> vec3f {
+  let e = bitcast<vec3u>(c) & vec3u(0x7f800000u);
+  return select(c, vec3f(0.0), e == vec3u(0x7f800000u));
+}
 @group(0) @binding(2) var bloomTex: texture_2d<f32>;
 @group(0) @binding(3) var bloomSampler: sampler;
 
@@ -28,7 +36,7 @@ fn aces(x: vec3f) -> vec3f {
 fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let px = vec2u(pos.xy);
   let i = min(px.y, post.size.y - 1u) * post.size.x + min(px.x, post.size.x - 1u);
-  var c = accum[i].rgb / max(post.samples, 1.0) * post.exposure;
+  var c = finite3(accum[i].rgb) / max(post.samples, 1.0) * post.exposure;
   let uv = pos.xy / vec2f(post.size);
   let bloom = textureSampleLevel(bloomTex, bloomSampler, uv, 0.0).rgb;
   if (post.bloomMix > 0.0) {

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.18.0
+
+- Changed: Marquee Rect while editing goes all the way through the model, as in MagicaVoxel. It
+  takes every voxel with any part inside the rectangle, however many are in front of it, so a
+  rectangle across a model takes the whole slice under it. The rectangle on empty space in the
+  world still picks only objects you can see.
+- New: Ctrl+V while editing a model pastes the copied voxels into that model, back where they
+  were copied from (moved in to fit if they would stick out). They are selected and the Transform
+  tool switches to Move. The clipboard keys act on the edited model's voxels wherever the mouse
+  is (over the Outliner too), except the palette, the camera bar, and the timeline when keys are
+  selected or were copied last. The pattern brush is still in the Brush options.
+- New: a pasted selection floats. So does a selection moved with the Transform tool or the arrow
+  keys, or flipped. Voxels it covers are kept underneath and come back as it moves off them,
+  until something else is selected (Esc, a new selection, undo).
+- Changed: Flip with voxels selected flips just the selection, inside its own box. With nothing
+  selected it flips the whole model as before. Mirror a half: select it, Ctrl+C, Ctrl+V, Flip,
+  then move the copy into place.
+- Fixed: the path tracer drew whole frames black when a camera ray was almost exactly along an
+  axis (a level camera at certain frames of a handheld loop; in the 90s room scene, every 45th
+  frame from 21). A tiny negative direction lost its sign, so the voxel walk went behind the
+  camera, and the invalid pixel that came out spread through bloom and the denoiser. The same
+  fault smeared voxels into stripes in orthographic views straight down at yaw -90 in the Render
+  view and on the farm (the known issue in 0.16.2). A pixel that isn't a finite number now also
+  reads as black in bloom, the denoiser and the display, so one can't black out a frame (prism
+  0.2.14; farm PCs need this build).
+
 ## 0.17.0
 
 - New: drag rows in the Outliner or by their name on the timeline to rearrange them. Objects

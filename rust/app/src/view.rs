@@ -1268,12 +1268,12 @@ impl MirrorApp {
         self.model_dirty = true;
     }
 
-    /// The edited model's voxels that a screen rectangle takes: those with a face you can see
-    /// inside it, even in part (marquee.rs).
+    /// The edited model's voxels that a screen rectangle takes: every one with any part inside
+    /// it, all the way through the model (marquee.rs).
     fn voxels_in(&self, lens: &Lens, r: Rect) -> Vec<[i32; 3]> {
         let Some(scene) = &self.scene else { return vec![] };
         let (Some(e), Some(pl)) = (&self.editor.editing, self.editor.edit_placement(&scene.baker)) else { return vec![] };
-        crate::marquee::voxels_in(lens, r, &scene.baker.file, e.model, &pl, &|c| e.filled(c))
+        crate::marquee::voxels_in(lens, r, &scene.baker.file, e.model, &pl)
     }
 
     /// The objects in the open group (or at the top level) that a screen rectangle takes: those
