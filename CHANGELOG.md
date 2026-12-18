@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.19.0
+
+- Removed: the in-app assistant chat. Claude now works from outside the app (Claude desktop or
+  Claude Code on this PC) through the app's tools, at the fixed address
+  `http://127.0.0.1:8791/mcp`. A "Claude apps" switch in the History panel turns this on and off,
+  and "Connect Claude" there shows the address and the Claude Code command to copy. A second
+  copy of the app runs without the tools and says so.
+- New: a History panel where the assistant was. One row per undoable step, named for what was
+  done and marked as yours or Claude's; Claude's steps are grouped and can be folded or undone
+  together. Click a row to go to that state; doing something new after going back drops the
+  later steps. A "Claude activity" strip shows when Claude only looked at the scene.
+- New tools for Claude: `open_file`, `new_scene`, `import_file` (bring another .vox into the open
+  scene, merging its colours), `get_selection`, `select_objects`, `get_view` and
+  `set_current_layer`. Opening or starting a scene with unsaved changes is refused unless Claude
+  is told to save first or to discard them.
+- New: the open file reloads when another program changes it on disk, keeping the camera, frame,
+  current layer and selection. With unsaved changes a bar asks first. The switch is at the foot
+  of the Recent files menu.
+- Changed: undo keeps the last 500 steps (it had no limit).
+
 ## 0.18.3
 
 - Fixed: a scene with an HDR sky opens with its HDR image again. Which image was picked was never
