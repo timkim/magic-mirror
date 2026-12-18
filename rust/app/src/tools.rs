@@ -860,8 +860,6 @@ impl MirrorApp {
         let (pw, ph, px) = preview_pixels(&mut self.renderer, &f, &magic_prism::settings::post(&self.settings), samples, full, max, (w, h));
         let png = magic_prism::renderer::encode_png(pw, ph, &px)?;
         self.changed();
-        // The assistant column shows it under the tool call.
-        self.assistant.shot = Some((pw, ph, px));
         use base64::Engine;
         Ok(json!({ "content": [
             { "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" },
@@ -1243,7 +1241,7 @@ mod tests {
     // ---- The scene tools without the window (test/assistant.test.ts) ----
 
     use super::support;
-    use crate::edit::{Editor, ReplyState, Undone};
+    use crate::edit::{Editor, Undone};
     use magic_prism::scene::SceneBaker;
     use magic_prism::settings::Snapshot;
 
@@ -1532,10 +1530,11 @@ mod tests {
         assert_eq!(b.baker.file.models.len(), 1);
     }
 
-    /// "Undo this reply" over real tool calls: a whole reply goes in one undo and comes back in
-    /// one redo, and the user's own edit before it stays.
+    /// Going back over a run of tool calls in one jump (the History panel's "Undo these
+    /// steps"): everything they did goes, one jump forward brings it all back, and the user's
+    /// own edit before them stays.
     #[test]
-    fn a_whole_reply_of_tool_calls_undoes_as_one() {
+    fn a_run_of_tool_calls_goes_back_in_one_jump() {
         let mut b = Bench::new();
         b.ok("set_voxels", json!({ "model_id": 0, "voxels": [[1, 1, 1, 7]] })); // the user's own edit
         let from = b.editor.undo_len();
@@ -1543,33 +1542,27 @@ mod tests {
         b.ok("set_camera_keyframes", json!({ "keyframes": [{ "frame": 0, "yaw": 0 }, { "frame": 40, "yaw": 90 }] }));
         b.ok("duplicate_object", json!({ "object_id": object_id, "offset": [20, 0, 0] }));
         assert_eq!(b.editor.undo_len(), from + 7);
-        assert!(b.editor.tag_reply(from, 1));
-        assert_eq!(b.editor.undo_len(), from + 7, "still seven steps for Ctrl+Z");
-        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Ready);
         let built = (b.baker.file.models.len(), b.baker.grid.voxel_count);
         assert_eq!(built.0, 3);
 
-        assert!(b.editor.group_reply(1));
-        b.undo();
+        let r = b.editor.jump(&mut b.baker, from);
+        b.show(r);
         assert_eq!(b.editor.undo_len(), from);
         assert_eq!(b.baker.file.models.len(), 1);
         assert_eq!(b.colours_in_use(), vec![3, 7]);
         assert_eq!(b.baker.grid.voxel_count, 2);
         assert_eq!(b.camera_keys(), 0);
-        assert!(!b.settings.0.contains_key("nope.key"));
         assert_ne!(b.baker.file.palette[200], [255, 136, 0, 255]);
-        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Undone);
 
-        b.redo();
+        let r = b.editor.jump(&mut b.baker, from + 7);
+        b.show(r);
         assert_eq!((b.baker.file.models.len(), b.baker.grid.voxel_count), built);
         assert_eq!(b.baker.file.models[model_id as usize].size, [9, 9, 20]);
         assert_eq!(b.camera_keys(), 2);
         assert_eq!(b.baker.file.palette[200], [255, 136, 0, 255]);
-        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Ready);
-        // An edit of the user's own on top: the reply is no longer offered.
-        b.ok("set_voxels", json!({ "model_id": 0, "voxels": [[1, 1, 0, 8]] }));
-        assert_eq!(b.editor.reply_marks().state(1), ReplyState::Buried);
-        assert!(!b.editor.group_reply(1));
+        // Ctrl+Z still takes them back one at a time.
+        b.undo();
+        assert_eq!(b.baker.file.models.len(), 2);
     }
 
     /// The other scene tools: one step each, with errors that change nothing.

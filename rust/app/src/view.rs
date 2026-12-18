@@ -733,6 +733,7 @@ impl MirrorApp {
                     moved.position = [0, 1, 2].map(|k| ((o[k] + d[k] * t) * 10.0).round() / 10.0);
                     base.take_edit(&now, &moved, time);
                     self.set_lights(&lights);
+                    self.editor.name("Move light");
                 }
             }
         }
@@ -1059,8 +1060,10 @@ impl MirrorApp {
         if self.moving.is_some() && ui.input(|i| i.pointer.primary_released()) {
             let m = self.moving.take().unwrap();
             if m.moved != [0; 3] {
+                let what = self.picked_name();
                 let s = self.scene.as_mut().unwrap();
                 self.editor.commit_graph(m.snapshot, &s.baker.file);
+                self.editor.name(format!("Move {what}"));
                 if self.regrid_pending {
                     self.regrid();
                 }

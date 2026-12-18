@@ -158,14 +158,18 @@ pub fn paste_layer(focus: &[i32], current: Option<i32>) -> Option<i32> {
 /// Paste copied objects into the open group (`focus`), on `layer` if one is given. One undo
 /// step (with any colours it adds to the palette).
 pub fn paste(editor: &mut Editor, file: &mut VoxFile, focus: &[i32], frag: &Fragment, layer: Option<i32>) -> Option<crate::libstore::Inserted> {
-    match layer {
+    let done = match layer {
         Some(l) => {
             let mut f = frag.clone();
             f.set_root_layers(l);
             crate::libstore::insert_matched(editor, file, focus, &f, [0; 3])
         }
         None => crate::libstore::insert_matched(editor, file, focus, frag, [0; 3]),
+    };
+    if let Some(d) = &done {
+        editor.name(format!("Paste {} object{}", d.roots.len(), if d.roots.len() == 1 { "" } else { "s" }));
     }
+    done
 }
 
 /// Put a new object (`node`, just added into the group at the end of `focus`) on the current
@@ -202,6 +206,7 @@ pub fn place_on(editor: &mut Editor, file: &mut VoxFile, focus: &[i32], asset: &
         editor.commit_graph(snap, file);
         editor.join_since(len);
     }
+    editor.name(format!("Place {name}"));
     Ok(done)
 }
 
@@ -241,15 +246,18 @@ pub fn rename(editor: &mut Editor, file: &mut VoxFile, key: RowKey, name: &str) 
             let before = crate::edit::layer_state(file);
             objects::rename_layer(file, id, name);
             editor.push_layers(before, crate::edit::layer_state(file));
+            editor.name(format!("Rename layer {id} to {name}"));
             true
         }
         RowKey::Node(n) => {
             if !file.nodes.contains_key(&n) || file.nodes[&n].attrs().get("_name").is_some_and(|v| v == name) {
                 return false;
             }
+            let old = crate::edit::name_of(file, n);
             let snap = editor.snapshot(file);
             objects::set_name(file, n, name);
             editor.commit_graph(snap, file);
+            editor.name(format!("Rename {old} to {name}"));
             true
         }
         _ => false,
@@ -381,10 +389,12 @@ impl MirrorApp {
                     RowCmd::Delete => self.delete_selected(),
                     RowCmd::Hide | RowCmd::Show => {
                         let hide = cmd == RowCmd::Hide;
+                        let what = self.picked_name();
                         self.with_selected(true, |f, p| {
                             objects::set_hidden(f, *p.last()?, hide);
                             None
                         });
+                        self.editor.name(format!("{} {what}", if hide { "Hide" } else { "Show" }));
                     }
                     _ => {}
                 }

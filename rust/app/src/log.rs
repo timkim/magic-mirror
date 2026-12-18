@@ -1,6 +1,6 @@
 //! The app log: what happened (files opened and saved, exports, messages, errors, and with
-//! Verbose on also frame changes, camera moves, key edits and assistant tool calls). Kept in
-//! memory for the Log window and the assistant's get_app_log tool, and written to
+//! Verbose on also frame changes, camera moves, key edits and Claude's tool calls). Kept in
+//! memory for the Log window and the get_app_log tool, and written to
 //! magic-mirror.log in the system temp folder so it can be attached to a bug report.
 
 use std::collections::VecDeque;

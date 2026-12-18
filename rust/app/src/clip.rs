@@ -301,6 +301,7 @@ impl MirrorApp {
         let n = entries.len();
         let landed: std::collections::BTreeSet<u8> = entries.iter().map(|e| e.0).collect();
         self.set_palette_entries(entries);
+        self.editor.name(format!("Paste {n} colour{}", if n == 1 { "" } else { "s" }));
         self.pal.sel = landed;
         self.say(format!("Pasted onto {n} colour{}", if n == 1 { "" } else { "s" }));
     }

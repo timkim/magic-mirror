@@ -31,7 +31,7 @@ pub const VIEW_OPTIONS: [(&str, &str, bool); 9] = [
 ];
 
 /// The columns that fold, in the order of `Prefs::folded`.
-pub const FOLDS: [&str; 6] = ["assistant", "left", "tools", "right", "rail", "timeline"];
+pub const FOLDS: [&str; 6] = ["history", "left", "tools", "right", "rail", "timeline"];
 
 /// The sampling switches that are the app's own: the key here, the setting it is, and what a
 /// fresh install starts with. (Not the renderer's fallbacks, which stay MagicaVoxel's: these are
@@ -117,6 +117,8 @@ pub struct Prefs {
     pub sampling_numbers: [f64; 4],
     /// Samples per pixel for saved images and animations (`EXPORT_SAMPLES`).
     pub export_samples: f64,
+    /// Let Claude apps on this PC use the app (the tool server, connect.rs).
+    pub claude_apps: bool,
 }
 
 impl Default for Prefs {
@@ -133,13 +135,14 @@ impl Default for Prefs {
             sampling_flags: SAMPLING_FLAGS.map(|o| o.2),
             sampling_numbers: SAMPLING_NUMBERS.map(|o| o.2),
             export_samples: EXPORT_SAMPLES.1,
+            claude_apps: true,
         }
     }
 }
 
 // "view" (Model or Render, remembered by 0.14.0-0.14.3) is known so that it is read and dropped:
 // the app always starts in the Model view.
-const KNOWN: [&str; 11] = ["version", "view", "folded", "viewOptions", "farm", "window", "folders", "recent", "sections", "sampling", "output"];
+const KNOWN: [&str; 12] = ["version", "view", "folded", "viewOptions", "farm", "window", "folders", "recent", "sections", "sampling", "output", "claudeApps"];
 
 fn pair(v: &Value) -> Option<[f32; 2]> {
     let a = v.as_array()?;
@@ -225,6 +228,9 @@ impl Prefs {
         if let Some(n) = root.get("output").and_then(|f| f.get("exportSamples")).and_then(Value::as_f64).filter(|n| (EXPORT_SAMPLES.2..=EXPORT_SAMPLES.3).contains(n)) {
             p.export_samples = n.round();
         }
+        if let Some(b) = root.get("claudeApps").and_then(Value::as_bool) {
+            p.claude_apps = b;
+        }
         for (k, v) in root {
             if !KNOWN.contains(&k.as_str()) {
                 p.other.insert(k, v);
@@ -255,6 +261,7 @@ impl Prefs {
         let numbers = SAMPLING_NUMBERS.iter().enumerate().map(|(i, o)| (o.0.to_string(), json!(self.sampling_numbers[i])));
         root.insert("sampling".into(), Value::Object(flags.chain(numbers).collect()));
         root.insert("output".into(), json!({ "exportSamples": self.export_samples }));
+        root.insert("claudeApps".into(), json!(self.claude_apps));
         Value::Object(root)
     }
 
@@ -491,7 +498,7 @@ impl MirrorApp {
         let (url, worker, port, out) = self.farm.remembered();
         let f = &self.folded;
         Prefs {
-            folded: [f.assistant, f.left, f.tools, f.right, f.rail, f.timeline],
+            folded: [f.history, f.left, f.tools, f.right, f.rail, f.timeline],
             farm: FarmPrefs { url: url.to_string(), worker: worker.to_string(), port, out: out.to_string_lossy().into_owned() },
             ..Default::default()
         }
@@ -501,8 +508,11 @@ impl MirrorApp {
     /// them: the app starts in the Model view (or the Render view with --render).
     pub fn prefs_apply(&mut self) {
         let p = &self.prefs.prefs;
-        let [assistant, left, tools, right, rail, timeline] = p.folded;
-        self.folded = crate::app::Folded { assistant, left, tools, right, rail, timeline };
+        let [history, left, tools, right, rail, timeline] = p.folded;
+        self.folded = crate::app::Folded { history, left, tools, right, rail, timeline };
+        if let Some(line) = self.connect.set_enabled(p.claude_apps) {
+            self.log.add("file", line);
+        }
         p.apply_view_options(&mut self.settings);
         p.apply_sampling(&mut self.settings);
         p.apply_output(&mut self.settings);
@@ -515,7 +525,8 @@ impl MirrorApp {
         self.place_window(ctx);
         let p = &mut self.prefs.prefs;
         let f = &self.folded;
-        let mut changed = put(&mut p.folded, [f.assistant, f.left, f.tools, f.right, f.rail, f.timeline]);
+        let mut changed = put(&mut p.folded, [f.history, f.left, f.tools, f.right, f.rail, f.timeline]);
+        changed |= put(&mut p.claude_apps, self.connect.enabled());
         for (i, (_, key, default)) in VIEW_OPTIONS.iter().enumerate() {
             changed |= put(&mut p.view_options[i], self.settings.boolean(key, *default));
         }
@@ -712,6 +723,23 @@ mod tests {
         // The view isn't remembered any more: read without error, and dropped.
         assert!(out.get("view").is_none());
         assert_eq!(Prefs::parse(&out.to_string(), Prefs::default()), new);
+    }
+
+    /// Files from before the History panel folded an "assistant" column: they still load (that
+    /// fold is ignored: the History column is new), and the switch for Claude apps defaults to
+    /// on and is remembered.
+    #[test]
+    fn files_from_the_assistant_days_load() {
+        let old = Prefs::parse(r#"{ "version": 1, "folded": { "assistant": true, "left": true, "tools": false, "right": false, "rail": true, "timeline": false } }"#, Prefs::default());
+        assert_eq!(old.folded, [false, true, false, false, true, false]);
+        assert!(old.claude_apps);
+        assert!(old.other.is_empty(), "nothing unknown at the top level");
+        let off = Prefs::parse(r#"{ "claudeApps": false }"#, Prefs::default());
+        assert!(!off.claude_apps);
+        assert_eq!(off.to_json()["claudeApps"], false);
+        assert_eq!(Prefs::parse(&off.to_json().to_string(), Prefs::default()), off);
+        assert!(Prefs::parse(r#"{ "claudeApps": "no" }"#, Prefs::default()).claude_apps, "the wrong kind keeps the default");
+        assert_eq!(Prefs::default().to_json()["folded"]["history"], false);
     }
 
     /// The write goes to a temporary file first: when it can't be finished, the file that was

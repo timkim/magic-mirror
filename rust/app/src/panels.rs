@@ -183,7 +183,7 @@ impl MirrorApp {
                 let f = &mut self.folded;
                 for (flag, glyph, tip) in [
                     (&mut f.right, icons::SIDEBAR_SIMPLE, "Show or hide the right column"),
-                    (&mut f.assistant, icons::CHAT_CIRCLE, "Show or hide the assistant"),
+                    (&mut f.history, icons::CLOCK_COUNTER_CLOCKWISE, "Show or hide the History (what you and Claude did, step by step)"),
                     (&mut f.rail, icons::CAMERA, "Show or hide the camera rail"),
                     (&mut f.timeline, icons::FILM_STRIP, "Show or hide the timeline"),
                     (&mut f.tools, icons::WRENCH, "Show or hide the tools"),
@@ -328,6 +328,7 @@ impl MirrorApp {
                             }
                         }
                         self.set_lights(&ls);
+                        self.editor.name(format!("Delete light keys at frame {}", self.time));
                     } else if voxels.is_some() {
                         self.voxel_key(false);
                     } else if cam {
@@ -335,6 +336,7 @@ impl MirrorApp {
                     } else {
                         self.log.add("key", format!("Removed the keys of objects {objs:?} at frame {}", self.time));
                         self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::delete_key(file, n, t)));
+                        self.editor.name(format!("Delete keys at frame {}", self.time));
                     }
                 }
                 if ui.add_enabled(can, egui::Button::new(RichText::new(icons::PLUS).size(15.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text(tip).clicked() {
@@ -346,6 +348,7 @@ impl MirrorApp {
                         }
                         let name = ls[i].name.clone();
                         self.set_lights(&ls);
+                        self.editor.name(format!("Key {name} at frame {}", self.time));
                         self.tl.open.insert(crate::timeline::RowKey::Lights);
                         self.tl.open.insert(crate::timeline::RowKey::Light(i));
                         self.say(format!("Keyed every property of {name} at frame {}", self.time));
@@ -358,6 +361,7 @@ impl MirrorApp {
                         self.edit_keys(|file, t| objs.iter().for_each(|&n| crate::objects::add_key(file, n, t)));
                         let names: Vec<String> = self.scene.as_ref().map(|s| objs.iter().map(|&n| crate::edit::name_of(&s.baker.file, n)).collect()).unwrap_or_default();
                         let what = if names.len() <= 3 { names.join(", ") } else { format!("{} objects", names.len()) };
+                        self.editor.name(format!("Key {what} at frame {}", self.time));
                         self.say(format!("Keyed {what} at frame {}", self.time));
                     }
                 }
@@ -1360,6 +1364,7 @@ impl MirrorApp {
             scene.baker.file.cameras.sort_by_key(|c| c.0);
             let after = scene.baker.file.cameras.clone();
             self.editor.push_camera_slots(before, after);
+            self.editor.name("Import camera slots");
             self.cameras_dirty = true;
             let stored = magic_prism::vox_settings::stored_camera_slots(&scene.baker.file);
             let list = stored.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
@@ -1390,6 +1395,7 @@ impl MirrorApp {
         let n = keys.len();
         if n > 0 {
             self.set_camera_keys(keys);
+            self.editor.name("Load camera keys");
         }
         self.slot = None;
         self.changed();
@@ -1416,7 +1422,7 @@ impl MirrorApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Log").on_hover_text("What the app has been doing (also readable by the assistant)").clicked() {
+                if ui.small_button("Log").on_hover_text("What the app has been doing (also readable by Claude apps, with get_app_log)").clicked() {
                     self.log_open = !self.log_open;
                 }
                 ui.label(theme::dim(self.renderer.adapter_name.clone()));
@@ -1530,6 +1536,7 @@ impl MirrorApp {
         let before = lights_state(&self.settings);
         self.settings.set("lights.on", json!(on));
         self.editor.push_lights(before, lights_state(&self.settings));
+        self.editor.name(if on { "Lights layer on" } else { "Lights layer off" });
         self.lights_dirty = true;
         self.changed();
     }
@@ -1556,6 +1563,7 @@ impl MirrorApp {
         lights.push(l);
         self.light_sel = Some(lights.len() - 1);
         self.set_lights(&lights);
+        self.editor.name(format!("Add {} light", kind.label().to_lowercase()));
         if !magic_prism::lights::layer_on(&self.settings) {
             self.say("The Lights layer is off: switch it on to see the new light");
         } else {
@@ -1590,6 +1598,7 @@ impl MirrorApp {
             self.light_sel = None;
             self.tl.keys.clear();
             self.set_lights(&lights);
+            self.editor.name(format!("Delete {}", l.name));
             self.say(format!("Deleted {}", l.name));
             return;
         }
@@ -1605,6 +1614,7 @@ impl MirrorApp {
             lights.push(n);
             self.light_sel = Some(lights.len() - 1);
             self.set_lights(&lights);
+            self.editor.name("Paste light");
             return;
         }
         if cmd {
@@ -1707,6 +1717,7 @@ impl MirrorApp {
             };
             self.tl.keys.clear();
             self.set_lights(&base);
+            self.editor.name("Delete light");
             return;
         }
         if let Some(l) = self.light_sel.and_then(|i| lights.get_mut(i)) {

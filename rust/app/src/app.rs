@@ -82,7 +82,7 @@ pub struct Shown {
 
 #[derive(Default)]
 pub struct Folded {
-    pub assistant: bool,
+    pub history: bool,
     pub left: bool,
     pub tools: bool,
     pub right: bool,
@@ -124,7 +124,7 @@ pub struct MirrorApp {
     pub rate_window: (Instant, u32),
     pub samples_per_second: f32,
     pub farm: Farm,
-    pub assistant: crate::assistant::Assistant,
+    pub connect: crate::connect::Connect,
     pub editor: Editor,
     pub playing: bool,
     pub play_clock: Instant,
@@ -212,6 +212,8 @@ pub struct MirrorApp {
     was_unsaved: bool,
     /// The outliner's open layers and groups, and its rows (outliner.rs): view state only.
     pub outl: crate::outliner::View,
+    /// The History panel (history.rs): view state only.
+    pub history: crate::history::HistoryPanel,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -265,7 +267,7 @@ impl MirrorApp {
             rate_window: (Instant::now(), 0),
             samples_per_second: 0.0,
             farm: Farm::new(),
-            assistant: crate::assistant::Assistant::new(&cc.egui_ctx),
+            connect: crate::connect::Connect::new(Some(cc.egui_ctx.clone())),
             editor: Editor::new(),
             playing: false,
             play_clock: Instant::now(),
@@ -297,8 +299,8 @@ impl MirrorApp {
             cam_was_off: false,
             regrid_pending: false,
             message: None,
-            // The assistant column starts folded on smaller screens.
-            folded: Folded { assistant: cc.egui_ctx.input(|i| i.viewport().monitor_size).is_none_or(|m| m.x < 1800.0), ..Default::default() },
+            // The History column starts folded on smaller screens.
+            folded: Folded { history: cc.egui_ctx.input(|i| i.viewport().monitor_size).is_none_or(|m| m.x < 1800.0), ..Default::default() },
             moving: None,
             export: None,
             over_view: false,
@@ -318,6 +320,7 @@ impl MirrorApp {
             saved_look: String::new(),
             was_unsaved: false,
             outl: Default::default(),
+            history: Default::default(),
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply();
@@ -491,6 +494,7 @@ impl MirrorApp {
                 }
                 // In the world view, nothing being edited (a new scene's model selected).
                 crate::world::open_in_world(&mut self.editor, &self.scene.as_ref().unwrap().baker, untitled);
+                self.editor.set_origin(if untitled { "New scene".to_string() } else { format!("Open {}", self.scene.as_ref().unwrap().name) }, !untitled);
                 self.light_sel = None;
                 self.lights_dirty = false;
                 self.lights_locked = false;
@@ -634,6 +638,7 @@ impl MirrorApp {
         self.prefs.opened(&scene.path);
         self.editor.changed_models.clear();
         self.editor.changed_graph = false;
+        self.editor.mark_saved();
         self.palette_dirty = false;
         self.materials_dirty = false;
         self.cameras_dirty = false;
@@ -788,6 +793,7 @@ impl MirrorApp {
         }));
         keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
         self.set_camera_keys(keys);
+        self.editor.name(format!("Key camera at frame {}", self.time));
         self.log.add("key", format!("Keyed the camera at frame {} (yaw {:.1}, pitch {:.1}, distance {:.1})", self.time, self.settings.num("cam.yaw", 0.0), self.settings.num("cam.pitch", 0.0), self.settings.num("cam.distance", 0.0)));
         self.say(format!("Camera key at frame {}", self.time));
     }
@@ -797,6 +803,7 @@ impl MirrorApp {
         let mut keys = self.camera_keys();
         keys.retain(|k| k["frame"].as_f64() != Some(self.time as f64));
         self.set_camera_keys(keys);
+        self.editor.name(format!("Delete camera key at frame {}", self.time));
     }
 
     /// World bounds of the whole scene (inclusive cells).
@@ -871,6 +878,7 @@ impl MirrorApp {
         cams.sort_by_key(|c| c.0);
         let after = cams.clone();
         self.editor.push_camera_slots(before, after);
+        self.editor.name(format!("Save camera slot {id}"));
         self.cameras_dirty = true;
         self.slot = Some(id);
         self.log.add("camera", format!("Stored the view in camera slot {id} (yaw {:.1}, pitch {:.1})", self.settings.num("cam.yaw", 0.0), self.settings.num("cam.pitch", 0.0)));
@@ -930,7 +938,7 @@ impl MirrorApp {
         }
     }
 
-    fn undone(&mut self, r: crate::edit::Undone) {
+    pub(crate) fn undone(&mut self, r: crate::edit::Undone) {
         match r {
             crate::edit::Undone::Nothing => {}
             crate::edit::Undone::Voxels(boxes) => self.upload(&boxes),
@@ -1052,6 +1060,7 @@ impl MirrorApp {
         let mut done = false;
         self.edit_keys(|file, t| done = if add { crate::objects::add_voxel_key(file, node, t) } else { crate::objects::delete_voxel_key(file, node, t) });
         if done {
+            self.editor.name(if add { format!("Key voxels at frame {t}") } else { format!("Remove voxel key at frame {t}") });
             self.log.add("key", format!("{} the voxels of object {node} at frame {t}", if add { "Keyed" } else { "Removed the voxel key of" }));
             self.say(if add { format!("Keyed the voxels at frame {t}") } else { format!("Removed the voxel key at frame {t}") });
         }
@@ -1138,7 +1147,9 @@ impl MirrorApp {
             return;
         }
         let n = self.editor.objects().len();
+        let what = self.picked_name();
         self.with_selected(true, crate::objects::duplicate);
+        self.editor.name(format!("Duplicate {what}"));
         self.say(if n > 1 { "Duplicated: drag the copies, or use the arrow keys, to move them" } else { "Duplicated: drag it, or use the arrow keys, to move it" });
     }
 
@@ -1159,6 +1170,7 @@ impl MirrorApp {
         // Its pivot in the middle of what it holds, so turning it turns it on the spot.
         crate::selection::centre_group_pivot(&mut s.baker.file, g);
         self.editor.commit_graph(snap, &s.baker.file);
+        self.editor.name(format!("Group {} object{}", objs.len(), if objs.len() == 1 { "" } else { "s" }));
         self.editor.select_only(Some(g));
         self.graph_changed(true);
         self.log.add("edit", format!("Grouped objects {objs:?} into group {g}"));
@@ -1194,6 +1206,7 @@ impl MirrorApp {
             return;
         }
         self.editor.commit_graph(snap, &s.baker.file);
+        self.editor.name(if groups == 1 { "Ungroup".to_string() } else { format!("Ungroup {groups} groups") });
         let mut it = freed.clone().into_iter();
         self.editor.select_only(it.next());
         self.editor.also = it.collect();
@@ -1209,10 +1222,12 @@ impl MirrorApp {
         if self.editor.selected.is_none() || self.editor.editing.is_some() {
             return;
         }
+        let what = self.picked_name();
         self.with_selected(true, |f, path| {
             crate::objects::delete(f, path);
             None
         });
+        self.editor.name(format!("Delete {what}"));
         self.editor.select_only(None);
     }
 
@@ -1221,10 +1236,12 @@ impl MirrorApp {
         let Some(s) = &self.scene else { return };
         // All take the main object's new state.
         let hidden = crate::objects::is_hidden(&s.baker.file, n);
+        let what = self.picked_name();
         self.with_selected(true, |f, path| {
             crate::objects::set_hidden(f, *path.last()?, !hidden);
             None
         });
+        self.editor.name(format!("{} {what}", if hidden { "Show" } else { "Hide" }));
     }
 
     pub fn new_model(&mut self) {
@@ -1238,6 +1255,7 @@ impl MirrorApp {
         // On the current layer when one has been picked (layers.rs).
         let current = self.tl.current_layer;
         self.with_graph(true, |f, _, focus| crate::layers::add_model_on(f, focus, size, at, time, current));
+        self.editor.name(format!("New model {} × {} × {}", size[0], size[1], size[2]));
         let (onto, hidden, locked) = self.new_object_layer();
         // Straight into editing it (selected, one undo step with the add); not on a hidden or
         // locked layer, where it can't be seen or picked.
@@ -1257,10 +1275,12 @@ impl MirrorApp {
             return;
         }
         let time = self.time;
+        let what = self.picked_name();
         self.with_selected(false, |f, path| {
             crate::objects::translate(f, path, d, time);
             None
         });
+        self.editor.name(format!("Nudge {what}"));
     }
 
     pub fn resize_editing(&mut self, size: [i32; 3]) {
@@ -1329,6 +1349,7 @@ impl MirrorApp {
         }
         self.copy();
         self.run_command(crate::edit::Command::Clear);
+        self.editor.name("Cut voxels");
     }
 
     /// Ctrl+V: while editing, the copied voxels go back into the edited model where they were
@@ -1364,6 +1385,7 @@ impl MirrorApp {
             f.models[m].voxels = clip.cells.iter().filter(|(p, _)| (0..3).all(|i| p[i] < 256)).map(|(p, c)| [p[0] as u8, p[1] as u8, p[2] as u8, *c]).collect();
             Some(n)
         });
+        self.editor.name("Paste as a new model");
         let (onto, _, locked) = self.new_object_layer();
         if locked {
             self.editor.select_only(None);
@@ -1502,6 +1524,7 @@ impl MirrorApp {
             return self.say("All 16 layers are in use (MagicaVoxel has 16)");
         };
         self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
+        self.editor.name(format!("Add layer {id}"));
         self.layers_dirty = true;
         // It's the current layer: Paste goes onto it.
         self.tl.set_current_layer(Some(id));
@@ -1523,6 +1546,7 @@ impl MirrorApp {
         self.editor.commit_graph(snap, &s.baker.file);
         self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
         self.editor.join_since(len);
+        self.editor.name(format!("Remove layer {id}"));
         self.layers_dirty = true;
         self.graph_changed(true);
         self.log.add("layers", format!("Removed layer {id} and its {n} objects"));
@@ -1544,6 +1568,7 @@ impl MirrorApp {
             crate::objects::set_layer(&mut s.baker.file, o, id);
         }
         self.editor.commit_graph(snap, &s.baker.file);
+        self.editor.name(format!("Move {} object{} to layer {id}", objs.len(), if objs.len() == 1 { "" } else { "s" }));
         self.graph_changed(true);
         self.log.add("layers", format!("Moved objects {objs:?} to layer {id}"));
         self.say(format!("Moved {} object{} to layer {id}", objs.len(), if objs.len() == 1 { "" } else { "s" }));
@@ -1902,6 +1927,8 @@ impl eframe::App for MirrorApp {
         self.finish_export(&ctx);
         self.handle_close(&ctx);
         self.prefs_sync(&ctx);
+        // A step made from here on is a new action's (see Editor::name).
+        self.editor.seal_name();
         self.keys(&ctx);
         // Selection changes become undo steps once the pointer is let go (a marquee drag is one).
         if !ctx.input(|i| i.pointer.any_down()) && self.editor.record_selection() {
@@ -1909,11 +1936,8 @@ impl eframe::App for MirrorApp {
             let voxels = self.editor.selection.len();
             self.log.detail("select", if self.editor.editing.is_some() { format!("Selected {voxels} voxels") } else { format!("Selected objects {objs:?}") });
         }
-        // Tool calls from the assistant run here, between frames.
-        self.assistant_tick(&ctx);
-        if self.assistant.busy() {
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
+        // Tool calls from Claude apps run here, between frames.
+        self.connect_tick();
         self.play(&ctx);
         self.update_title(&ctx);
         if self.loading.is_some() || self.hdr_loading.is_some() {
@@ -1938,8 +1962,12 @@ impl eframe::App for MirrorApp {
         tools.resizable(true).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.tool_column(ui)));
         let mut open = !self.folded.right;
         egui::Panel::right("right").default_size(320.0).size_range(260.0..=520.0).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.right_column(ui)));
-        let mut open = !self.folded.assistant;
-        egui::Panel::right("assistant").default_size(340.0).size_range(260.0..=600.0).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.assistant.ui(ui)));
+        let mut open = !self.folded.history;
+        let mut history_act = None;
+        egui::Panel::right("history").default_size(300.0).size_range(220.0..=600.0).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| history_act = self.history.ui(ui, &self.editor, &self.connect, self.scene.is_some())));
+        if let Some(a) = history_act {
+            self.history_act(a);
+        }
         let mut open = !self.folded.timeline;
         let tl_frame = egui::Frame::new().fill(theme::BENCH).inner_margin(egui::Margin { left: 10, right: 10, top: 6, bottom: 4 }).stroke(egui::Stroke::new(1.0, theme::RULE));
         egui::Panel::bottom("timeline").default_size(230.0).size_range(90.0..=640.0).resizable(true).frame(tl_frame).show_collapsible(ui, &mut open, |ui| {
@@ -1974,7 +2002,7 @@ impl MirrorApp {
         egui::Window::new("Log").open(&mut open).default_size([640.0, 360.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let mut v = self.log.verbose;
-                if ui.checkbox(&mut v, "Verbose").on_hover_text("Also log frame changes, camera moves, key edits and assistant tool calls").changed() {
+                if ui.checkbox(&mut v, "Verbose").on_hover_text("Also log frame changes, camera moves, key edits and Claude's tool calls").changed() {
                     self.log.verbose = v;
                     self.log.add("app", format!("Verbose log {}", if v { "on" } else { "off" }));
                 }

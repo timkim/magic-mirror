@@ -586,6 +586,7 @@ impl crate::app::MirrorApp {
                 let snap = self.editor.snapshot(&s.baker.file);
                 apply(&mut s.baker.file, &Plan::Objects(m.clone()));
                 self.editor.commit_graph(snap, &s.baker.file);
+                self.editor.name(format!("Reorder {}", if m.nodes.len() == 1 { "1 object".to_string() } else { format!("{} objects", m.nodes.len()) }));
                 // The moved objects stay (or become) the selection, where they are now; on a
                 // locked layer they can't be selected.
                 let locked = m.layer.is_some_and(|l| self.editor.locked_layers.contains(&l));
@@ -639,6 +640,7 @@ impl crate::app::MirrorApp {
                 self.editor.push_layers(before, crate::edit::layer_state(&s.baker.file));
                 self.editor.push_layer_ids(map.clone());
                 self.editor.join_since(len);
+                self.editor.name("Reorder layers");
                 self.editor.locked_layers = self.editor.locked_layers.iter().map(|&l| remap(&map, l)).collect();
                 self.relabel_layers(&map);
                 self.layers_dirty = true;

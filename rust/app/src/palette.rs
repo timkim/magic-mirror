@@ -180,6 +180,7 @@ impl MirrorApp {
                 };
                 let e = targets.iter().map(|&i| (i, [rgb[0], rgb[1], rgb[2], file.palette[i as usize][3]], file.materials.get(&(i as i32)).cloned())).collect();
                 self.set_palette_entries(e);
+                self.editor.name(format!("Paste {} onto {n} colour{}", code(rgb), plural(n)));
                 self.say(format!("Pasted {} onto {n} colour{}", code(rgb), plural(n)));
             }
             MenuAct::CopyColour => self.copy_colour(),
@@ -194,6 +195,7 @@ impl MirrorApp {
             MenuAct::PasteMaterial => {
                 let Some(m) = self.pal.material.clone() else { return self.say("No material copied yet: right-click a colour, Copy material") };
                 self.set_palette_entries(targets.iter().map(|&i| (i, file.palette[i as usize], m.clone())).collect());
+                self.editor.name(format!("Paste material onto {n} colour{}", plural(n)));
                 self.say(format!("Pasted the material onto {n} colour{} (their colours kept)", plural(n)));
             }
             MenuAct::SelectAll => {
@@ -229,6 +231,7 @@ impl MirrorApp {
                 let count = cells.len();
                 let s = self.scene.as_mut().unwrap();
                 let (boxes, _) = self.editor.set_cells(&mut s.baker, model, &cells);
+                self.editor.name("Random colours");
                 self.upload(&boxes);
                 self.say(format!("Gave {count} voxel{} random colours from the {n} selected", plural(count)));
             }
@@ -310,6 +313,7 @@ impl MirrorApp {
             boxes.extend(self.editor.set_cells(&mut s.baker, *m, cells).0);
         }
         self.editor.join_since(len);
+        self.editor.name("Sort colours");
         self.upload(&boxes);
         self.editor.color = remap[self.editor.color as usize];
         self.pal.sel = self.pal.sel.iter().map(|&i| remap[i as usize]).collect();

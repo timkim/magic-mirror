@@ -583,6 +583,7 @@ impl MirrorApp {
                             l.remove_key(prop, self.time);
                         }
                         self.set_lights(&lights);
+                        self.editor.name(format!("{} light key at frame {}", if add { "Add" } else { "Delete" }, self.time));
                     }
                 }
                 Action::Ease(row, f, ease) => self.set_ease(row, f, ease),
@@ -1313,6 +1314,7 @@ impl MirrorApp {
         }
         // Camera and object keys change in one undo step.
         self.editor.join_since(undo_len);
+        self.editor.name(format!("Set key ease to {}", ease_label(ease).to_lowercase()));
         let n = cam.len() + obj.len() + lk.len();
         self.log.add("key", format!("Set the ease of {n} key{} to {ease} ({})", if n == 1 { "" } else { "s" }, keys.iter().map(|(r, f)| format!("{r:?}@{f}")).collect::<Vec<_>>().join(", ")));
         self.say(format!("{} for {n} key{}", ease_label(ease), if n == 1 { "" } else { "s" }));
@@ -1356,6 +1358,7 @@ impl MirrorApp {
             self.edit_light_keys(|l, p, f| l.remove_key(p, f), &lk);
         }
         self.editor.join_since(undo_len);
+        self.editor.name(format!("Delete {} key{}", keys.len(), if keys.len() == 1 { "" } else { "s" }));
         self.say(format!("Deleted {} key{}", keys.len(), if keys.len() == 1 { "" } else { "s" }));
     }
 
@@ -1458,6 +1461,7 @@ impl MirrorApp {
             self.set_lights(&lights);
         }
         self.editor.join_since(undo_len);
+        self.editor.name(format!("Paste {} key{}", pasted.len(), if pasted.len() == 1 { "" } else { "s" }));
         let n = pasted.len();
         self.tl.keys = pasted;
         self.say(format!("Pasted {n} key{} at frame {t}", if n == 1 { "" } else { "s" }));
@@ -1530,6 +1534,7 @@ impl MirrorApp {
             self.set_lights(&lights);
         }
         self.editor.join_since(undo_len);
+        self.editor.name(format!("Move {} key{}", keys.len(), if keys.len() == 1 { "" } else { "s" }));
         self.tl.keys = keys.into_iter().map(|(r, f)| (r, f + delta)).collect();
     }
 }

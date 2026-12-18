@@ -177,10 +177,12 @@ impl MirrorApp {
         if !matches!(s.baker.file.nodes.get(&node), Some(Node::Transform { .. })) || raw_name(&s.baker.file, node) == name {
             return;
         }
+        let old = edit::name_of(&s.baker.file, node);
         let snap = self.editor.snapshot(&s.baker.file);
         objects::set_name(&mut s.baker.file, node, name);
         self.editor.commit_graph(snap, &s.baker.file);
         let shown = edit::name_of(&s.baker.file, node);
+        self.editor.name(format!("Rename {old} to {shown}"));
         self.graph_changed(true);
         self.log.add("edit", format!("Renamed object {node} to \"{name}\""));
         self.say(if name.is_empty() { format!("Name removed: it shows as {shown}") } else { format!("Renamed to {shown}") });
@@ -194,10 +196,12 @@ impl MirrorApp {
         }
         let time = self.time;
         let objs = self.editor.objects();
+        let what = self.picked_name();
         self.with_selected(false, |f, path| {
             rotate_world_z(f, path, quarters, time);
             None
         });
+        self.editor.name(format!("Turn {what}"));
         let way = if quarters.rem_euclid(4) == 3 { "clockwise" } else { "counter-clockwise" };
         self.log.add("edit", format!("Turned objects {objs:?} by {quarters} quarter turn(s) about Z"));
         self.say(format!("Turned 90° {way}"));
@@ -220,6 +224,8 @@ impl MirrorApp {
         let Some(sc) = self.sel_ui.scrub.take() else { return };
         let Some(s) = &self.scene else { return };
         self.editor.commit_graph(sc.snapshot, &s.baker.file);
+        let what = self.picked_name();
+        self.editor.name(format!("Move {what}"));
         if self.regrid_pending {
             self.regrid();
         }
@@ -248,6 +254,7 @@ impl MirrorApp {
         objects::resize_model(&mut s.baker.file, m, size, offset);
         let cut = before.voxels.len() - s.baker.file.models[m].voxels.len();
         self.editor.commit_model(snap, m, before, &s.baker.file);
+        self.editor.name(format!("Resize model {m} to {} × {} × {}", size[0], size[1], size[2]));
         self.regrid();
         if let Some(s) = &self.scene {
             self.editor.reenter(&s.baker);
@@ -273,6 +280,7 @@ impl MirrorApp {
         objects::set_hidden(&mut s.baker.file, node, hide);
         self.editor.commit_graph(snap, &s.baker.file);
         let name = edit::name_of(&s.baker.file, node);
+        self.editor.name(format!("{} {name}", if hide { "Hide" } else { "Show" }));
         let layer_hidden = matches!(s.baker.file.nodes.get(&node), Some(Node::Transform { layer, .. }) if s.baker.file.hidden_layers.contains(layer));
         self.graph_changed(true);
         self.log.add("edit", format!("{} object {node}", if hide { "Hid" } else { "Showed" }));

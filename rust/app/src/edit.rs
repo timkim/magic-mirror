@@ -329,12 +329,8 @@ enum Step {
     Layers(Box<(LayerState, LayerState)>),
     /// The lights (the `lights` and `lights.on` settings as JSON text), before and after.
     Lights(Box<(String, String)>),
-    /// Settings the assistant changed (set_settings): each key's value before, and after.
+    /// Settings a tool changed (set_settings): each key's value before, and after.
     Settings(Box<(SettingValues, SettingValues)>),
-    /// What one reply of the assistant changed, marked so "Undo this reply" can find it (see
-    /// edit/reply.rs): the reply's id, the undo depth the reply started at, and its last step
-    /// (or, once the reply has been undone as a whole, all its steps).
-    Reply { id: u64, from: usize, steps: Vec<Step> },
     /// Layers renumbered by a reorder (reorder.rs): (old id, new id) for each; the locked
     /// layers follow (the nodes and the layers' names are in the Graph and Layers steps with it).
     LayerIds(Box<Vec<(i32, i32)>>),
@@ -347,8 +343,9 @@ pub fn layer_state(file: &VoxFile) -> LayerState {
     (file.layers.clone(), file.hidden_layers.clone())
 }
 
-mod reply;
-pub use reply::{ReplyMarks, ReplyState, SettingValues};
+mod history;
+pub use history::{Actor, Meta, SettingValues, LIMIT as HISTORY_LIMIT};
+use history::Entry;
 
 /// MagicaVoxel's camera slots as the file holds them.
 type CameraSlots = Vec<(i32, magic_prism::vox::Dict)>;
@@ -432,8 +429,10 @@ pub struct Editor {
     pub brush: Brush,
     pub mirror: [bool; 3],
     pub color: u8,
-    undo: Vec<Step>,
-    redo: Vec<Step>,
+    /// The history (edit/history.rs): steps done, oldest first, and steps undone, the next to
+    /// redo last.
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
     active: Option<Active>,
     /// Models changed since the last save.
     pub changed_models: HashSet<usize>,
@@ -465,6 +464,10 @@ pub struct Editor {
     floating: Option<HashMap<[i32; 3], u8>>,
     /// What `floating` becomes when the Transform drag now going on ends.
     float_next: Option<HashMap<[i32; 3], u8>>,
+    /// Who is making the steps pushed now (a tool call from Claude sets it while it runs).
+    pub actor: Actor,
+    /// The history's own bookkeeping (edit/history.rs).
+    hist: history::Book,
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -611,6 +614,8 @@ impl Editor {
             axis_repeat: [false; 3],
             floating: None,
             float_next: None,
+            actor: Actor::You,
+            hist: history::Book::default(),
         }
     }
 
@@ -618,9 +623,11 @@ impl Editor {
         self.end_swap();
         let (tool, brush, mirror, color, clip, opts) = (self.tool, self.brush, self.mirror, self.color, self.clip.take(), self.opts);
         let axis_repeat = self.axis_repeat;
+        let hist = self.hist.restart();
         *self = Editor::new();
         (self.tool, self.brush, self.mirror, self.color, self.clip, self.opts) = (tool, brush, mirror, color, clip, opts);
         self.axis_repeat = axis_repeat;
+        self.hist = hist;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1664,8 +1671,7 @@ impl Editor {
         let mut stroke = Stroke { model, cells: HashMap::new() };
         let changed = self.apply(&mut baker.file, &cells, &mut stroke, &mut HashSet::new(), true);
         if !stroke.cells.is_empty() {
-            self.undo.push(Step::Voxels(stroke));
-            self.redo.clear();
+            self.push(Step::Voxels(stroke), "Paste voxels");
         }
         self.selection = cells.iter().map(|c| c.0).collect();
         self.floating = Some(under);
@@ -1787,8 +1793,7 @@ impl Editor {
                 stroke.cells.entry(p).and_modify(|x| x.1 = c).or_insert((old, c));
             }
         }
-        self.undo.push(Step::Voxels(stroke));
-        self.redo.clear();
+        self.push(Step::Voxels(stroke), history::command_label(cmd));
         if cmd == Command::Clear {
             self.selection.clear();
         }
@@ -1801,6 +1806,7 @@ impl Editor {
     }
 
     pub fn release(&mut self) {
+        let label = self.stroke_label();
         self.end_swap();
         let next = self.float_next.take();
         if let Some(a) = self.active.take() {
@@ -1808,8 +1814,7 @@ impl Editor {
                 self.floating = Some(next);
             }
             if !a.stroke.cells.is_empty() {
-                self.undo.push(Step::Voxels(a.stroke));
-                self.redo.clear();
+                self.push(Step::Voxels(a.stroke), label);
             }
         }
     }
@@ -1822,6 +1827,11 @@ impl Editor {
         let Some((lo, hi)) = changed else { return vec![] };
         self.changed_models.insert(model);
         self.version += 1;
+        // A History jump puts the grid right once, at the end (edit/history.rs `run_steps`).
+        if let Some(d) = &mut self.hist.deferred {
+            d.push((model, lo, hi));
+            return vec![];
+        }
         Self::refresh(baker, model, lo, hi)
     }
 
@@ -1830,7 +1840,15 @@ impl Editor {
         let m = stroke.model;
         let file = &mut baker.file;
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
-        let mut index: HashMap<[i32; 3], usize> = file.models[m].voxels.iter().enumerate().map(|(k, v)| ([v[0] as i32, v[1] as i32, v[2] as i32], k)).collect();
+        // Where the stroke's cells are in the model's list (only those: a stroke is usually
+        // small and the model big, and History jumps replay many strokes).
+        let mut index: HashMap<[i32; 3], usize> = HashMap::with_capacity(stroke.cells.len());
+        for (k, v) in file.models[m].voxels.iter().enumerate() {
+            let p = [v[0] as i32, v[1] as i32, v[2] as i32];
+            if stroke.cells.contains_key(&p) {
+                index.insert(p, k);
+            }
+        }
         for (&c, &(old, new)) in &stroke.cells {
             let v = if forward { new } else { old };
             let voxels = &mut file.models[m].voxels;
@@ -1840,7 +1858,10 @@ impl Editor {
                     index.remove(&c);
                     if k < voxels.len() {
                         let w = voxels[k];
-                        index.insert([w[0] as i32, w[1] as i32, w[2] as i32], k);
+                        let p = [w[0] as i32, w[1] as i32, w[2] as i32];
+                        if index.contains_key(&p) {
+                            index.insert(p, k);
+                        }
                     }
                 }
                 (Some(k), v) => voxels[k][3] = v,
@@ -1898,16 +1919,14 @@ impl Editor {
             return (vec![], 0);
         }
         let boxes = self.replay(baker, &stroke, true);
-        self.undo.push(Step::Voxels(stroke));
-        self.redo.clear();
+        self.push(Step::Voxels(stroke), "Set voxels");
         (boxes, n)
     }
 
     /// Record a whole-model change (e.g. a resize) with the scene graph around it, for undo.
     pub fn commit_model(&mut self, before: Snapshot, model: usize, model_before: Model, file: &VoxFile) {
         let after = file.models[model].clone();
-        self.undo.push(Step::Graph(GraphStep { before: before.nodes, after: file.nodes.clone(), models_before: before.models, added: vec![], model: Some((model, model_before, after)) }));
-        self.redo.clear();
+        self.push(Step::Graph(GraphStep { before: before.nodes, after: file.nodes.clone(), models_before: before.models, added: vec![], model: Some((model, model_before, after)) }), "Change model");
         self.changed_graph = true;
         self.changed_models.insert(model);
         self.version += 1;
@@ -1954,8 +1973,7 @@ impl Editor {
             }
         }
         let after = file.models[m].clone();
-        self.undo.push(Step::Graph(GraphStep { before: snap.nodes, after: file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after)) }));
-        self.redo.clear();
+        self.push(Step::Graph(GraphStep { before: snap.nodes, after: file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after)) }), "Resize model");
         self.changed_graph = true;
         self.changed_models.insert(m);
         self.version += 1;
@@ -2012,8 +2030,7 @@ impl Editor {
         let after = baker.file.models[m].clone();
         if !live {
             let (snap, before) = self.turn_live.take().unwrap();
-            self.undo.push(Step::Graph(GraphStep { before: snap.nodes, after: baker.file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after.clone())) }));
-            self.redo.clear();
+            self.push(Step::Graph(GraphStep { before: snap.nodes, after: baker.file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after.clone())) }), "Turn voxels");
         }
         self.changed_graph = true;
         self.changed_models.insert(m);
@@ -2034,14 +2051,16 @@ impl Editor {
 
     /// After changing the scene graph: record it for undo.
     pub fn commit_graph(&mut self, before: Snapshot, file: &VoxFile) {
-        self.undo.push(Step::Graph(GraphStep {
-            before: before.nodes,
-            after: file.nodes.clone(),
-            models_before: before.models,
-            added: file.models[before.models.min(file.models.len())..].to_vec(),
-            model: None,
-        }));
-        self.redo.clear();
+        self.push(
+            Step::Graph(GraphStep {
+                before: before.nodes,
+                after: file.nodes.clone(),
+                models_before: before.models,
+                added: file.models[before.models.min(file.models.len())..].to_vec(),
+                model: None,
+            }),
+            "Change objects",
+        );
         self.changed_graph = true;
         self.version += 1;
     }
@@ -2066,15 +2085,15 @@ impl Editor {
                 file.materials.remove(&(index as i32));
             }
         }
-        if let (false, Some(Step::Palette(p))) = (self.palette_sealed, self.undo.last_mut()) {
+        if let (false, Some(Step::Palette(p))) = (self.palette_sealed, self.undo.last_mut().map(|e| &mut e.step)) {
             if p.index == index && self.redo.is_empty() {
                 p.after = after;
                 self.version += 1;
                 return;
             }
         }
-        self.undo.push(Step::Palette(PaletteStep { index, before, after }));
-        self.redo.clear();
+        let label = if before.1 != after.1 { format!("Set material {index}") } else { format!("Set colour {index}") };
+        self.push(Step::Palette(PaletteStep { index, before, after }), label);
         self.palette_sealed = false;
         self.version += 1;
     }
@@ -2093,7 +2112,7 @@ impl Editor {
     /// becomes an undo step. Changes made by undo, redo or another step (a delete dropping
     /// deleted objects from the selection) are taken as they are, without a step of their own.
     pub fn record_selection(&mut self) -> bool {
-        let depths = (self.undo.len(), self.redo.len());
+        let depths = (self.undo_len(), self.redo.len());
         if depths != self.sel_depths || self.active.is_some() {
             self.sel_base = self.selection_state();
             self.sel_depths = depths;
@@ -2114,9 +2133,8 @@ impl Editor {
             return false;
         }
         let before = std::mem::replace(&mut self.sel_base, now.clone());
-        self.undo.push(Step::Selection(Box::new((before, now))));
-        self.redo.clear();
-        self.sel_depths = (self.undo.len(), 0);
+        self.push(Step::Selection(Box::new((before, now))), "Select");
+        self.sel_depths = (self.undo_len(), 0);
         true
     }
 
@@ -2138,8 +2156,8 @@ impl Editor {
     /// Record a change to the layers as an undo step.
     pub fn push_layers(&mut self, before: LayerState, after: LayerState) {
         if before != after {
-            self.undo.push(Step::Layers(Box::new((before, after))));
-            self.redo.clear();
+            let label = history::layers_label(&before, &after);
+            self.push(Step::Layers(Box::new((before, after))), label);
             self.version += 1;
         }
     }
@@ -2148,22 +2166,29 @@ impl Editor {
     /// steps.
     pub fn push_layer_ids(&mut self, map: Vec<(i32, i32)>) {
         if !map.is_empty() {
-            self.undo.push(Step::LayerIds(Box::new(map)));
-            self.redo.clear();
+            self.push(Step::LayerIds(Box::new(map)), "Reorder layers");
             self.version += 1;
         }
     }
 
-    /// How many steps there are to undo (to join the ones an action makes, with `join_since`).
+    /// How many steps have been done (to join the ones an action makes, with `join_since`).
+    /// Counts the steps that fell off the top of the history too, so it only ever grows with a
+    /// new step.
     pub fn undo_len(&self) -> usize {
-        self.undo.len()
+        self.hist.dropped + self.undo.len()
     }
 
-    /// Make the steps pushed since the undo list was `len` long one step.
+    /// Make the steps pushed since `undo_len` was `len` one step (which `name` can then name).
     pub fn join_since(&mut self, len: usize) {
-        if self.undo.len() > len + 1 {
-            let steps: Vec<Step> = self.undo.drain(len..).collect();
-            self.undo.push(Step::Multi(steps));
+        let at = len.saturating_sub(self.hist.dropped);
+        self.hist.fresh |= self.undo.len() > at;
+        if self.undo.len() > at + 1 {
+            let parts: Vec<Entry> = self.undo.drain(at..).collect();
+            let meta = history::joined(&parts);
+            let steps: Vec<Step> = parts.into_iter().map(|e| e.step).collect();
+            self.undo.push(Entry { step: Step::Multi(steps), meta });
+            self.hist.fresh = true;
+            self.hist.generation += 1;
         }
     }
 
@@ -2176,28 +2201,25 @@ impl Editor {
         let now = std::time::Instant::now();
         let recent = self.lights_pushed.is_some_and(|t| now.duration_since(t).as_secs_f32() < 1.0);
         self.lights_pushed = Some(now);
-        if recent {
-            if let Some(Step::Lights(b)) = self.undo.last_mut() {
+        if recent && self.undo.last().is_some_and(|e| e.meta.actor == self.actor) {
+            if let Some(Step::Lights(b)) = self.undo.last_mut().map(|e| &mut e.step) {
                 b.1 = after;
                 return;
             }
         }
-        self.undo.push(Step::Lights(Box::new((before, after))));
-        self.redo.clear();
+        self.push(Step::Lights(Box::new((before, after))), "Change lights");
     }
 
     pub fn push_camera_keys(&mut self, before: String, after: String) {
         if before != after {
-            self.undo.push(Step::CameraKeys(Box::new((before, after))));
-            self.redo.clear();
+            self.push(Step::CameraKeys(Box::new((before, after))), "Change camera keys");
         }
     }
 
     /// Record a change of the file's camera slots as an undo step.
     pub fn push_camera_slots(&mut self, before: Vec<(i32, magic_prism::vox::Dict)>, after: Vec<(i32, magic_prism::vox::Dict)>) {
         if before != after {
-            self.undo.push(Step::CameraSlots(Box::new((before, after))));
-            self.redo.clear();
+            self.push(Step::CameraSlots(Box::new((before, after))), "Change camera slots");
         }
     }
 
@@ -2274,7 +2296,6 @@ impl Editor {
                 Undone::Graph
             }
             Step::Settings(b) => Undone::Settings(if forward { b.1.clone() } else { b.0.clone() }),
-            Step::Reply { steps, .. } => self.step_reply(baker, steps, forward),
             Step::LayerIds(m) => {
                 let m: Vec<(i32, i32)> = if forward { m.to_vec() } else { m.iter().map(|&(a, b)| (b, a)).collect() };
                 self.locked_layers = self.locked_layers.iter().map(|&l| crate::reorder::remap(&m, l)).collect();
@@ -2287,16 +2308,18 @@ impl Editor {
     pub fn undo(&mut self, baker: &mut SceneBaker) -> Undone {
         let Some(s) = self.undo.pop() else { return Undone::Nothing };
         self.floating = None;
-        let r = self.step(baker, &s, false);
+        let r = self.step(baker, &s.step, false);
         self.redo.push(s);
+        self.hist.moved();
         r
     }
 
     pub fn redo(&mut self, baker: &mut SceneBaker) -> Undone {
         let Some(s) = self.redo.pop() else { return Undone::Nothing };
         self.floating = None;
-        let r = self.step(baker, &s, true);
+        let r = self.step(baker, &s.step, true);
         self.undo.push(s);
+        self.hist.moved();
         r
     }
 }
