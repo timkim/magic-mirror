@@ -1952,7 +1952,7 @@ impl eframe::App for MirrorApp {
         self.editor.seal_name();
         self.keys(&ctx);
         // Selection changes become undo steps once the pointer is let go (a marquee drag is one).
-        if !ctx.input(|i| i.pointer.any_down()) && self.editor.record_selection() {
+        if !ctx.input(|i| i.pointer.any_down()) && self.editor.record_selection_in(self.scene.as_ref().map(|s| &s.baker.file)) {
             let objs = self.editor.objects();
             let voxels = self.editor.selection.len();
             self.log.detail("select", if self.editor.editing.is_some() { format!("Selected {voxels} voxels") } else { format!("Selected objects {objs:?}") });

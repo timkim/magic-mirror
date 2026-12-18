@@ -6,9 +6,15 @@
 //! ones, as before. `jump` goes to any point of the history as one action: the steps between are
 //! applied without the app redrawing in between, and the app is told once what to refresh.
 //! At most `LIMIT` steps are kept; older ones fall off the top (`dropped` counts them).
+//!
+//! Selection changes are steps like any other, each named after what is selected afterwards
+//! (`selection_label`). A selection a Claude tool call leaves behind (select_objects, the new
+//! object after add_model) is a step of that call, Claude's, recorded as the call ends
+//! (`record_call_selection`).
 
-use super::{Command, Editor, LayerState, Step, Undone};
+use super::{Command, Editor, LayerState, SelectionState, Step, Undone};
 use magic_prism::scene::SceneBaker;
+use magic_prism::vox::VoxFile;
 use std::time::SystemTime;
 
 /// Setting keys with their values (None = not set), for `Step::Settings`.
@@ -43,8 +49,8 @@ pub struct Meta {
     pub label: String,
     pub actor: Actor,
     pub at: SystemTime,
-    /// A selection change: undone and redone like any step, but not a row of its own in the
-    /// History panel (it goes with the row before it).
+    /// A selection change (or opening or leaving a group): a row of its own in the History
+    /// panel, drawn quieter than the edits.
     pub selection: bool,
 }
 
@@ -69,11 +75,16 @@ pub(super) struct Book {
     limit: usize,
     /// During a jump: the voxel regions changed (model, lo, hi), for the grid at the end.
     pub(super) deferred: Option<Vec<(usize, [i32; 3], [i32; 3])>>,
+    /// Counts undos, redos and jumps.
+    moves: u64,
+    /// `moves` and the selection when the tool call going on began.
+    call_moves: u64,
+    call_sel: Option<SelectionState>,
 }
 
 impl Default for Book {
     fn default() -> Self {
-        Book { dropped: 0, fresh: false, generation: 0, next_id: 0, origin: "Start".into(), saved: None, limit: LIMIT, deferred: None }
+        Book { dropped: 0, fresh: false, generation: 0, next_id: 0, origin: "Start".into(), saved: None, limit: LIMIT, deferred: None, moves: 0, call_moves: 0, call_sel: None }
     }
 }
 
@@ -87,6 +98,7 @@ impl Book {
     pub(super) fn moved(&mut self) {
         self.fresh = false;
         self.generation += 1;
+        self.moves += 1;
     }
 }
 
@@ -124,6 +136,41 @@ pub(super) fn layers_label(before: &LayerState, after: &LayerState) -> String {
         return "Add layer".into();
     }
     "Change layers".into()
+}
+
+/// The name of a selection step, from what is selected after it: "Select tower", "Select 3
+/// objects", "Deselect"; inside a model being edited "Select 12 voxels", "Deselect voxels";
+/// "Open group trees" and "Leave trees" for going into and out of a group. Names come from
+/// `file` ("object 7" without it).
+pub(super) fn selection_label(before: &SelectionState, now: &SelectionState, file: Option<&VoxFile>) -> String {
+    let name = |n: i32| file.map(|f| super::name_of(f, n)).unwrap_or_else(|| format!("object {n}"));
+    let objects: Vec<i32> = now.selected.iter().chain(now.also.iter()).copied().collect();
+    if now.focus.len() > before.focus.len() && now.focus.starts_with(&before.focus) && objects.is_empty() {
+        return format!("Open group {}", name(*now.focus.last().unwrap()));
+    }
+    if now.focus.len() < before.focus.len() && before.focus.starts_with(&now.focus) && objects == [before.focus[now.focus.len()]] {
+        return format!("Leave {}", name(before.focus[now.focus.len()]));
+    }
+    if now.editing.is_some() && now.editing == before.editing && now.voxels != before.voxels {
+        return match now.voxels.len() {
+            0 => "Deselect voxels".into(),
+            1 => "Select 1 voxel".into(),
+            n => format!("Select {n} voxels"),
+        };
+    }
+    match objects.as_slice() {
+        [] => "Deselect".into(),
+        [one] => format!("Select {}", name(*one)),
+        many => format!("Select {} objects", many.len()),
+    }
+}
+
+/// Whether `now` only lost things `before` had (objects deleted, a group gone): what a step
+/// that deletes does to the selection, not a choice of its own.
+fn only_pruned(before: &SelectionState, now: &SelectionState) -> bool {
+    let objs = |s: &SelectionState| s.selected.iter().chain(s.also.iter()).copied().collect::<Vec<i32>>();
+    let had = objs(before);
+    now.focus.iter().all(|n| before.focus.contains(n)) && objs(now).iter().all(|n| had.contains(n)) && now.voxels.is_subset(&before.voxels)
 }
 
 /// The name and maker of steps joined into one: the first that was named, or the first.
@@ -210,13 +257,41 @@ impl Editor {
     /// history was, for `end_call`.
     pub fn begin_call(&mut self, actor: Actor) -> usize {
         self.seal_name();
+        self.hist.call_moves = self.hist.moves;
+        self.hist.call_sel = Some(self.selection_state());
         self.actor = actor;
         self.undo_len()
     }
 
+    /// The tool call that started at `len` is ending: the selection it left (select_objects, or
+    /// the object add_model made) becomes a step of the call's, named after what is selected.
+    /// Not when the call undid (the selection is the undone state's) or a step it made only
+    /// dropped deleted things from the selection. True when it made a step.
+    pub fn record_call_selection(&mut self, len: usize, file: Option<&VoxFile>) -> bool {
+        let Some(b) = self.hist.call_sel.take() else { return false };
+        let now = self.selection_state();
+        if b.focus == now.focus && b.selected == now.selected && b.also == now.also && b.voxels == now.voxels {
+            // The call didn't change the selection (one the person made is recorded as theirs).
+            return false;
+        }
+        let made = self.undo_len() > len;
+        let only_editing = now.editing != b.editing && b.focus == now.focus && b.selected == now.selected && b.also == now.also;
+        if only_editing || self.hist.moves != self.hist.call_moves || self.active.is_some() || (made && only_pruned(&b, &now)) {
+            self.sel_base = now;
+            self.sel_depths = (self.undo_len(), self.redo.len());
+            return false;
+        }
+        self.sel_base = now.clone();
+        let label = selection_label(&b, &now, file);
+        let before = b;
+        self.push(Step::Selection(Box::new((before, now))), label);
+        self.sel_depths = (self.undo_len(), 0);
+        true
+    }
+
     /// The tool call that started at `len` (`begin_call`) has ended: every step it made is named
-    /// `label` (a call can make several). False when it made none (it only looked, rendered,
-    /// saved, undid or failed).
+    /// `label` (a call can make several), except selection steps, which keep their own names.
+    /// False when it made none (it only looked, rendered, saved, undid or failed).
     pub fn end_call(&mut self, len: usize, label: &str) -> bool {
         self.actor = Actor::You;
         let made = self.undo_len() > len;
@@ -226,10 +301,11 @@ impl Editor {
         made
     }
 
-    /// Name every step made since `undo_len` was `len` (the steps of one tool call).
+    /// Name every step made since `undo_len` was `len` (the steps of one tool call), but the
+    /// selection changes.
     pub fn name_since(&mut self, len: usize, label: &str) {
         let at = len.saturating_sub(self.hist.dropped).min(self.undo.len());
-        for e in &mut self.undo[at..] {
+        for e in self.undo[at..].iter_mut().filter(|e| !e.meta.selection) {
             e.meta.label = label.to_string();
         }
         self.hist.fresh = false;
@@ -400,7 +476,7 @@ mod tests {
     }
 
     fn select(ed: &mut Editor) {
-        ed.push(Step::Selection(Box::new((SelectionState::default(), SelectionState::default()))), "Select");
+        ed.push(Step::Selection(Box::new((SelectionState::default(), SelectionState::default()))), "Deselect");
     }
 
     fn labels(ed: &Editor) -> Vec<String> {
@@ -453,7 +529,7 @@ mod tests {
                 "Hide layer 2",
                 "Show layer 2",
                 "Reorder layers",
-                "Select"
+                "Deselect"
             ]
         );
         assert!(ed.history_steps().last().unwrap().selection);
@@ -626,6 +702,51 @@ mod tests {
         ed.push_settings(before.clone(), after.clone());
         assert!(matches!(ed.undo(&mut baker), Undone::Settings(v) if v == before));
         assert!(matches!(ed.redo(&mut baker), Undone::Settings(v) if v == after));
+    }
+
+    /// A selection step is named after what is selected afterwards.
+    #[test]
+    fn selection_labels() {
+        let (baker, mut ed) = scene();
+        let file = &baker.file;
+        let objs = crate::objects::children_at(file, &[]);
+        let st = |focus: Vec<i32>, sel: &[i32], editing: Option<i32>, voxels: &[[i32; 3]]| SelectionState { focus, selected: sel.first().copied(), also: sel.iter().skip(1).copied().collect(), editing, voxels: voxels.iter().copied().collect() };
+        let none = st(vec![], &[], None, &[]);
+        let one = st(vec![], &[objs[0]], None, &[]);
+        let name = crate::edit::name_of(file, objs[0]);
+        assert_eq!(selection_label(&none, &one, Some(file)), format!("Select {name}"));
+        assert_eq!(selection_label(&none, &one, None), format!("Select object {}", objs[0]));
+        assert_eq!(selection_label(&one, &st(vec![], &[objs[0], objs[1]], None, &[]), Some(file)), "Select 2 objects");
+        assert_eq!(selection_label(&one, &none, Some(file)), "Deselect");
+        // Voxels of the model being edited.
+        let editing = st(vec![], &[objs[0]], Some(objs[0]), &[]);
+        let three = st(vec![], &[objs[0]], Some(objs[0]), &[[0, 0, 0], [1, 0, 0], [2, 0, 0]]);
+        assert_eq!(selection_label(&editing, &three, Some(file)), "Select 3 voxels");
+        assert_eq!(selection_label(&editing, &st(vec![], &[objs[0]], Some(objs[0]), &[[0, 0, 0]]), Some(file)), "Select 1 voxel");
+        assert_eq!(selection_label(&three, &editing, Some(file)), "Deselect voxels");
+        // Into and out of a group (named "group" when it has no name).
+        let g = objs[1];
+        let gname = crate::edit::name_of(file, g);
+        assert_eq!(selection_label(&st(vec![], &[g], None, &[]), &st(vec![g], &[], None, &[]), Some(file)), format!("Open group {gname}"));
+        assert_eq!(selection_label(&st(vec![g], &[], None, &[]), &st(vec![], &[g], None, &[]), Some(file)), format!("Leave {gname}"));
+        // Selecting inside a group from outside it names the selection.
+        assert_eq!(selection_label(&none, &st(vec![g], &[objs[0]], None, &[]), Some(file)), format!("Select {name}"));
+        // Recorded steps carry these names; starting to edit a model isn't a step.
+        ed.record_selection_in(Some(file));
+        ed.select_only(Some(objs[0]));
+        assert!(ed.record_selection_in(Some(file)));
+        ed.enter(&baker, objs[0]);
+        assert!(!ed.record_selection_in(Some(file)), "editing a model is not a step");
+        ed.selection.insert([0, 0, 0]);
+        assert!(ed.record_selection_in(Some(file)));
+        ed.exit();
+        assert!(ed.record_selection_in(Some(file)), "Esc drops the voxel selection first");
+        ed.exit();
+        assert!(!ed.record_selection_in(Some(file)), "leaving the model is not a step");
+        ed.select_only(None);
+        ed.record_selection_in(Some(file));
+        assert_eq!(labels(&ed), [format!("Select {name}"), "Select 1 voxel".into(), "Deselect voxels".into(), "Deselect".into()]);
+        assert!(ed.history_steps().all(|m| m.selection));
     }
 
     #[test]

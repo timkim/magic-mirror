@@ -452,6 +452,7 @@ impl crate::app::MirrorApp {
     pub fn run_claude_tool(&mut self, name: &str, args: &Value, client: Option<String>) -> Value {
         let len = self.editor.begin_call(Actor::Claude { tool: name.to_string(), client: client.clone() });
         let r = self.run_tool(name, args);
+        self.editor.record_call_selection(len, self.scene.as_ref().map(|s| &s.baker.file));
         if !self.editor.end_call(len, &step_label(name, args)) {
             self.connect.note(Activity { tool: name.to_string(), client, at: SystemTime::now(), error: error_of(&r) });
         }

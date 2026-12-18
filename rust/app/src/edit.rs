@@ -2108,10 +2108,19 @@ impl Editor {
         SelectionState { focus: self.focus.clone(), selected: self.selected, also: self.also.clone(), editing: self.editing.as_ref().map(|e| e.node), voxels: self.selection.clone() }
     }
 
-    /// Call once things have settled (no drag going on): a selection change since the last call
-    /// becomes an undo step. Changes made by undo, redo or another step (a delete dropping
-    /// deleted objects from the selection) are taken as they are, without a step of their own.
+    /// `record_selection_in` without object names ("Select object 7").
+    #[cfg(test)]
     pub fn record_selection(&mut self) -> bool {
+        self.record_selection_in(None)
+    }
+
+    /// Call once things have settled (no drag going on): a selection change since the last call
+    /// becomes an undo step, named after what is now selected ("Select tower", "Select 3
+    /// objects", "Deselect", "Open group trees"; edit/history.rs `selection_label`), with object
+    /// names from `file`. Changes made by undo, redo or another step (a delete dropping deleted
+    /// objects from the selection) are taken as they are, without a step of their own; so are
+    /// starting and finishing editing a model.
+    pub fn record_selection_in(&mut self, file: Option<&VoxFile>) -> bool {
         let depths = (self.undo_len(), self.redo.len());
         if depths != self.sel_depths || self.active.is_some() {
             self.sel_base = self.selection_state();
@@ -2133,7 +2142,8 @@ impl Editor {
             return false;
         }
         let before = std::mem::replace(&mut self.sel_base, now.clone());
-        self.push(Step::Selection(Box::new((before, now))), "Select");
+        let label = history::selection_label(&before, &now, file);
+        self.push(Step::Selection(Box::new((before, now))), label);
         self.sel_depths = (self.undo_len(), 0);
         true
     }
