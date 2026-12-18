@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.2
+
+- Changed: selection changes are rows in History ("Select tower", "Select 3 objects",
+  "Deselect", "Select 12 voxels", "Open group X", "Leave X"), drawn quieter than edits. More than
+  three in a row fold into one row that opens. Ctrl+Z and Ctrl+Y now always move the highlight
+  exactly one row, the same as Step back and Step forward.
+- Changed: a selection Claude makes or leaves behind is Claude's row, inside its group.
+- Changed: a Claude group's header reads "Claude · N steps"; the Claude app's name is in the
+  hover text, and in the header only when two different Claude apps worked on the scene.
+- Changed: Claude activity is one line at the top of the History panel, under the connection
+  line, and tints for a moment when a call arrives.
+
 ## 0.19.1
 
 - New: Claude desktop can use the app. Claude desktop cannot reach the app's local address
