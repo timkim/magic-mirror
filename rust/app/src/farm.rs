@@ -530,4 +530,21 @@ mod tests {
         let worker = Snapshot(spec["settings"].as_object().unwrap().clone());
         assert_eq!(magic_prism::settings::frame(&worker, -6.0).lighting.ground_height, 0.0);
     }
+
+    /// A farm job carries the keys (with their lens values) in its settings, and a worker gets
+    /// the keyed lens for each frame from them.
+    #[test]
+    fn farm_job_settings_carry_the_lens_keys() {
+        let keys = json!([{ "frame": 0, "target": [0, 0, 0], "yaw": 0, "pitch": 0, "distance": 100, "aperture": 2.0, "focus": 10, "ease": "linear" }, { "frame": 4, "target": [0, 0, 0], "yaw": 0, "pitch": 0, "distance": 100, "focus": 90 }]);
+        let mut s = crate::schema::defaults();
+        s.set("cam.keys", json!(keys.to_string()));
+        magic_prism::settings::apply_camera_keys(&mut s, 0.0);
+        let farm = Farm::new();
+        let spec = farm.job_spec(&JobScene { name: "a.vox", vox: &[], settings: &s, last_frame: 4, hdr: None });
+        let mut worker = Snapshot(spec["settings"].as_object().unwrap().clone());
+        magic_prism::settings::apply_camera_keys(&mut worker, 2.0);
+        let c = magic_prism::settings::frame(&worker, 0.0).camera;
+        // (The second key has no aperture: it uses the scene's, 0.)
+        assert_eq!((c.aperture, c.focus_distance), (1.0, 50.0));
+    }
 }

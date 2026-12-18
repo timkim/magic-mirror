@@ -732,7 +732,8 @@ impl MirrorApp {
             return false;
         }
         let mut keyed = settings::Snapshot(Default::default());
-        for k in Self::KEYED.iter().chain(["cam.keys"].iter()) {
+        // (With the scene's aperture and focus: keys without them fall back to those.)
+        for k in Self::KEYED.iter().chain(["cam.keys", "cam.aperture", "cam.focus"].iter()) {
             if let Some(v) = self.settings.0.get(*k) {
                 keyed.set(k, v.clone());
             }
@@ -749,7 +750,7 @@ impl MirrorApp {
                 d > 1e-3 && d < 360.0 - 1e-3
             }
             _ => !near(self.settings.num(k, 0.0), keyed.num(k, 0.0)),
-        })
+        }) || crate::lens::off_keys(&self.settings, &keyed)
     }
 
     pub fn camera_off_keys(&self) -> bool {
@@ -792,6 +793,7 @@ impl MirrorApp {
         let before = self.settings.string("cam.keys", "[]");
         let after = serde_json::Value::Array(keys).to_string();
         self.settings.set("cam.keys", serde_json::json!(after.clone()));
+        settings::forget_unkeyed_lens(&mut self.settings);
         self.keys_dirty = true;
         self.editor.push_camera_keys(before, after);
     }
@@ -810,7 +812,11 @@ impl MirrorApp {
         keys.push(serde_json::json!({
             "frame": self.time, "target": s.vec("cam.target", [0.0; 3]), "yaw": yaw, "pitch": s.num("cam.pitch", 30.0), "roll": s.num("cam.roll", 0.0),
             "distance": s.num("cam.distance", 100.0), "fov": s.num("cam.fov", 45.0), "orthoSize": s.num("cam.orthoSize", 100.0),
+            "aperture": settings::live_aperture(s), "focus": settings::live_focus(s),
         }));
+        // From now on the keys hold the lens: the Camera panel's Aperture and Focus show and
+        // change the keyed values (as for yaw, a change that isn't keyed is dropped).
+        crate::lens::hold_as_keyed(&mut self.settings);
         keys.sort_by(|a, b| a["frame"].as_f64().partial_cmp(&b["frame"].as_f64()).unwrap());
         self.set_camera_keys(keys);
         self.editor.name(format!("Key camera at frame {}", self.time));
@@ -972,6 +978,7 @@ impl MirrorApp {
             crate::edit::Undone::Palette => self.palette_changed(),
             crate::edit::Undone::CameraKeys(text) => {
                 self.settings.set("cam.keys", serde_json::json!(text));
+                settings::forget_unkeyed_lens(&mut self.settings);
                 self.keys_dirty = true;
                 if self.tl.camera_follow && !self.camera_keys().is_empty() {
                     settings::apply_camera_keys(&mut self.settings, self.time as f64);

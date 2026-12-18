@@ -151,7 +151,7 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
     let up = norm(cross(right, forward));
     let (right, up) = roll_basis(right, up, s.num("cam.roll", 0.0));
     let ortho = s.string("cam.projection", "pers") == "orth";
-    let focus = s.num("cam.focus", 0.0);
+    let focus = live_focus(s);
     let bg = s.string("bg.mode", "sky");
     let sky = match s.string("sky.mode", "uniform").as_str() {
         "uniform" => 0,
@@ -166,7 +166,7 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
             up,
             scale: if ortho { s.num("cam.orthoSize", 100.0) / 2.0 } else { (rad(s.num("cam.fov", 45.0)) / 2.0).tan() },
             orthographic: ortho,
-            aperture: s.num("cam.aperture", 0.0),
+            aperture: live_aperture(s),
             focus_distance: if focus > 0.0 { focus } else { dist },
         },
         lighting: Lighting {
@@ -255,7 +255,8 @@ pub fn output_size(s: &Snapshot) -> (u32, u32) {
 /// Camera keyframes (the `cam.keys` setting, JSON). Mirrors src/anim/camera.ts: holds before
 /// the first and after the last key; between keys position and angles move as the earlier key's
 /// ease says ("smooth" by default; see `scene::ease`), distance and ortho size
-/// geometrically. Writes the result into the camera settings for `frame`.
+/// geometrically, aperture and focus distance (optional per key) linearly into KEYED_APERTURE /
+/// KEYED_FOCUS. Writes the result into the camera settings for `frame`.
 pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
     let keys: Vec<Value> = match s.0.get("cam.keys").and_then(|v| v.as_str()).and_then(|t| serde_json::from_str::<Value>(t).ok()) {
         Some(Value::Array(a)) => a,
@@ -297,6 +298,80 @@ pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
     s.set("cam.distance", serde_json::json!(glerp(n(a, "distance"), n(b, "distance"))));
     s.set("cam.fov", serde_json::json!(lerp(n(a, "fov"), n(b, "fov"))));
     s.set("cam.orthoSize", serde_json::json!(glerp(n(a, "orthoSize"), n(b, "orthoSize"))));
+    // Aperture and focus distance: optional on each key. While no key has one, the camera uses
+    // the scene's setting (cam.aperture, cam.focus) as before and nothing is written. Once a key
+    // has one, the result goes into KEYED_APERTURE / KEYED_FOCUS (never into the scene's own
+    // settings, which are saved with the scene); a key without the value counts as having the
+    // scene's setting, so mixing old and new keys is continuous. Both move with the same eased
+    // `t` as the rest of the key.
+    let has = |f: &str| keys.iter().any(|k| k.get(f).and_then(|v| v.as_f64()).is_some());
+    let own = |k: &Value, f: &str, d: f64| k.get(f).and_then(|v| v.as_f64()).unwrap_or(d);
+    if has("aperture") {
+        let base = s.num("cam.aperture", 0.0);
+        let ap = |k: &Value| own(k, "aperture", base).max(0.0);
+        s.set(KEYED_APERTURE, serde_json::json!(lerp(ap(a), ap(b)).max(0.0)));
+    } else {
+        s.0.remove(KEYED_APERTURE);
+    }
+    if has("focus") {
+        // Focus 0 is "on the target": a key's 0 stands for that key's own orbit distance, and the
+        // distances are interpolated linearly (never the raw 0). Both ends 0 stays 0, so the
+        // focus follows the interpolated orbit distance exactly.
+        let base = s.num("cam.focus", 0.0);
+        let (fa, fb) = (own(a, "focus", base), own(b, "focus", base));
+        let at = |f: f64, k: &Value| if f > 0.0 { f } else { n(k, "distance").max(1e-3) };
+        let v = if fa <= 0.0 && fb <= 0.0 { 0.0 } else { lerp(at(fa, a), at(fb, b)) };
+        s.set(KEYED_FOCUS, serde_json::json!(v));
+    } else {
+        s.0.remove(KEYED_FOCUS);
+    }
+}
+
+/// Where `apply_camera_keys` puts the aperture and focus distance the camera keys give for the
+/// frame, when any key has them (absent otherwise). Not saved: the scene's own `cam.aperture` and
+/// `cam.focus` stay as they are, and keys without the values fall back to them.
+pub const KEYED_APERTURE: &str = "cam.keyedAperture";
+/// See KEYED_APERTURE. 0 = on the target, as `cam.focus`.
+pub const KEYED_FOCUS: &str = "cam.keyedFocus";
+
+/// The setting holding the aperture (`cam.aperture`) or focus (`cam.focus`) the camera uses now:
+/// the keyed one while the camera keys set it, else the scene's own.
+pub fn lens_key(s: &Snapshot, key: &str) -> &'static str {
+    match key {
+        "cam.aperture" if s.0.contains_key(KEYED_APERTURE) => KEYED_APERTURE,
+        "cam.aperture" => "cam.aperture",
+        _ if s.0.contains_key(KEYED_FOCUS) => KEYED_FOCUS,
+        _ => "cam.focus",
+    }
+}
+
+/// The aperture the camera uses now (keyed or the scene's).
+pub fn live_aperture(s: &Snapshot) -> f64 {
+    s.num(lens_key(s, "cam.aperture"), 0.0)
+}
+
+/// The focus distance the camera uses now, as set (0 = on the target).
+pub fn live_focus(s: &Snapshot) -> f64 {
+    s.num(lens_key(s, "cam.focus"), 0.0)
+}
+
+/// The focus distance the camera uses now, with 0 ("on the target") as the orbit distance.
+pub fn focus_distance(s: &Snapshot) -> f64 {
+    let f = live_focus(s);
+    if f > 0.0 { f } else { s.num("cam.distance", 100.0) }
+}
+
+/// Take out the keyed aperture or focus when no camera key has it any more (keys deleted or
+/// undone): the camera goes back to the scene's own setting. `apply_camera_keys` does this
+/// itself while there are keys; with none it leaves the camera as it is (a still render of the
+/// live camera clears the keys), so call this after changing the keys.
+pub fn forget_unkeyed_lens(s: &mut Snapshot) {
+    let keys: Vec<Value> = s.0.get("cam.keys").and_then(|v| v.as_str()).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+    for (field, key) in [("aperture", KEYED_APERTURE), ("focus", KEYED_FOCUS)] {
+        if !keys.iter().any(|k| k.get("frame").and_then(|f| f.as_f64()).is_some() && k.get(field).and_then(|v| v.as_f64()).is_some()) {
+            s.0.remove(key);
+        }
+    }
 }
 
 // Mirrors src/render/params.ts (UNIFORM_SKY, SUN_UNIFORM and the ATM_* constants; see there).

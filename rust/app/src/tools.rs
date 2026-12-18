@@ -19,7 +19,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.
 - To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (fixed where it was when the scene was opened, 0 in a new scene, and saved with the scene; moving things doesn't move it). Anything below it is still shown and editable in the Model view, but the render (render_preview, Save image, Render animation, the farm) leaves it out: a model half below the ground is cut off at it. To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).
 - Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).
-- Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys, the timeline's length and its last frame (one before the length: a length of 30 plays and renders frames 0-29). The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
+- Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. Camera keys can also animate depth of field: aperture and focus_distance per key (focus_on [x,y,z] focuses a key on a world point), e.g. a rack focus from a near object to a far one; the Render view shows it, the Model view has no depth of field. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys, the timeline's length and its last frame (one before the length: a length of 30 plays and renders frames 0-29). The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
 - Every scene change is one undoable step. Keep replies short: say what you changed.
 - What the user is pointing at: get_selection (selected objects, the open group, the voxels selected in the model being edited, the current layer) and get_view (the camera, and centre.place_point: where something put 'here', in the middle of the view, would stand). Files on this PC: open_file and new_scene replace the open scene (never pass discard_unsaved without asking the user), and import_file brings another .vox's objects in. When you rewrite the open .vox on disk the app reloads it by itself unless the user has unsaved changes.
@@ -67,8 +67,8 @@ pub fn defs() -> Value {
         { "name": "list_settings", "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range. Optional group filter, e.g. \"cam\".", "inputSchema": { "type": "object", "properties": { "group": { "type": "string" } } } },
         { "name": "set_settings", "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1. post.exposure is MagicaVoxel's exposure (1 = as rendered, 2 = twice as bright). out.resolution is a preset or any \"WIDTHxHEIGHT\", e.g. \"1500x1000\".", "inputSchema": { "type": "object", "properties": { "values": { "type": "object" } }, "required": ["values"] } },
         { "name": "set_lights", "description": "Replace the scene's lights (Magic Mirror's Lights layer; saved next to the .vox, not inside it). They have no body and only show in the Render view. Each light: name, kind (point, sphere, spot, directional, area), on, position [x,y,z] (world voxels), yaw / pitch / roll in degrees (pitch 90 = shining straight down; roll only matters for area lights), color [r,g,b] 0-1, intensity (point/sphere/spot: brightness on a surface 30 voxels away; area: the same for a 10 x 10 light; directional: like the sun's), radius (sphere radius, or a directional light's size in degrees), cone (spot's full angle) and softness (0-1, how much of the cone fades), size [w,h] (area). Leave out what you don't need. aim_at [x,y,z] on a light points it there. keys animates properties: {property: [{frame, value: [numbers], ease?}]} where property is on [0 or 1], position [x,y,z], rotation [yaw,pitch,roll], intensity [v], color [r,g,b], radius [v], cone [deg], softness [v] or size [w,h]; ease is linear (default), smooth, in, out or hold. A keyed property ignores its plain field. layer_on switches the whole layer. Returns the lights as stored.", "inputSchema": { "type": "object", "properties": { "lights": { "type": "array", "items": { "type": "object" } }, "layer_on": { "type": "boolean" } } } },
-        { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (how it moves from this key to the next: \"smooth\" default, \"linear\", \"in\", \"out\" or \"hold\"). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the timeline's length in frames: frames 0 to end_frame - 1 play and render, so for a loop whose last key (at end_frame) repeats frame 0, give end_frame that key's frame.",
-          "inputSchema": { "type": "object", "properties": { "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "target": vec3("Point the camera orbits and looks at"), "yaw": { "type": "number" }, "pitch": { "type": "number" }, "roll": { "type": "number", "description": "Tilt in degrees, positive counter-clockwise (as MagicaVoxel)" }, "distance": { "type": "number" }, "fov": { "type": "number" }, "ortho_size": { "type": "number" }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["frame"] } }, "replace": { "type": "boolean" }, "end_frame": { "type": "integer" } }, "required": ["keyframes"] } },
+        { "name": "set_camera_keyframes", "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, aperture and focus_distance (depth of field, for a rack focus or an aperture change), ease (how it moves from this key to the next: \"smooth\" default, \"linear\", \"in\", \"out\" or \"hold\"). Missing values carry over from the previous key (or the current camera); aperture and focus_distance carry over only from an earlier key in the same call, and a key without them uses the scene's Aperture / Focus distance settings (cam.aperture, cam.focus). focus_distance 0 = focus on the target; focus_on [x,y,z] instead sets it to that world point's depth from that key's camera. get_scene lists them as aperture and focus. Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the timeline's length in frames: frames 0 to end_frame - 1 play and render, so for a loop whose last key (at end_frame) repeats frame 0, give end_frame that key's frame.",
+          "inputSchema": { "type": "object", "properties": { "keyframes": { "type": "array", "items": { "type": "object", "properties": { "frame": { "type": "integer" }, "target": vec3("Point the camera orbits and looks at"), "yaw": { "type": "number" }, "pitch": { "type": "number" }, "roll": { "type": "number", "description": "Tilt in degrees, positive counter-clockwise (as MagicaVoxel)" }, "distance": { "type": "number" }, "fov": { "type": "number" }, "ortho_size": { "type": "number" }, "aperture": { "type": "number", "description": "Depth of field, 0 = everything sharp (as cam.aperture)" }, "focus_distance": { "type": "number", "description": "Distance in voxels from the camera to the sharp plane; 0 = the target" }, "focus_on": vec3("World point to focus on at this key (sets focus_distance)"), "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["frame"] } }, "replace": { "type": "boolean" }, "end_frame": { "type": "integer" } }, "required": ["keyframes"] } },
         { "name": "group_objects", "description": "Put objects that sit in the same group (or the top level) into a new group, without moving them. Returns the new group's id.", "inputSchema": { "type": "object", "properties": { "object_ids": { "type": "array", "items": { "type": "integer" } }, "name": { "type": "string" } }, "required": ["object_ids"] } },
         { "name": "ungroup", "description": "Take the objects out of a group (into the group's parent) and drop the group, keeping them where they are. A group's own keys are merged into its objects' keys.", "inputSchema": { "type": "object", "properties": { "group_id": int("Group id") }, "required": ["group_id"] } },
         { "name": "set_key_ease", "description": "Change how existing keys move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (stays until the next key). target is \"camera\" or an object id; frames lists the keys to change (all keys when left out).", "inputSchema": { "type": "object", "properties": { "target": { "description": "\"camera\" or an object id" }, "frames": { "type": "array", "items": { "type": "integer" } }, "ease": { "type": "string", "enum": ["linear", "smooth", "in", "out", "hold"] } }, "required": ["target", "ease"] } },
@@ -772,7 +772,7 @@ impl MirrorApp {
             "frame": self.time, "end_frame": self.timeline_end(), "last_frame": self.last_frame(), "fps": st.num("anim.fps", 30.0), "playing": self.playing,
             "camera": {
                 "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", 0.0), "pitch": st.num("cam.pitch", 0.0), "roll": st.num("cam.roll", 0.0),
-                "distance": st.num("cam.distance", 0.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0), "aperture": st.num("cam.aperture", 0.0),
+                "distance": st.num("cam.distance", 0.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0), "aperture": magic_prism::settings::live_aperture(st), "focus_distance": magic_prism::settings::live_focus(st),
                 "key_frames": keys.iter().filter_map(|k| k["frame"].as_f64()).collect::<Vec<_>>(),
                 "off_its_keys": self.camera_off_keys(),
                 "camera_row_selected": self.tl.camera_selected,
@@ -1132,6 +1132,9 @@ impl SceneTools<'_> {
                 let mut values = serde_json::Map::new();
                 let mut notes = vec![];
                 for (k, v) in given {
+                    if (k == "cam.aperture" || k == "cam.focus") && magic_prism::settings::lens_key(self.settings, k) != k {
+                        notes.push(format!("The camera keys set {k} at this frame, so the view doesn't change: this is the scene's own value, used by keys without one. Use set_camera_keyframes to change the keyed value"));
+                    }
                     let (v, note) = crate::units::from_user(k, v)?;
                     values.insert(k.clone(), v);
                     notes.extend(note);
@@ -1155,9 +1158,20 @@ impl SceneTools<'_> {
                 for k in given {
                     let mut key = prev.clone();
                     key["frame"] = k["frame"].clone();
-                    for (from, to) in [("target", "target"), ("yaw", "yaw"), ("pitch", "pitch"), ("roll", "roll"), ("distance", "distance"), ("fov", "fov"), ("ortho_size", "orthoSize"), ("ease", "ease")] {
+                    for (from, to) in [("target", "target"), ("yaw", "yaw"), ("pitch", "pitch"), ("roll", "roll"), ("distance", "distance"), ("fov", "fov"), ("ortho_size", "orthoSize"), ("ease", "ease"), ("aperture", "aperture"), ("focus", "focus"), ("focus_distance", "focus")] {
                         if !k[from].is_null() {
                             key[to] = k[from].clone();
+                        }
+                    }
+                    // Depth of field (lens.rs): aperture >= 0, focus >= 0 (0 = the target).
+                    if let Some(p) = k["focus_on"].as_array().filter(|p| p.len() == 3) {
+                        let p = [0, 1, 2].map(|i| p[i].as_f64().unwrap_or(0.0));
+                        key["focus"] = json!(crate::lens::focus_on(&key, p)?);
+                    }
+                    for f in ["aperture", "focus"] {
+                        match key.get(f) {
+                            Some(v) if !v.is_null() && !v.as_f64().is_some_and(|x| x >= 0.0 && x.is_finite()) => return Err(format!("{f} at frame {} must be a number, 0 or more", key["frame"])),
+                            _ => {}
                         }
                     }
                     keys.retain(|x| x["frame"] != key["frame"]);
@@ -1172,6 +1186,7 @@ impl SceneTools<'_> {
                 let before = self.settings.string("cam.keys", "[]");
                 let after = Value::Array(keys).to_string();
                 self.settings.set("cam.keys", json!(after.clone()));
+                magic_prism::settings::forget_unkeyed_lens(self.settings);
                 self.editor.push_camera_keys(before, after);
                 if let Some(e) = a["end_frame"].as_i64() {
                     let before = self.settings.0.get("anim.end").cloned();
@@ -1229,7 +1244,7 @@ impl MirrorApp {
 
 /// The live camera as the tools give it (get_scene, get_view).
 pub fn live_camera(st: &magic_prism::settings::Snapshot) -> Value {
-    json!({ "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", -135.0), "pitch": st.num("cam.pitch", 30.0), "roll": st.num("cam.roll", 0.0), "distance": st.num("cam.distance", 100.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0) })
+    json!({ "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", -135.0), "pitch": st.num("cam.pitch", 30.0), "roll": st.num("cam.roll", 0.0), "distance": st.num("cam.distance", 100.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0), "aperture": magic_prism::settings::live_aperture(st), "focus_distance": magic_prism::settings::live_focus(st), "lens_from_keys": st.0.contains_key(magic_prism::settings::KEYED_APERTURE) || st.0.contains_key(magic_prism::settings::KEYED_FOCUS) })
 }
 
 /// A .vox path given to open_file or import_file, checked: a whole path to a .vox file that is
@@ -1703,7 +1718,10 @@ mod tests {
                     }
                     self.placed();
                 }
-                Undone::CameraKeys(t) => self.settings.set("cam.keys", json!(t)),
+                Undone::CameraKeys(t) => {
+                    self.settings.set("cam.keys", json!(t));
+                    magic_prism::settings::forget_unkeyed_lens(&mut self.settings);
+                }
                 Undone::Settings(values) => {
                     for (k, v) in values {
                         match v {
@@ -1932,6 +1950,48 @@ mod tests {
         b.undo();
         assert_eq!(b.camera_keys(), 0);
         assert_eq!(b.baker.file.models.len(), 1);
+    }
+
+    /// Depth of field on camera keys: aperture and focus_distance per key, focus_on converted to
+    /// the key camera's depth of that point, carried over only from keys in the same call, shown
+    /// by the live camera, and taken out again when undone.
+    #[test]
+    fn camera_keys_animate_aperture_and_focus() {
+        let mut b = Bench::new();
+        b.settings.set("cam.aperture", json!(0.5));
+        b.ok("set_camera_keyframes", json!({ "keyframes": [
+            { "frame": 0, "target": [0, 0, 0], "yaw": 0, "pitch": 0, "distance": 100, "aperture": 2, "focus_on": [70, 5, 3], "ease": "linear" },
+            { "frame": 10, "focus_distance": 130 },
+            { "frame": 20, "focus": 0 },
+        ] }));
+        let keys = camera_keys(&b.settings);
+        // Yaw 0, pitch 0: the camera is at x 100 looking down -X, so x 70 is 30 away.
+        assert_eq!((keys[0]["aperture"].as_f64(), keys[0]["focus"].as_f64()), (Some(2.0), Some(30.0)));
+        assert_eq!((keys[1]["aperture"].as_f64(), keys[1]["focus"].as_f64()), (Some(2.0), Some(130.0)), "carried over in the call");
+        assert_eq!(keys[2]["focus"].as_f64(), Some(0.0));
+        // The tool applied the keys at frame 0; get_view / get_scene's camera shows them.
+        let cam = live_camera(&b.settings);
+        assert_eq!((cam["aperture"].as_f64(), cam["focus_distance"].as_f64(), cam["lens_from_keys"].as_bool()), (Some(2.0), Some(30.0), Some(true)));
+        magic_prism::settings::apply_camera_keys(&mut b.settings, 5.0);
+        assert!((magic_prism::settings::frame(&b.settings, 0.0).camera.focus_distance - 80.0).abs() < 1e-9);
+        // The scene's own aperture is untouched (it's what keys without one use).
+        assert_eq!(b.settings.num("cam.aperture", 0.0), 0.5);
+        // A key added later without them doesn't take the camera's: it falls back to the scene's.
+        b.ok("set_camera_keyframes", json!({ "keyframes": [{ "frame": 40, "yaw": 90 }], "replace": false }));
+        assert!(camera_keys(&b.settings)[3].get("aperture").is_none());
+        // Bad values and a point behind the camera are refused.
+        assert!(b.run("set_camera_keyframes", json!({ "keyframes": [{ "frame": 0, "aperture": -1 }] })).is_err());
+        assert!(b.run("set_camera_keyframes", json!({ "keyframes": [{ "frame": 0, "yaw": 0, "pitch": 0, "distance": 50, "target": [0, 0, 0], "focus_on": [80, 0, 0] }] })).is_err());
+        // Undone back to no keys: the camera is back on the scene's own lens.
+        while b.camera_keys() > 0 {
+            b.undo();
+        }
+        assert!(!b.settings.0.contains_key(magic_prism::settings::KEYED_APERTURE) && !b.settings.0.contains_key(magic_prism::settings::KEYED_FOCUS));
+        assert_eq!(live_camera(&b.settings)["aperture"].as_f64(), Some(0.5));
+        // set_settings on a keyed lens says why the view doesn't change.
+        b.ok("set_camera_keyframes", json!({ "keyframes": [{ "frame": 0, "aperture": 1 }] }));
+        let said = b.ok("set_settings", json!({ "values": { "cam.aperture": 3 } }));
+        assert!(said.as_str().unwrap().contains("set_camera_keyframes"), "{said}");
     }
 
     /// Going back over a run of tool calls in one jump (the History panel's "Undo these

@@ -834,9 +834,10 @@ impl MirrorApp {
         let c = &lens.cam;
         let depth: f64 = (0..3).map(|i| (cell[i] as f64 + 0.5 - c.position[i]) * c.forward[i]).sum();
         let depth = (depth * 10.0).round() / 10.0;
-        self.settings.set("cam.focus", serde_json::json!(depth.max(0.1)));
+        // (The keyed focus while camera keys hold it: lens.rs.)
+        crate::lens::set_live(&mut self.settings, "cam.focus", depth.max(0.1));
         self.changed();
-        let note = if self.settings.num("cam.aperture", 0.0) > 0.0 { "" } else { " (turn Aperture up to see the blur)" };
+        let note = if magic_prism::settings::live_aperture(&self.settings) > 0.0 { "" } else { " (turn Aperture up to see the blur)" };
         self.say(format!("Focused on the voxel at {} {} {}: focus distance {depth}{note}", cell[0], cell[1], cell[2]));
     }
 

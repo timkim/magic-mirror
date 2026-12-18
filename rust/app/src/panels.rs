@@ -1309,8 +1309,11 @@ impl MirrorApp {
             // Depth of field.
             fit(ui, 130.0);
             ui.horizontal(|ui| {
-                changed |= scrub(ui, icons::APERTURE, "Aperture (depth of field; 0 = everything sharp)", "cam.aperture", 0.0, 0.02, 0.0..=10.0, s);
-                changed |= scrub(ui, icons::CIRCLE_HALF, "Focus distance (0 = the target)", "cam.focus", 0.0, 1.0, 0.0..=5000.0, s);
+                // While camera keys hold them, these show and change the keyed values (lens.rs).
+                let (ap, fo) = (magic_prism::settings::lens_key(s, "cam.aperture"), magic_prism::settings::lens_key(s, "cam.focus"));
+                let keyed = |tip: &str, k: &str| if k.starts_with("cam.keyed") { format!("{tip}; from the camera keys at this frame (press K to key a change)") } else { tip.to_string() };
+                changed |= scrub(ui, icons::APERTURE, &keyed("Aperture (depth of field; 0 = everything sharp)", ap), ap, 0.0, 0.02, 0.0..=10.0, s);
+                changed |= scrub(ui, icons::CIRCLE_HALF, &keyed("Focus distance (0 = the target; click a voxel in the Render view to focus there)", fo), fo, 0.0, 1.0, 0.0..=5000.0, s);
             });
         });
         if changed {

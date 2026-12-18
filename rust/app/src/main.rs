@@ -56,6 +56,7 @@ mod marquee;
 mod frames;
 mod reorder;
 mod watch;
+mod lens;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
