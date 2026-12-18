@@ -1,0 +1,217 @@
+{
+  "manifest_version": "0.3",
+  "name": "magic-mirror",
+  "display_name": "Magic Mirror",
+  "version": "0.19.1",
+  "description": "Let Claude see and change the scene open in Magic Mirror, the voxel editor and renderer.",
+  "long_description": "Connects Claude desktop to the Magic Mirror app running on this computer. Claude can read the open scene, build and edit voxel models, arrange and animate objects, set materials, lights and render settings, open and import .vox files, and render a preview to check its work. Everything Claude changes shows in Magic Mirror's History panel and can be undone there. Magic Mirror must be open, with \"Claude apps\" ticked in its History panel.",
+  "author": {
+    "name": "Tim Kim",
+    "url": "https://github.com/timkim"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/timkim/magic-mirror"
+  },
+  "license": "MIT",
+  "keywords": [
+    "voxel",
+    "magicavoxel",
+    "3d",
+    "render",
+    "magic mirror"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/index.js"
+      ],
+      "env": {}
+    }
+  },
+  "tools_generated": true,
+  "compatibility": {
+    "platforms": [
+      "win32",
+      "darwin",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=18.0.0"
+    }
+  },
+  "icon": "icon.png",
+  "tools": [
+    {
+      "name": "get_app_log",
+      "description": "For debugging: the app's state right now (version, GPU, file, view, frame, camera live and keyed, camera slots, selection, editing, Model and Render view sizes, output final and preview sizes, export state) and the last lines of its log (files opened and saved, exports with the camera they used, messages, errors; with verbose on also frame changes, camera moves, key edits and tool calls)."
+    },
+    {
+      "name": "report_bug",
+      "description": "File a bug report: writes a Markdown report with the title, what happened, what was expected and the steps, plus the app's state, the last log lines and a picture of the view, into the bug folder, and adds it to the bug list."
+    },
+    {
+      "name": "list_bugs",
+      "description": "The bug reports filed so far (the bug list: one line each with date, version, who filed it, title and whether it's ticked off as fixed) and the folder they're in."
+    },
+    {
+      "name": "get_scene",
+      "description": "Short summary of the open scene: counts, bounds, ground height, animation, layers, the top-level objects and groups, palette colours in use, unused palette slots, camera and current frame."
+    },
+    {
+      "name": "list_objects",
+      "description": "Objects and groups, one per line: id, name, model and size (or member count for groups), world bounds, layer, keyframe count, hidden."
+    },
+    {
+      "name": "get_object",
+      "description": "One object or group in detail: path of groups, position, rotation, keyframes, model and voxel count, or a group's first members."
+    },
+    {
+      "name": "get_model",
+      "description": "A model's size and voxels as [x, y, z, colour] in its own coordinates (capped at max_voxels)."
+    },
+    {
+      "name": "set_voxels",
+      "description": "Set individual voxels of a model: each entry is [x, y, z, colour] in model coordinates; colour 0 erases."
+    },
+    {
+      "name": "draw_shapes",
+      "description": "Draw shapes into a model (model coordinates, inclusive)."
+    },
+    {
+      "name": "add_model",
+      "description": "Add an empty model and an object placing it."
+    },
+    {
+      "name": "move_object",
+      "description": "Place an object at a position (relative to its parent; usually world)."
+    },
+    {
+      "name": "set_object",
+      "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15)."
+    },
+    {
+      "name": "list_assets",
+      "description": "The asset library open in the app's Library panel: the user's own folder of reusable .vox pieces, or the starter set when they have chosen it (SimCity-style pieces on a 16-voxel tile grid: terrain and road tiles 16×16, buildings on 16/32 lots, props such as trees, cars, street lights)."
+    },
+    {
+      "name": "place_asset",
+      "description": "Put a library asset in the scene, centred at position [x, y] with its base on the ground, or at [x, y, z] with its base at height z (e.g."
+    },
+    {
+      "name": "save_asset",
+      "description": "Save an object or group from the scene into the user's library folder so it can be placed again, in this or other scenes."
+    },
+    {
+      "name": "duplicate_object",
+      "description": "Copy an object or group (with its own copy of the voxels)."
+    },
+    {
+      "name": "delete_object",
+      "description": "Remove an object or group from the scene."
+    },
+    {
+      "name": "resize_model",
+      "description": "Change a model's box size (1-256 per axis)."
+    },
+    {
+      "name": "set_layer",
+      "description": "Rename a layer (0-15) or show/hide it with everything on it."
+    },
+    {
+      "name": "set_object_animation",
+      "description": "Give an object position keyframes, replacing its keys."
+    },
+    {
+      "name": "set_palette",
+      "description": "Set palette colours: [{index (1-255), hex \"#rrggbb\"}]."
+    },
+    {
+      "name": "set_material",
+      "description": "Set a palette index's material."
+    },
+    {
+      "name": "list_settings",
+      "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range."
+    },
+    {
+      "name": "set_settings",
+      "description": "Change settings by key, e.g."
+    },
+    {
+      "name": "set_lights",
+      "description": "Replace the scene's lights (Magic Mirror's Lights layer; saved next to the .vox, not inside it)."
+    },
+    {
+      "name": "set_camera_keyframes",
+      "description": "Animate the camera."
+    },
+    {
+      "name": "group_objects",
+      "description": "Put objects that sit in the same group (or the top level) into a new group, without moving them."
+    },
+    {
+      "name": "ungroup",
+      "description": "Take the objects out of a group (into the group's parent) and drop the group, keeping them where they are."
+    },
+    {
+      "name": "set_key_ease",
+      "description": "Change how existing keys move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (stays until the next key)."
+    },
+    {
+      "name": "set_frame",
+      "description": "Show an animation frame: 0 to the timeline's last frame (the timeline's length - 1, as get_scene's animation.last_frame); a frame beyond it shows the last frame."
+    },
+    {
+      "name": "render_preview",
+      "description": "Render the current view and return it as an image so you can check your work."
+    },
+    {
+      "name": "undo",
+      "description": "Undo the last steps (default 1)."
+    },
+    {
+      "name": "save_vox",
+      "description": "Save the scene to its .vox file (like Ctrl+S in the app)."
+    },
+    {
+      "name": "farm_status",
+      "description": "Progress of Magic Prism render farm jobs (frames done, frames rendering, average time per frame, video ready) and which worker PCs are online."
+    },
+    {
+      "name": "render_on_farm",
+      "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section)."
+    },
+    {
+      "name": "open_file",
+      "description": "Open a .vox file in the app, as File > Open does: it replaces the open scene, and the undo history starts again from it."
+    },
+    {
+      "name": "new_scene",
+      "description": "Start a new scene, as the app's New button does: one solid 40x40x40 model of palette colour 1 to carve and build in, not saved anywhere yet (save_vox then asks the user where to save it)."
+    },
+    {
+      "name": "import_file",
+      "description": "Bring the objects of another .vox file into the open scene as new objects (the file itself isn't changed)."
+    },
+    {
+      "name": "get_selection",
+      "description": "What the user is pointing at in the app: the selected objects or groups (id, name, world bounds [[min], [max]], layer; the first is the one last clicked), the open groups (outermost first; the selection is inside the innermost), the model whose voxels are being edited (object, model id, size) with the selected voxels' count and bounds in model and world coordinates, the current layer (where add_model, place_asset, import_file and pasting put new things) and the current frame."
+    },
+    {
+      "name": "select_objects",
+      "description": "Select objects or groups in the app, as clicking them does."
+    },
+    {
+      "name": "get_view",
+      "description": "Where the user is looking: which view is showing (model: the editing view; render: the path tracer), the live camera (target: the point it orbits and looks at; yaw, pitch and roll in degrees; distance in voxels; fov in degrees, or ortho_size when the projection is orthographic) and what the middle of the view points at: centre.voxel, the first voxel there (world cell), centre.object, the object or group a click there would select, and centre.place_point, the [x, y, z] where something put there would stand (on top of that voxel, or on the ground), in place_asset's and import_file's position convention."
+    },
+    {
+      "name": "set_current_layer",
+      "description": "Make a layer (0-15) the current one, as clicking its row on the timeline or in the Outliner does: add_model, place_asset, import_file and pasting put new things on it."
+    }
+  ]
+}

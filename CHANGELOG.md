@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.19.1
+
+- New: Claude desktop can use the app. Claude desktop cannot reach the app's local address
+  itself, so there are two ways in:
+  - a one-click install, `magic-mirror.mcpb` (built by `python3 connector/pack.py` from the new
+    `connector/` folder): a small script with no dependencies that Claude desktop runs and that
+    passes tool calls to the app;
+  - or an entry in Claude desktop's config that runs `magic-mirror.exe --claude-bridge`. History >
+    Connect Claude shows the entry with this PC's path filled in, with copy buttons.
+- Either way Claude desktop gets the tool list even when Magic Mirror is closed, and a tool call
+  made then answers "Magic Mirror isn't open" instead of failing.
+- Changed: a tool call may run for up to 10 minutes (it was 3).
+
 ## 0.19.0
 
 - Removed: the in-app assistant chat. Claude now works from outside the app (Claude desktop or

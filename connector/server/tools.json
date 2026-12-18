@@ -1,0 +1,1022 @@
+{
+ "version": "0.19.1",
+ "instructions": "Magic Mirror is open on the user's PC, showing one scene; these tools work on whatever scene is open in it, live. Every change you make is one step in the app's History panel, marked as made by Claude, and the user can step back through it (the undo tool does the same). Look before you change things (get_scene, list_objects). Don't save (save_vox) unless the user asks: the user saves.\n\nYou are working inside Magic Mirror, a MagicaVoxel-compatible voxel editor and path-traced renderer. The user sees the scene update live in the app on their PC.\n\n- Coordinates are integers and Z is up. A scene has models (voxel volumes, each up to 256 per axis) placed by objects (transforms). Several objects can share one model.\n- Voxel edits use the model's own coordinates: 0..size-1 on each axis. Colours are palette indices 1-255; colour 0 erases.\n- Start with get_scene, then list_objects (by group, or search by name) and get_object to find what you need; big scenes have thousands of objects. Use duplicate_object to repeat things (rows of houses, trees) instead of drawing them again. Use set_object to move, turn, hide or re-layer objects and resize_model to give a model more room. Use draw_shapes for anything bigger than a few voxels. Use set_voxels for detail.\n- To build something new, add_model with a size that fits it, then draw into it. add_model's position is the CENTRE of the model's box, not its base: the box fills world z from position z - floor(size z / 2) upwards, so position z = 0 puts half of it under z 0. The ground is the plane at get_scene's ground_height (fixed where it was when the scene was opened, 0 in a new scene, and saved with the scene; moving things doesn't move it). Anything below it is still shown and editable in the Model view, but the render (render_preview, Save image, Render animation, the farm) leaves it out: a model half below the ground is cut off at it. To stand a model on the ground give position z = ground_height + floor(size z / 2): a 10-high model on ground 0 goes at z 5. add_model's result gives the box's world_bounds and bottom_z to check. The same holds for move_object and keyframe positions (an object's position is its model's centre); place_asset is different (its z is the base).\n- Pick colours from the palette that get_scene describes, or set new ones in unused slots with set_palette (never recolour a slot the scene already uses unless asked).\n- Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys, the timeline's length and its last frame (one before the length: a length of 30 plays and renders frames 0-29). The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.\n- After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.\n- Every scene change is one undoable step. Keep replies short: say what you changed.\n- What the user is pointing at: get_selection (selected objects, the open group, the voxels selected in the model being edited, the current layer) and get_view (the camera, and centre.place_point: where something put 'here', in the middle of the view, would stand). Files on this PC: open_file and new_scene replace the open scene (never pass discard_unsaved without asking the user), and import_file brings another .vox's objects in. When you rewrite the open .vox on disk the app reloads it by itself unless the user has unsaved changes.\n\nWhen the user reports a problem (something looks wrong, didn't work, or seems broken):\n1. Call get_app_log first, before guessing. Report what the state and log actually show: quote the numbers and lines you rely on (sizes, frames, camera values, which slot, what was keyed). Never state a size, count or setting that you didn't read from a tool, and keep what you saw apart from what you think caused it ('The log shows\u2026' / 'My guess is\u2026').\n2. If the log doesn't cover it, say what's missing, turn the verbose log on (get_app_log with verbose true) and ask the user to do it again, then read the log again.\n3. Ask for what you can't see: what they clicked, in which view, what they expected.\n4. Offer to file it with report_bug (title, what happened, expected, steps, and your notes marked as guesses). It saves the state, the log and a picture of the view with the report. list_bugs shows the reports filed so far.",
+ "tools": [
+  {
+   "description": "For debugging: the app's state right now (version, GPU, file, view, frame, camera live and keyed, camera slots, selection, editing, Model and Render view sizes, output final and preview sizes, export state) and the last lines of its log (files opened and saved, exports with the camera they used, messages, errors; with verbose on also frame changes, camera moves, key edits and tool calls). Use it first when the user reports something wrong.",
+   "inputSchema": {
+    "properties": {
+     "lines": {
+      "description": "How many log lines (default 150)",
+      "type": "integer"
+     },
+     "verbose": {
+      "description": "Turn verbose logging on or off from now on",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "name": "get_app_log"
+  },
+  {
+   "description": "File a bug report: writes a Markdown report with the title, what happened, what was expected and the steps, plus the app's state, the last log lines and a picture of the view, into the bug folder, and adds it to the bug list. Use the user's words for what happened and expected; put your own reading of the state and log in notes, marked as a guess where it is one. Returns the report's path.",
+   "inputSchema": {
+    "properties": {
+     "expected": {
+      "type": "string"
+     },
+     "log_lines": {
+      "description": "Log lines to include (default 300)",
+      "type": "integer"
+     },
+     "notes": {
+      "description": "What the state and log show, and your guesses (marked)",
+      "type": "string"
+     },
+     "picture": {
+      "description": "Include a picture of the view (default true)",
+      "type": "boolean"
+     },
+     "steps": {
+      "description": "Steps to make it happen again, one per item",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "title": {
+      "description": "Short: what's wrong, e.g. 'Camera ignores keys after orbiting'",
+      "type": "string"
+     },
+     "what_happened": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "what_happened"
+    ],
+    "type": "object"
+   },
+   "name": "report_bug"
+  },
+  {
+   "description": "The bug reports filed so far (the bug list: one line each with date, version, who filed it, title and whether it's ticked off as fixed) and the folder they're in.",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "list_bugs"
+  },
+  {
+   "description": "Short summary of the open scene: counts, bounds, ground height, animation, layers, the top-level objects and groups, palette colours in use, unused palette slots, camera and current frame. Big scenes have thousands of objects: page through them with list_objects.",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_scene"
+  },
+  {
+   "description": "Objects and groups, one per line: id, name, model and size (or member count for groups), world bounds, layer, keyframe count, hidden. By default the top level; group lists one group's members; name searches the whole scene (case-insensitive substring). Paged: offset, limit (default 100, max 300).",
+   "inputSchema": {
+    "properties": {
+     "group": {
+      "description": "Group object id",
+      "type": "integer"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "offset": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_objects"
+  },
+  {
+   "description": "One object or group in detail: path of groups, position, rotation, keyframes, model and voxel count, or a group's first members.",
+   "inputSchema": {
+    "properties": {
+     "object_id": {
+      "description": "Object or group id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "get_object"
+  },
+  {
+   "description": "A model's size and voxels as [x, y, z, colour] in its own coordinates (capped at max_voxels).",
+   "inputSchema": {
+    "properties": {
+     "max_voxels": {
+      "description": "Default 5000, at most 50000",
+      "type": "integer"
+     },
+     "model_id": {
+      "description": "Model id from get_scene",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "model_id"
+    ],
+    "type": "object"
+   },
+   "name": "get_model"
+  },
+  {
+   "description": "Set individual voxels of a model: each entry is [x, y, z, colour] in model coordinates; colour 0 erases.",
+   "inputSchema": {
+    "properties": {
+     "model_id": {
+      "description": "Model id",
+      "type": "integer"
+     },
+     "voxels": {
+      "items": {
+       "items": {
+        "type": "integer"
+       },
+       "maxItems": 4,
+       "minItems": 4,
+       "type": "array"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "model_id",
+     "voxels"
+    ],
+    "type": "object"
+   },
+   "name": "set_voxels"
+  },
+  {
+   "description": "Draw shapes into a model (model coordinates, inclusive). Shapes: box {from, to}; sphere {center, radius}; cylinder {center (bottom centre), radius, height} standing on Z; line {from, to, radius?}. mode: 'set' overwrites (default), 'add' only fills empty cells, 'paint' only recolours filled cells, 'erase' removes. hollow: true keeps only the outer shell (box, sphere, cylinder).",
+   "inputSchema": {
+    "properties": {
+     "model_id": {
+      "description": "Model id",
+      "type": "integer"
+     },
+     "shapes": {
+      "items": {
+       "properties": {
+        "center": {
+         "description": "sphere centre, or cylinder bottom centre",
+         "items": {
+          "type": "number"
+         },
+         "maxItems": 3,
+         "minItems": 3,
+         "type": "array"
+        },
+        "color": {
+         "description": "Palette index 1-255 (ignored for erase)",
+         "type": "integer"
+        },
+        "from": {
+         "description": "box/line start",
+         "items": {
+          "type": "number"
+         },
+         "maxItems": 3,
+         "minItems": 3,
+         "type": "array"
+        },
+        "height": {
+         "type": "integer"
+        },
+        "hollow": {
+         "type": "boolean"
+        },
+        "mode": {
+         "enum": [
+          "set",
+          "add",
+          "paint",
+          "erase"
+         ],
+         "type": "string"
+        },
+        "radius": {
+         "type": "number"
+        },
+        "shape": {
+         "enum": [
+          "box",
+          "sphere",
+          "cylinder",
+          "line"
+         ],
+         "type": "string"
+        },
+        "to": {
+         "description": "box/line end",
+         "items": {
+          "type": "number"
+         },
+         "maxItems": 3,
+         "minItems": 3,
+         "type": "array"
+        }
+       },
+       "required": [
+        "shape"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "model_id",
+     "shapes"
+    ],
+    "type": "object"
+   },
+   "name": "draw_shapes"
+  },
+  {
+   "description": "Add an empty model and an object placing it. position is the world position of the CENTRE of the model's box (not its base): the box fills z from position z - floor(size z / 2) to that plus size z - 1, and likewise in x and y. To stand it on the ground use position z = ground_height (from get_scene) + floor(size z / 2), e.g. size z 10 on ground 0: z = 5. Returns model_id, object_id, the box's world_bounds [[min], [max]], its bottom_z and the ground_height. It goes on the current layer (the layer row the user last clicked on the timeline or in the Outliner) when there is one, and the result then gives that layer (with a note if it is hidden or locked); otherwise on layer 0.",
+   "inputSchema": {
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "position": {
+      "description": "World position of the centre of the model's box; for a model standing on the ground z = ground_height + floor(size z / 2)",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+     },
+     "size": {
+      "description": "Size in voxels (1-256 each)",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+     }
+    },
+    "required": [
+     "name",
+     "size",
+     "position"
+    ],
+    "type": "object"
+   },
+   "name": "add_model"
+  },
+  {
+   "description": "Place an object at a position (relative to its parent; usually world). Removes its animation keyframes. rotation_z: 0, 90, 180 or 270 degrees.",
+   "inputSchema": {
+    "properties": {
+     "object_id": {
+      "description": "Object id from get_scene",
+      "type": "integer"
+     },
+     "position": {
+      "description": "Position",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+     },
+     "rotation_z": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "object_id",
+     "position"
+    ],
+    "type": "object"
+   },
+   "name": "move_object"
+  },
+  {
+   "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15).",
+   "inputSchema": {
+    "properties": {
+     "hidden": {
+      "type": "boolean"
+     },
+     "layer": {
+      "type": "integer"
+     },
+     "move_by": {
+      "description": "Voxels to move by",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+     },
+     "name": {
+      "type": "string"
+     },
+     "object_id": {
+      "description": "Object id",
+      "type": "integer"
+     },
+     "rotate": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "set_object"
+  },
+  {
+   "description": "The asset library open in the app's Library panel: the user's own folder of reusable .vox pieces, or the starter set when they have chosen it (SimCity-style pieces on a 16-voxel tile grid: terrain and road tiles 16\u00d716, buildings on 16/32 lots, props such as trees, cars, street lights). Optional category or search text. Place pieces from it only when the user asks for them.",
+   "inputSchema": {
+    "properties": {
+     "category": {
+      "type": "string"
+     },
+     "search": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_assets"
+  },
+  {
+   "description": "Put a library asset in the scene, centred at position [x, y] with its base on the ground, or at [x, y, z] with its base at height z (e.g. on a rooftop). rotate: quarter turns about Z. Its colours are added to free palette slots if they differ. It goes on the current layer (the layer row the user last clicked) when there is one. Returns the new object_id.",
+   "inputSchema": {
+    "properties": {
+     "asset_id": {
+      "type": "string"
+     },
+     "position": {
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 2,
+      "type": "array"
+     },
+     "rotate": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "asset_id",
+     "position"
+    ],
+    "type": "object"
+   },
+   "name": "place_asset"
+  },
+  {
+   "description": "Save an object or group from the scene into the user's library folder so it can be placed again, in this or other scenes. category defaults to My assets.",
+   "inputSchema": {
+    "properties": {
+     "category": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "object_id": {
+      "description": "Object or group id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "object_id",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "save_asset"
+  },
+  {
+   "description": "Copy an object or group (with its own copy of the voxels). offset [dx,dy,dz] places the copy; default is just beside the original. Returns the new object_id.",
+   "inputSchema": {
+    "properties": {
+     "object_id": {
+      "description": "Object or group id",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "Where the copy goes, relative to the original",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "duplicate_object"
+  },
+  {
+   "description": "Remove an object or group from the scene.",
+   "inputSchema": {
+    "properties": {
+     "object_id": {
+      "description": "Object or group id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "object_id"
+    ],
+    "type": "object"
+   },
+   "name": "delete_object"
+  },
+  {
+   "description": "Change a model's box size (1-256 per axis). offset shifts the existing voxels inside the new box, e.g. size +4 in Z with offset [0,0,4] adds room underneath. Voxels outside the new box are cut. Objects using the model stay where they are.",
+   "inputSchema": {
+    "properties": {
+     "model_id": {
+      "description": "Model id",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "Shift of existing voxels (default 0,0,0)",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+     },
+     "size": {
+      "description": "New size",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+     }
+    },
+    "required": [
+     "model_id",
+     "size"
+    ],
+    "type": "object"
+   },
+   "name": "resize_model"
+  },
+  {
+   "description": "Rename a layer (0-15) or show/hide it with everything on it.",
+   "inputSchema": {
+    "properties": {
+     "hidden": {
+      "type": "boolean"
+     },
+     "layer_id": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "layer_id"
+    ],
+    "type": "object"
+   },
+   "name": "set_layer"
+  },
+  {
+   "description": "Give an object position keyframes, replacing its keys. rotation_z per key: 0/90/180/270. ease per key: how it moves to the next key (linear default; saved for MagicaVoxel as a key every frame).",
+   "inputSchema": {
+    "properties": {
+     "keyframes": {
+      "items": {
+       "properties": {
+        "ease": {
+         "enum": [
+          "linear",
+          "smooth",
+          "in",
+          "out",
+          "hold"
+         ],
+         "type": "string"
+        },
+        "frame": {
+         "type": "integer"
+        },
+        "position": {
+         "description": "Position",
+         "items": {
+          "type": "number"
+         },
+         "maxItems": 3,
+         "minItems": 3,
+         "type": "array"
+        },
+        "rotation_z": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "frame",
+        "position"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "object_id": {
+      "description": "Object id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "object_id",
+     "keyframes"
+    ],
+    "type": "object"
+   },
+   "name": "set_object_animation"
+  },
+  {
+   "description": "Set palette colours: [{index (1-255), hex \"#rrggbb\"}].",
+   "inputSchema": {
+    "properties": {
+     "colors": {
+      "items": {
+       "properties": {
+        "hex": {
+         "type": "string"
+        },
+        "index": {
+         "type": "integer"
+        }
+       },
+       "required": [
+        "index",
+        "hex"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "colors"
+    ],
+    "type": "object"
+   },
+   "name": "set_palette"
+  },
+  {
+   "description": "Set a palette index's material. type: diffuse, metal, glass, emit, blend, media. properties (0-1 unless noted): metal: metal, rough, sp (specular); glass: trans, rough, ri (refractive index 1-3), d (absorption); emit: emit, flux (0-4); blend: trans, rough, metal, ri, d; media: d (density), g.",
+   "inputSchema": {
+    "properties": {
+     "index": {
+      "description": "Palette index 1-255",
+      "type": "integer"
+     },
+     "properties": {
+      "additionalProperties": {
+       "type": "number"
+      },
+      "type": "object"
+     },
+     "type": {
+      "enum": [
+       "diffuse",
+       "metal",
+       "glass",
+       "emit",
+       "blend",
+       "media"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "index",
+     "type"
+    ],
+    "type": "object"
+   },
+   "name": "set_material"
+  },
+  {
+   "description": "Every render setting (camera, sun, sky, fog, ground, sampling, output, image, animation) with its key, current value and range. Optional group filter, e.g. \"cam\".",
+   "inputSchema": {
+    "properties": {
+     "group": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_settings"
+  },
+  {
+   "description": "Change settings by key, e.g. {\"cam.yaw\": 30, \"sun.pitch\": 15, \"sky.mode\": \"atmosphere\"}. Colours are [r, g, b] in 0-1. post.exposure is MagicaVoxel's exposure (1 = as rendered, 2 = twice as bright). out.resolution is a preset or any \"WIDTHxHEIGHT\", e.g. \"1500x1000\".",
+   "inputSchema": {
+    "properties": {
+     "values": {
+      "type": "object"
+     }
+    },
+    "required": [
+     "values"
+    ],
+    "type": "object"
+   },
+   "name": "set_settings"
+  },
+  {
+   "description": "Replace the scene's lights (Magic Mirror's Lights layer; saved next to the .vox, not inside it). They have no body and only show in the Render view. Each light: name, kind (point, sphere, spot, directional, area), on, position [x,y,z] (world voxels), yaw / pitch / roll in degrees (pitch 90 = shining straight down; roll only matters for area lights), color [r,g,b] 0-1, intensity (point/sphere/spot: brightness on a surface 30 voxels away; area: the same for a 10 x 10 light; directional: like the sun's), radius (sphere radius, or a directional light's size in degrees), cone (spot's full angle) and softness (0-1, how much of the cone fades), size [w,h] (area). Leave out what you don't need. aim_at [x,y,z] on a light points it there. keys animates properties: {property: [{frame, value: [numbers], ease?}]} where property is on [0 or 1], position [x,y,z], rotation [yaw,pitch,roll], intensity [v], color [r,g,b], radius [v], cone [deg], softness [v] or size [w,h]; ease is linear (default), smooth, in, out or hold. A keyed property ignores its plain field. layer_on switches the whole layer. Returns the lights as stored.",
+   "inputSchema": {
+    "properties": {
+     "layer_on": {
+      "type": "boolean"
+     },
+     "lights": {
+      "items": {
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "name": "set_lights"
+  },
+  {
+   "description": "Animate the camera. Each key: frame plus any of target [x,y,z] (orbit centre), yaw, pitch, distance, fov, ortho_size, ease (how it moves from this key to the next: \"smooth\" default, \"linear\", \"in\", \"out\" or \"hold\"). Missing values carry over from the previous key (or the current camera). Yaw is in degrees and not wrapped: yaw 0 at frame 0 to 360 at frame 119 with ease linear is one full orbit. Replaces all camera keys unless replace is false; an empty list removes them. end_frame sets the timeline's length in frames: frames 0 to end_frame - 1 play and render, so for a loop whose last key (at end_frame) repeats frame 0, give end_frame that key's frame.",
+   "inputSchema": {
+    "properties": {
+     "end_frame": {
+      "type": "integer"
+     },
+     "keyframes": {
+      "items": {
+       "properties": {
+        "distance": {
+         "type": "number"
+        },
+        "ease": {
+         "enum": [
+          "linear",
+          "smooth",
+          "in",
+          "out",
+          "hold"
+         ],
+         "type": "string"
+        },
+        "fov": {
+         "type": "number"
+        },
+        "frame": {
+         "type": "integer"
+        },
+        "ortho_size": {
+         "type": "number"
+        },
+        "pitch": {
+         "type": "number"
+        },
+        "roll": {
+         "description": "Tilt in degrees, positive counter-clockwise (as MagicaVoxel)",
+         "type": "number"
+        },
+        "target": {
+         "description": "Point the camera orbits and looks at",
+         "items": {
+          "type": "number"
+         },
+         "maxItems": 3,
+         "minItems": 3,
+         "type": "array"
+        },
+        "yaw": {
+         "type": "number"
+        }
+       },
+       "required": [
+        "frame"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "replace": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "keyframes"
+    ],
+    "type": "object"
+   },
+   "name": "set_camera_keyframes"
+  },
+  {
+   "description": "Put objects that sit in the same group (or the top level) into a new group, without moving them. Returns the new group's id.",
+   "inputSchema": {
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "object_ids": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "object_ids"
+    ],
+    "type": "object"
+   },
+   "name": "group_objects"
+  },
+  {
+   "description": "Take the objects out of a group (into the group's parent) and drop the group, keeping them where they are. A group's own keys are merged into its objects' keys.",
+   "inputSchema": {
+    "properties": {
+     "group_id": {
+      "description": "Group id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "group_id"
+    ],
+    "type": "object"
+   },
+   "name": "ungroup"
+  },
+  {
+   "description": "Change how existing keys move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (stays until the next key). target is \"camera\" or an object id; frames lists the keys to change (all keys when left out).",
+   "inputSchema": {
+    "properties": {
+     "ease": {
+      "enum": [
+       "linear",
+       "smooth",
+       "in",
+       "out",
+       "hold"
+      ],
+      "type": "string"
+     },
+     "frames": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     },
+     "target": {
+      "description": "\"camera\" or an object id"
+     }
+    },
+    "required": [
+     "target",
+     "ease"
+    ],
+    "type": "object"
+   },
+   "name": "set_key_ease"
+  },
+  {
+   "description": "Show an animation frame: 0 to the timeline's last frame (the timeline's length - 1, as get_scene's animation.last_frame); a frame beyond it shows the last frame.",
+   "inputSchema": {
+    "properties": {
+     "frame": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "frame"
+    ],
+    "type": "object"
+   },
+   "name": "set_frame"
+  },
+  {
+   "description": "Render the current view and return it as an image so you can check your work. samples default 32, max_size default 640 px.",
+   "inputSchema": {
+    "properties": {
+     "max_size": {
+      "maximum": 1600,
+      "type": "integer"
+     },
+     "samples": {
+      "maximum": 1024,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "render_preview"
+  },
+  {
+   "description": "Undo the last steps (default 1).",
+   "inputSchema": {
+    "properties": {
+     "steps": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "undo"
+  },
+  {
+   "description": "Save the scene to its .vox file (like Ctrl+S in the app).",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "save_vox"
+  },
+  {
+   "description": "Progress of Magic Prism render farm jobs (frames done, frames rendering, average time per frame, video ready) and which worker PCs are online.",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "farm_status"
+  },
+  {
+   "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation (frames 0 to the timeline's last frame, one before its length: frames count from 0, so a length of 30 is frames 0-29; last_frame goes no further), 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.",
+   "inputSchema": {
+    "properties": {
+     "first_frame": {
+      "type": "integer"
+     },
+     "last_frame": {
+      "type": "integer"
+     },
+     "samples": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "render_on_farm"
+  },
+  {
+   "description": "Open a .vox file in the app, as File > Open does: it replaces the open scene, and the undo history starts again from it. path is the file's full path on this PC. If the open scene has unsaved changes the call is refused and nothing changes, unless save_first is true (the open scene is saved over its own file first) or discard_unsaved is true (its changes are thrown away). Never pass discard_unsaved without asking the user first, and say which changes would be lost (the refusal lists them). Returns the same summary as get_scene. The app also reloads the open file by itself when you rewrite it on disk (unless the user has unsaved changes), so you don't need this after writing the file that is already open.",
+   "inputSchema": {
+    "properties": {
+     "discard_unsaved": {
+      "description": "Throw the open scene's unsaved changes away. Only after the user has said so.",
+      "type": "boolean"
+     },
+     "path": {
+      "description": "Full path of a .vox file, e.g. C:\\Users\\me\\scenes\\pond.vox",
+      "type": "string"
+     },
+     "save_first": {
+      "description": "Save the open scene's unsaved changes over its file first",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "open_file"
+  },
+  {
+   "description": "Start a new scene, as the app's New button does: one solid 40x40x40 model of palette colour 1 to carve and build in, not saved anywhere yet (save_vox then asks the user where to save it). A fresh undo history. The same rule as open_file for unsaved changes in the open scene: refused unless save_first or discard_unsaved (ask the user before discarding). Returns the same summary as get_scene.",
+   "inputSchema": {
+    "properties": {
+     "discard_unsaved": {
+      "description": "Only after the user has said so",
+      "type": "boolean"
+     },
+     "save_first": {
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "name": "new_scene"
+  },
+  {
+   "description": "Bring the objects of another .vox file into the open scene as new objects (the file itself isn't changed). One undo step, colours included. position: [x, y] centres it on x, y with its lowest voxels on the ground (get_scene's ground_height); [x, y, z] puts its lowest voxels at height z; both as place_asset. Leave position out to keep the places the objects have in their own file. as_group: put the file's objects into one new group (named after the file, or name); default true when the file has more than one object. name: the new object's or group's name. layer: 0-15; default the current layer (get_selection's current_layer); with none, the objects keep the layers they have in their file. Colours: a colour (with its material) that the scene's palette already has is reused; the others go into palette slots no voxel uses; when the palette has no free slots left, they use the nearest existing colour and the result warns. Keyframes and flipbook frames come along, moved with the objects. Returns the new object ids (one group, or the objects), their world bounds, the layer and what happened to each colour (from -> to).",
+   "inputSchema": {
+    "properties": {
+     "as_group": {
+      "type": "boolean"
+     },
+     "layer": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "path": {
+      "description": "Full path of the .vox file to bring in",
+      "type": "string"
+     },
+     "position": {
+      "description": "[x, y] on the ground or [x, y, z] base height; leave out to keep the file's own positions",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 3,
+      "minItems": 2,
+      "type": "array"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "import_file"
+  },
+  {
+   "description": "What the user is pointing at in the app: the selected objects or groups (id, name, world bounds [[min], [max]], layer; the first is the one last clicked), the open groups (outermost first; the selection is inside the innermost), the model whose voxels are being edited (object, model id, size) with the selected voxels' count and bounds in model and world coordinates, the current layer (where add_model, place_asset, import_file and pasting put new things) and the current frame. Read-only.",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_selection"
+  },
+  {
+   "description": "Select objects or groups in the app, as clicking them does. object_ids must all sit in the same group (or all at the top level): that group is opened. An empty list selects nothing. Stops editing a model's voxels if one is open. Objects on locked layers can't be selected. frame_in_view: true turns the camera to frame them. Changes no objects or voxels; like a click, the new selection is a step in the undo history. Returns what get_selection returns.",
+   "inputSchema": {
+    "properties": {
+     "frame_in_view": {
+      "type": "boolean"
+     },
+     "object_ids": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "object_ids"
+    ],
+    "type": "object"
+   },
+   "name": "select_objects"
+  },
+  {
+   "description": "Where the user is looking: which view is showing (model: the editing view; render: the path tracer), the live camera (target: the point it orbits and looks at; yaw, pitch and roll in degrees; distance in voxels; fov in degrees, or ortho_size when the projection is orthographic) and what the middle of the view points at: centre.voxel, the first voxel there (world cell), centre.object, the object or group a click there would select, and centre.place_point, the [x, y, z] where something put there would stand (on top of that voxel, or on the ground), in place_asset's and import_file's position convention. Use it for 'put it here' or 'what am I looking at'. Camera keys and slots are in get_scene and get_app_log. Read-only.",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "get_view"
+  },
+  {
+   "description": "Make a layer (0-15) the current one, as clicking its row on the timeline or in the Outliner does: add_model, place_asset, import_file and pasting put new things on it. layer_id null (or left out) clears it: new things then go on layer 0 (assets and imports keep their own). It closes an open group, as the click does. Not an undo step.",
+   "inputSchema": {
+    "properties": {
+     "layer_id": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "set_current_layer"
+  }
+ ]
+}
