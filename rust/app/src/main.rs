@@ -3,6 +3,7 @@
 //! web app, drawn with egui on the window's own wgpu device.
 //!
 //!   magic-mirror [scene.vox] [--render]
+//!   magic-mirror --claude-bridge   (started by Claude desktop: see bridge.rs)
 //!
 //! Scenes load on a background thread, so the window never freezes while a big file is parsed
 //! and baked. The render farm is built in: send the open scene to a coordinator, or join one
@@ -31,6 +32,7 @@ mod prefs;
 mod schema;
 mod scene_info;
 mod connect;
+mod bridge;
 mod history;
 mod theme;
 mod timeline;
@@ -64,6 +66,12 @@ use std::sync::Arc;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Claude desktop's way in (bridge.rs): MCP over stdin and stdout, passed on to the app's
+    // server. First, before any window or GPU work.
+    if args.first().map(String::as_str) == Some(bridge::FLAG) {
+        bridge::main();
+        return Ok(());
+    }
     // Command-line tools for building the asset library (no window).
     if args.first().map(String::as_str) == Some("--assets") {
         if let Err(e) = assets::run(&args[1..]) {

@@ -212,6 +212,41 @@ pub struct HistoryPanel {
     scroll_to: Option<f32>,
 }
 
+/// Connect Claude's Claude desktop part: the entry for claude_desktop_config.json, which starts
+/// this executable as the bridge (bridge.rs), and how to put it there.
+fn desktop_setup(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    ui.label(theme::dim("Claude desktop"));
+    let Ok(exe) = std::env::current_exe() else {
+        ui.label(theme::dim("Couldn't tell where this app is, so there's no setup to copy."));
+        return;
+    };
+    for step in [
+        "1. In Claude desktop open Settings > Developer > Edit Config.",
+        "2. Copy entry and paste it inside \"mcpServers\" (put a comma between it and any server already there). If the file is empty, Copy all and paste that instead.",
+        "3. Quit Claude desktop completely (also from the tray) and start it again.",
+    ] {
+        ui.add(egui::Label::new(theme::dim(step)).wrap());
+    }
+    let all = crate::bridge::desktop_config(&exe);
+    let entry = crate::bridge::desktop_config_entry(&exe);
+    let hover = "It starts this magic-mirror.exe. If you move the app or build it to another folder, copy this again and replace the entry.";
+    ui.horizontal(|ui| {
+        if ui.small_button(format!("{} Copy entry", icons::COPY)).on_hover_text(hover).clicked() {
+            ui.ctx().copy_text(entry.clone());
+        }
+        if ui.small_button(format!("{} Copy all", icons::COPY)).on_hover_text(hover).clicked() {
+            ui.ctx().copy_text(all.clone());
+        }
+        if let Some(dir) = crate::bridge::desktop_config_dir() {
+            if ui.small_button("Open the config folder").on_hover_text(dir.display().to_string()).clicked() {
+                crate::farm::reveal(&dir);
+            }
+        }
+    });
+    ui.add(egui::Label::new(RichText::new(&all).monospace().small()).wrap()).on_hover_text(hover);
+}
+
 impl HistoryPanel {
     fn refresh(&mut self, ed: &crate::edit::Editor) {
         let (origin, dropped, saved, generation) = ed.history_head();
@@ -290,7 +325,7 @@ impl HistoryPanel {
                     ui.add(egui::Label::new(RichText::new(&text).monospace().small()).truncate()).on_hover_text(&text);
                 });
             }
-            ui.label(theme::dim("In Claude desktop, add a local connector with this address."));
+            desktop_setup(ui);
         });
         ui.separator();
 

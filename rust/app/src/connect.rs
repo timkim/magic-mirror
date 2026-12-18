@@ -44,6 +44,27 @@ pub fn instructions() -> String {
     )
 }
 
+/// The answer to a Claude app's `initialize` (its `params`): the protocol version it asked for,
+/// tools only, and the instructions. The stdio bridge (bridge.rs) answers with the same.
+pub fn initialize_result(params: &Value) -> Value {
+    json!({
+        "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+        "capabilities": { "tools": { "listChanged": false } },
+        "serverInfo": { "name": "magic-mirror", "title": "Magic Mirror", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": instructions(),
+    })
+}
+
+/// How long a tool call may take on the app's side before the server stops waiting (big scenes:
+/// open_file, import_file, render_preview).
+pub const CALL_WAIT: Duration = Duration::from_secs(600);
+
+/// The header the stdio bridge sends: with it, a session id this server didn't issue (one from
+/// before the app was restarted) gets 404, as MCP says, so the bridge connects again before its
+/// call runs and the call is still shown as made by its Claude app. Without it (Claude Code)
+/// such requests are served as before.
+pub const BRIDGE_HEADER: &str = "X-Magic-Mirror-Bridge";
+
 /// A tool call from a Claude app, waiting for the UI thread to run it.
 pub struct ToolCall {
     pub name: String,
@@ -97,12 +118,7 @@ fn rpc(msg: &Value, calls: &Sender<ToolCall>, ctx: &Option<egui::Context>, clien
     let reply = |result: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     let err = |code: i32, m: String| Some(json!({ "jsonrpc": "2.0", "id": id.clone().unwrap_or(Value::Null), "error": { "code": code, "message": m } }));
     match msg["method"].as_str().unwrap_or("") {
-        "initialize" => reply(json!({
-            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-            "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "magic-mirror", "title": "Magic Mirror", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": instructions(),
-        })),
+        "initialize" => reply(initialize_result(&msg["params"])),
         "ping" => reply(json!({})),
         "tools/list" => reply(json!({ "tools": tools::defs() })),
         "tools/call" => {
@@ -117,9 +133,9 @@ fn rpc(msg: &Value, calls: &Sender<ToolCall>, ctx: &Option<egui::Context>, clien
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
-            match rx.recv_timeout(Duration::from_secs(180)) {
+            match rx.recv_timeout(CALL_WAIT) {
                 Ok(v) => reply(v),
-                Err(_) => reply(tools::error(format!("Magic Mirror didn't answer {name} within 3 minutes."))),
+                Err(_) => reply(tools::error(format!("Magic Mirror didn't answer {name} within {} minutes.", CALL_WAIT.as_secs() / 60))),
             }
         }
         _ if id.is_none() || id == Some(Value::Null) => None,
@@ -152,6 +168,7 @@ fn serve(server: Arc<tiny_http::Server>, calls: Sender<ToolCall>, ctx: Option<eg
                 return;
             }
             let session = req.headers().iter().find(|h| h.field.equiv("Mcp-Session-Id")).map(|h| h.value.as_str().to_string());
+            let strict = req.headers().iter().any(|h| h.field.equiv(BRIDGE_HEADER));
             let mut body = String::new();
             let _ = req.as_reader().take(64 << 20).read_to_string(&mut body);
             let parsed: Value = match serde_json::from_str(&body) {
@@ -167,7 +184,12 @@ fn serve(server: Arc<tiny_http::Server>, calls: Sender<ToolCall>, ctx: Option<eg
             };
             // A new connection gets a session, which says who it is on its later requests.
             let mut new_session = None;
-            if let Some(init) = msgs.iter().find(|m| m["method"] == "initialize") {
+            let init = msgs.iter().find(|m| m["method"] == "initialize");
+            if strict && init.is_none() && session.as_ref().is_some_and(|s| !clients.lock().unwrap().contains_key(s)) {
+                let _ = req.respond(tiny_http::Response::from_string(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32001, "message": "Session not found" } }).to_string()).with_status_code(404).with_header(header("Content-Type", "application/json")));
+                return;
+            }
+            if let Some(init) = init {
                 let id = session_id();
                 clients.lock().unwrap().insert(id.clone(), client_name(init).unwrap_or_default());
                 new_session = Some(id);
@@ -438,7 +460,20 @@ impl crate::app::MirrorApp {
 }
 
 #[cfg(test)]
-mod tests {
+impl Connect {
+    /// The calls the server passes on, for a test's stand-in for the app.
+    pub fn take_calls(&mut self) -> Receiver<ToolCall> {
+        std::mem::replace(&mut self.calls, channel().1)
+    }
+
+    /// Pass calls on to where `other`'s go (a test's app opened again).
+    pub fn set_calls_from(&mut self, other: &Connect) {
+        self.tx = other.tx.clone();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
 
     /// The summaries the web app showed (src/assistant/client.ts), and the native-only tools'.
@@ -547,10 +582,10 @@ mod tests {
     }
 
     /// The tests that listen at the fixed address take turns.
-    static PORT_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static PORT_LOCK: Mutex<()> = Mutex::new(());
 
     /// Bind the port, retrying while a server just switched off is still letting go of it.
-    fn start(c: &mut Connect) {
+    pub(crate) fn start(c: &mut Connect) {
         for _ in 0..50 {
             c.set_enabled(true);
             if c.state == Serving::On(PORT) {
