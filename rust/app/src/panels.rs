@@ -212,6 +212,7 @@ impl MirrorApp {
                     ui.close();
                 }
             }
+            self.reload_pref_ui(ui);
         })
         .response
         .on_hover_text("Recent files");

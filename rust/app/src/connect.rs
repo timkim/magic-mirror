@@ -296,6 +296,13 @@ pub fn label(name: &str) -> String {
         "list_assets" => "Browsed the library",
         "place_asset" => "Placed an asset",
         "save_asset" => "Saved to library",
+        "open_file" => "Opened a file",
+        "new_scene" => "New scene",
+        "import_file" => "Imported a file",
+        "get_selection" => "Read the selection",
+        "select_objects" => "Selected objects",
+        "get_view" => "Looked at the view",
+        "set_current_layer" => "Set the current layer",
         other => return other.replace('_', " "),
     }
     .to_string()

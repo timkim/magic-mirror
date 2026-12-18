@@ -214,6 +214,8 @@ pub struct MirrorApp {
     pub outl: crate::outliner::View,
     /// The History panel (history.rs): view state only.
     pub history: crate::history::HistoryPanel,
+    /// Watching the open file for changes made by other programs (watch.rs).
+    pub watch: crate::watch::Watch,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -321,6 +323,7 @@ impl MirrorApp {
             was_unsaved: false,
             outl: Default::default(),
             history: Default::default(),
+            watch: Default::default(),
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply();
@@ -396,6 +399,23 @@ impl MirrorApp {
         });
         self.loading = Some(Loading { path, rx, started: Instant::now(), untitled: false });
         self.error = None;
+    }
+
+    /// Open a scene from bytes already read, now, on this thread, as File > Open does once the
+    /// unsaved changes are settled (the caller settles them): a fresh undo history. The tools'
+    /// open_file and new_scene, and the reload of a file changed on disk (watch.rs), come here.
+    /// Bytes that aren't a scene change nothing.
+    pub(crate) fn open_loaded(&mut self, path: PathBuf, bytes: Vec<u8>, untitled: bool) -> Result<(), String> {
+        let d = load_bytes(bytes)?;
+        let (tx, rx) = channel();
+        let _ = tx.send(Ok(d));
+        self.loading = Some(Loading { path, rx, started: Instant::now(), untitled });
+        self.error = None;
+        self.finish_loading();
+        match &self.error {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        }
     }
 
     /// New scene (Ctrl+N): one solid model (filled with the palette's first colour) to build in,
@@ -1921,6 +1941,7 @@ impl eframe::App for MirrorApp {
         self.clips.begin_frame();
         self.measure();
         self.finish_loading();
+        self.watch_tick(ui.ctx());
         self.finish_hdr();
         self.sync_ground();
         let ctx = ui.ctx().clone();
@@ -1949,6 +1970,7 @@ impl eframe::App for MirrorApp {
         let side = egui::Frame::new().fill(theme::BENCH).inner_margin(egui::Margin::same(14)).stroke(egui::Stroke::new(1.0, theme::RULE));
         egui::Panel::top("toolbar").exact_size(44.0).frame(bar).show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").exact_size(30.0).frame(bar).show(ui, |ui| self.status_bar(ui));
+        self.disk_notice(ui);
         let mut open = !self.folded.left;
         egui::Panel::left("palette").default_size(250.0).size_range(190.0..=460.0).frame(side).show_collapsible(ui, &mut open, |ui| crate::column_fit::within(ui, |ui| self.left_column(ui)));
         let mut open = !self.folded.tools;

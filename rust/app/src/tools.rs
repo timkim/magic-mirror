@@ -22,6 +22,7 @@ pub const GUIDE: &str = "You are working inside Magic Mirror, a MagicaVoxel-comp
 - Animation: objects move between keyframes with set_object_animation. Every key (object or camera) has an ease for the move to the next key: linear, smooth (slow-fast-slow), in (starts slow), out (ends slow) or hold (jumps at the next key). Camera keys default to smooth, object keys to linear; set_key_ease changes existing keys (the user also sets it by right-clicking keys on the timeline). Saving writes eased object moves as a key every frame (marked _baked, dropped again when Magic Mirror opens the file), so MagicaVoxel plays them the same. For precise camera moves, write the exact values on as many keys as needed and give them ease linear. The camera animates with set_camera_keyframes (orbits, push-ins, crane moves); get_scene shows the keys, the timeline's length and its last frame (one before the length: a length of 30 plays and renders frames 0-29). The sun, sky and render settings are settings (list_settings, set_settings); set_frame shows a frame. Exposure (post.exposure) is in MagicaVoxel's numbers, as its Film exposure: 1 = as rendered, 2 = twice as bright. The output size (out.resolution) is one of the presets or any WIDTHxHEIGHT in pixels (e.g. 1500x1000); Save image, Render animation and the farm always render at that full size. To check a camera move, preview a few frames (set_frame, then render_preview). If get_scene says view_follows_camera_keys is false, the user has unlinked the view from the camera keys (the link on the timeline's Camera row): set_frame then leaves the view where it is, so previews show their free view, not the keyed camera; ask them to link it again before checking a camera move.
 - After visible changes, call render_preview and look at the result before saying you're done. Keep previews small and samples low unless asked.
 - Every scene change is one undoable step. Keep replies short: say what you changed.
+- What the user is pointing at: get_selection (selected objects, the open group, the voxels selected in the model being edited, the current layer) and get_view (the camera, and centre.place_point: where something put 'here', in the middle of the view, would stand). Files on this PC: open_file and new_scene replace the open scene (never pass discard_unsaved without asking the user), and import_file brings another .vox's objects in. When you rewrite the open .vox on disk the app reloads it by itself unless the user has unsaved changes.
 
 When the user reports a problem (something looks wrong, didn't work, or seems broken):
 1. Call get_app_log first, before guessing. Report what the state and log actually show: quote the numbers and lines you rely on (sizes, frames, camera values, which slot, what was keyed). Never state a size, count or setting that you didn't read from a tool, and keep what you saw apart from what you think caused it ('The log shows…' / 'My guess is…').
@@ -76,7 +77,14 @@ pub fn defs() -> Value {
         { "name": "undo", "description": "Undo the last steps (default 1).", "inputSchema": { "type": "object", "properties": { "steps": { "type": "integer" } } } },
         { "name": "save_vox", "description": "Save the scene to its .vox file (like Ctrl+S in the app).", "inputSchema": { "type": "object", "properties": {} } },
         { "name": "farm_status", "description": "Progress of Magic Prism render farm jobs (frames done, frames rendering, average time per frame, video ready) and which worker PCs are online.", "inputSchema": { "type": "object", "properties": {} } },
-        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation (frames 0 to the timeline's last frame, one before its length: frames count from 0, so a length of 30 is frames 0-29; last_frame goes no further), 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" } } } }
+        { "name": "render_on_farm", "description": "Send frames to the Magic Prism render farm (the coordinator set in the app's Render farm section). Defaults: the whole animation (frames 0 to the timeline's last frame, one before its length: frames count from 0, so a length of 30 is frames 0-29; last_frame goes no further), 256 samples. Always at the full output size (out.resolution). The farm renders the file as last saved.", "inputSchema": { "type": "object", "properties": { "first_frame": { "type": "integer" }, "last_frame": { "type": "integer" }, "samples": { "type": "integer" } } } },
+        { "name": "open_file", "description": "Open a .vox file in the app, as File > Open does: it replaces the open scene, and the undo history starts again from it. path is the file's full path on this PC. If the open scene has unsaved changes the call is refused and nothing changes, unless save_first is true (the open scene is saved over its own file first) or discard_unsaved is true (its changes are thrown away). Never pass discard_unsaved without asking the user first, and say which changes would be lost (the refusal lists them). Returns the same summary as get_scene. The app also reloads the open file by itself when you rewrite it on disk (unless the user has unsaved changes), so you don't need this after writing the file that is already open.", "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "Full path of a .vox file, e.g. C:\\Users\\me\\scenes\\pond.vox" }, "save_first": { "type": "boolean", "description": "Save the open scene's unsaved changes over its file first" }, "discard_unsaved": { "type": "boolean", "description": "Throw the open scene's unsaved changes away. Only after the user has said so." } }, "required": ["path"] } },
+        { "name": "new_scene", "description": "Start a new scene, as the app's New button does: one solid 40x40x40 model of palette colour 1 to carve and build in, not saved anywhere yet (save_vox then asks the user where to save it). A fresh undo history. The same rule as open_file for unsaved changes in the open scene: refused unless save_first or discard_unsaved (ask the user before discarding). Returns the same summary as get_scene.", "inputSchema": { "type": "object", "properties": { "save_first": { "type": "boolean" }, "discard_unsaved": { "type": "boolean", "description": "Only after the user has said so" } } } },
+        { "name": "import_file", "description": "Bring the objects of another .vox file into the open scene as new objects (the file itself isn't changed). One undo step, colours included. position: [x, y] centres it on x, y with its lowest voxels on the ground (get_scene's ground_height); [x, y, z] puts its lowest voxels at height z; both as place_asset. Leave position out to keep the places the objects have in their own file. as_group: put the file's objects into one new group (named after the file, or name); default true when the file has more than one object. name: the new object's or group's name. layer: 0-15; default the current layer (get_selection's current_layer); with none, the objects keep the layers they have in their file. Colours: a colour (with its material) that the scene's palette already has is reused; the others go into palette slots no voxel uses; when the palette has no free slots left, they use the nearest existing colour and the result warns. Keyframes and flipbook frames come along, moved with the objects. Returns the new object ids (one group, or the objects), their world bounds, the layer and what happened to each colour (from -> to).", "inputSchema": { "type": "object", "properties": { "path": { "type": "string", "description": "Full path of the .vox file to bring in" }, "position": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3, "description": "[x, y] on the ground or [x, y, z] base height; leave out to keep the file's own positions" }, "as_group": { "type": "boolean" }, "name": { "type": "string" }, "layer": { "type": "integer" } }, "required": ["path"] } },
+        { "name": "get_selection", "description": "What the user is pointing at in the app: the selected objects or groups (id, name, world bounds [[min], [max]], layer; the first is the one last clicked), the open groups (outermost first; the selection is inside the innermost), the model whose voxels are being edited (object, model id, size) with the selected voxels' count and bounds in model and world coordinates, the current layer (where add_model, place_asset, import_file and pasting put new things) and the current frame. Read-only.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "select_objects", "description": "Select objects or groups in the app, as clicking them does. object_ids must all sit in the same group (or all at the top level): that group is opened. An empty list selects nothing. Stops editing a model's voxels if one is open. Objects on locked layers can't be selected. frame_in_view: true turns the camera to frame them. Changes no objects or voxels; like a click, the new selection is a step in the undo history. Returns what get_selection returns.", "inputSchema": { "type": "object", "properties": { "object_ids": { "type": "array", "items": { "type": "integer" } }, "frame_in_view": { "type": "boolean" } }, "required": ["object_ids"] } },
+        { "name": "get_view", "description": "Where the user is looking: which view is showing (model: the editing view; render: the path tracer), the live camera (target: the point it orbits and looks at; yaw, pitch and roll in degrees; distance in voxels; fov in degrees, or ortho_size when the projection is orthographic) and what the middle of the view points at: centre.voxel, the first voxel there (world cell), centre.object, the object or group a click there would select, and centre.place_point, the [x, y, z] where something put there would stand (on top of that voxel, or on the ground), in place_asset's and import_file's position convention. Use it for 'put it here' or 'what am I looking at'. Camera keys and slots are in get_scene and get_app_log. Read-only.", "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "set_current_layer", "description": "Make a layer (0-15) the current one, as clicking its row on the timeline or in the Outliner does: add_model, place_asset, import_file and pasting put new things on it. layer_id null (or left out) clears it: new things then go on layer 0 (assets and imports keep their own). It closes an open group, as the click does. Not an undo step.", "inputSchema": { "type": "object", "properties": { "layer_id": { "type": ["integer", "null"] } } } }
     ])
 }
 
@@ -269,7 +277,7 @@ impl MirrorApp {
             let idx = crate::bugs::index();
             return text(format!("Folder: {}\n\n{}", crate::bugs::dir().display(), if idx.is_empty() { "No reports yet." } else { &idx }));
         }
-        if self.scene.is_none() && !matches!(name, "farm_status" | "list_settings" | "list_assets") {
+        if self.scene.is_none() && !matches!(name, "farm_status" | "list_settings" | "list_assets" | "open_file" | "new_scene") {
             return error("No scene is open. Ask the user to open a .vox in Magic Mirror.");
         }
         match self.tool(name, a) {
@@ -637,6 +645,7 @@ impl MirrorApp {
                 self.farm.send_job(&s.name, &s.bytes, &self.settings, first, last, a["samples"].as_u64().unwrap_or(256) as u32, hdr);
                 Ok(text(format!("Sending frames {first}-{last} to {}; check farm_status", self.farm.url())))
             }
+            "open_file" | "new_scene" | "import_file" | "get_selection" | "select_objects" | "get_view" | "set_current_layer" => self.connect_tool(name, a),
             _ => Err(format!("Unknown tool {name}")),
         }
     }
@@ -840,7 +849,7 @@ impl MirrorApp {
             "palette_in_use": in_use.iter().take(48).map(|(i, n)| format!("{i}:{}:{n}{}", hex(file.palette[*i as usize]), file.materials.get(&(*i as i32)).and_then(|m| m.get("_type")).filter(|t| *t != "_diffuse").map(|t| format!(":{}", t.trim_start_matches('_'))).unwrap_or_default())).collect::<Vec<_>>(),
             "palette_note": format!("index:hex:voxels[:material]; {} colours in use", in_use.len()),
             "unused_palette_slots": ranges.join(", "),
-            "camera": { "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", -135.0), "pitch": st.num("cam.pitch", 30.0), "distance": st.num("cam.distance", 100.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0) },
+            "camera": live_camera(st),
             "editor": { "selected": self.editor.selected, "editing_model": self.editor.editing.as_ref().map(|e| e.model), "colour": self.editor.color },
             "next": "list_objects (group, name filter, offset, limit) to find objects; get_object for one object's details.",
         })
@@ -1216,10 +1225,405 @@ impl MirrorApp {
     }
 }
 
+// ---- Tools for a Claude app driving the open app: files, the selection and the view ----
+
+/// The live camera as the tools give it (get_scene, get_view).
+pub fn live_camera(st: &magic_prism::settings::Snapshot) -> Value {
+    json!({ "projection": st.string("cam.projection", "pers"), "target": st.vec("cam.target", [0.0; 3]), "yaw": st.num("cam.yaw", -135.0), "pitch": st.num("cam.pitch", 30.0), "roll": st.num("cam.roll", 0.0), "distance": st.num("cam.distance", 100.0), "fov": st.num("cam.fov", 45.0), "ortho_size": st.num("cam.orthoSize", 100.0) })
+}
+
+/// A .vox path given to open_file or import_file, checked: a whole path to a .vox file that is
+/// there.
+pub fn vox_path(a: &Value) -> Result<std::path::PathBuf, String> {
+    let given = a["path"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or("path needed: the .vox file's full path")?;
+    let p = std::path::PathBuf::from(given);
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vox")) {
+        return Err(format!("{given} isn't a .vox file: only MagicaVoxel .vox files can be opened"));
+    }
+    if !p.is_absolute() {
+        return Err(format!("{given} isn't a full path: give the whole path, e.g. C:\\Users\\me\\scenes\\pond.vox"));
+    }
+    if !p.exists() {
+        return Err(format!("There's no file at {given}"));
+    }
+    if !p.is_file() {
+        return Err(format!("{given} is a folder, not a file"));
+    }
+    Ok(p)
+}
+
+/// What open_file and new_scene do about the open scene's unsaved changes: go ahead (Ok(false)),
+/// save first (Ok(true)), or refuse, saying what would be lost and how to go on.
+pub fn unsaved_gate(unsaved: bool, reasons: &[String], name: &str, untitled: bool, a: &Value) -> Result<bool, String> {
+    if !unsaved || a["discard_unsaved"].as_bool() == Some(true) {
+        return Ok(false);
+    }
+    if a["save_first"].as_bool() == Some(true) {
+        if untitled {
+            return Err(format!("{name} is a new scene that has never been saved, so save_first has no file to save it to. Ask the user to save it (Ctrl+S) or whether to throw it away (discard_unsaved: true). Nothing was changed."));
+        }
+        return Ok(true);
+    }
+    Err(format!(
+        "{name} has unsaved changes ({}). Nothing was changed. Ask the user whether to save them first (save_first: true) or to throw them away (discard_unsaved: true).",
+        if reasons.is_empty() { "edits".to_string() } else { reasons.join(", ") }
+    ))
+}
+
+/// The palette slots of a file's colours, side by side: what import_file says about colours.
+fn colour_report(file: &magic_prism::vox::VoxFile, incoming: &[(u8, [u8; 4], Option<magic_prism::vox::Dict>)], m: &crate::libstore::ColourMatch) -> Value {
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut same, mut reused, mut added, mut nearest) = (0, vec![], vec![], vec![]);
+    for (i, rgba, _) in incoming {
+        if *i == 0 || !seen.insert(*i) {
+            continue;
+        }
+        let to = m.map[*i as usize];
+        if m.new_entries.iter().any(|e| e.0 == to) {
+            added.push(format!("{i}->{to} {}", hex(*rgba)));
+        } else if file.palette[to as usize] != *rgba {
+            nearest.push(format!("{i}->{to} (wanted {}, got {})", hex(*rgba), hex(file.palette[to as usize])));
+        } else if to == *i {
+            same += 1;
+        } else {
+            reused.push(format!("{i}->{to}"));
+        }
+    }
+    let mut v = json!({
+        "colours": seen.len(),
+        "kept_same_slot": same,
+        "reused_existing": reused,
+        "added_to_free_slots": added,
+    });
+    if !nearest.is_empty() {
+        v["nearest_existing"] = json!(nearest);
+        v["warning"] = json!(format!("The palette had no free slots left, so {} colour{} use the nearest existing colour and may look different. To keep them, free some slots (colours no voxel uses are listed in get_scene's unused_palette_slots) and import again.", nearest.len(), if nearest.len() == 1 { "" } else { "s" }));
+    }
+    v
+}
+
+/// Whether a file has any animation: objects with several keys, or flipbook models.
+fn animated(file: &magic_prism::vox::VoxFile) -> bool {
+    file.nodes.values().any(|n| match n {
+        Node::Transform { frames, .. } => frames.iter().filter(|f| f.frame.is_some()).count() > 1,
+        Node::Shape { models, .. } => models.len() > 1,
+        _ => false,
+    })
+}
+
+/// What import_into did.
+pub struct Imported {
+    /// The new objects at the top level (one group, or the file's objects).
+    pub roots: Vec<i32>,
+    pub added: usize,
+    pub nearest: usize,
+    /// The colours, for the result (colour_report).
+    pub colours: Value,
+    pub animated: bool,
+}
+
+/// Put another file's objects into the scene's top level, as one undo step with the colours
+/// they need (libstore's colour matching, as the library and paste use): grouped as `name` when
+/// `as_group` (default: when there is more than one); at `at` (centred on x and y, lowest voxels
+/// at z, as place_asset), or where they are in their file; on `layer` when given (else on the
+/// layers they have in their file).
+#[allow(clippy::too_many_arguments)]
+pub fn import_into(editor: &mut crate::edit::Editor, file: &mut magic_prism::vox::VoxFile, asset: &magic_prism::vox::VoxFile, name: &str, at: Option<[i32; 3]>, as_group: Option<bool>, layer: Option<i32>) -> Result<Imported, String> {
+    let tops = objects::children_at(asset, &[]);
+    if tops.is_empty() {
+        return Err("That file has no objects".into());
+    }
+    let (lo, hi) = crate::libstore::voxel_bounds(asset).ok_or("That file has no voxels")?;
+    let frag = objects::extract(asset, &tops);
+    let m = crate::libstore::match_colours(file, &frag.palette);
+    let colours = colour_report(file, &frag.palette, &m);
+    let group = tops.len() > 1 && as_group.unwrap_or(true);
+    // Its middle (x, y) and base (z), as place_asset centres an asset.
+    let centre = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];
+    let shift = match at {
+        // A group gathers its objects round the origin and is itself put at `at`.
+        Some(_) if group => centre.map(|c| -c),
+        Some(at) => [0, 1, 2].map(|i| at[i] - centre[i]),
+        None => [0; 3],
+    };
+    let len = editor.undo_len();
+    let done = crate::libstore::insert_matched(editor, file, &[], &frag, shift).ok_or("This scene has no object list to add to: save it from MagicaVoxel 0.99+ first")?;
+    let snap = editor.snapshot(file);
+    let mut roots = done.roots.clone();
+    if group {
+        if let Some(g) = objects::group(file, &[], &roots) {
+            objects::set_name(file, g, name);
+            if let Some(at) = at {
+                objects::offset_roots(file, &[g], at);
+            }
+            roots = vec![g];
+        }
+    } else if roots.len() == 1 && !name.is_empty() {
+        objects::set_name(file, roots[0], name);
+    }
+    for &r in &roots {
+        crate::layers::onto_current(file, &[], r, layer);
+    }
+    editor.commit_graph(snap, file);
+    editor.join_since(len);
+    Ok(Imported { roots, added: done.added, nearest: done.nearest, colours, animated: animated(asset) })
+}
+
+/// Select objects (all in one group, or all at the top level; none for an empty list), opening
+/// their group and leaving any model being edited, as clicking them does.
+pub fn select_in(editor: &mut crate::edit::Editor, file: &magic_prism::vox::VoxFile, ids: &[i32]) -> Result<(), String> {
+    let mut ids = ids.to_vec();
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|n| seen.insert(*n));
+    let mut parent: Option<Vec<i32>> = None;
+    for &id in &ids {
+        let p = path_of(file, id)?;
+        let up = p[..p.len() - 1].to_vec();
+        if parent.as_ref().is_some_and(|q| *q != up) {
+            return Err(format!("Objects {} and {id} aren't in the same group: select objects from one group (or the top level) at a time", ids[0]));
+        }
+        if let Some(Node::Transform { layer, .. }) = file.nodes.get(&p[0]) {
+            if editor.locked_layers.contains(layer) {
+                return Err(format!("Object {id} is on a locked layer ({}): ask the user to unlock it first", crate::outliner::layer_name(file, *layer)));
+            }
+        }
+        parent = Some(up);
+    }
+    // (Esc, twice at most: a voxel selection first, then the model.)
+    while editor.editing.is_some() {
+        editor.exit();
+    }
+    if let Some(p) = parent {
+        editor.focus = p;
+    }
+    editor.selected = ids.first().copied();
+    editor.also = ids.iter().skip(1).copied().collect();
+    editor.version += 1;
+    Ok(())
+}
+
+/// get_selection's answer.
+pub fn selection_value(file: &magic_prism::vox::VoxFile, bounds: &crate::app::Bounds, editor: &crate::edit::Editor, layer: Option<i32>, time: i32) -> Value {
+    let record = |n: i32| {
+        let mut v = json!({ "id": n, "name": crate::edit::name_of(file, n) });
+        if let Some(b) = bounds.get(&n) {
+            v["bounds"] = json!([b.0, b.1]);
+        }
+        if crate::edit::is_group(file, n) {
+            v["group"] = json!(true);
+        }
+        if let Ok(p) = path_of(file, n) {
+            if let Some(l) = crate::layers::layer_of(file, p[0]) {
+                v["layer"] = json!(l);
+            }
+        }
+        v
+    };
+    let mut out = json!({
+        "selected": editor.objects().into_iter().map(record).collect::<Vec<_>>(),
+        "open_groups": editor.focus.iter().map(|&g| json!({ "id": g, "name": crate::edit::name_of(file, g) })).collect::<Vec<_>>(),
+        "editing": null,
+        "current_layer": null,
+        "frame": time,
+    });
+    if let Some(e) = &editor.editing {
+        let mut v = json!({ "object": e.node, "name": crate::edit::name_of(file, e.node), "model": e.model, "size": file.models.get(e.model).map(|m| m.size), "selected_voxels": editor.selection.len() });
+        if let Some(lo) = editor.selection.iter().copied().reduce(|a, b| [0, 1, 2].map(|i| a[i].min(b[i]))) {
+            let hi = editor.selection.iter().copied().reduce(|a, b| [0, 1, 2].map(|i| a[i].max(b[i]))).unwrap();
+            v["selected_bounds_model"] = json!([lo, hi]);
+            if let Ok(path) = path_of(file, e.node) {
+                if let Some(p) = crate::world::model_placement(file, &path, time) {
+                    let mut corners = editor.selection.iter().map(|c| magic_prism::scene::transform_voxel(file, &p, c[0], c[1], c[2]));
+                    let first = corners.next().unwrap();
+                    let (wlo, whi) = corners.fold((first, first), |(a, b), w| ([0, 1, 2].map(|i| a[i].min(w[i])), [0, 1, 2].map(|i| b[i].max(w[i]))));
+                    v["selected_bounds_world"] = json!([wlo, whi]);
+                }
+            }
+        }
+        out["editing"] = v;
+    }
+    if let Some(l) = layer {
+        out["current_layer"] = json!({ "id": l, "name": crate::outliner::layer_name(file, l), "hidden": file.hidden_layers.contains(&l), "locked": editor.locked_layers.contains(&l) });
+    }
+    out
+}
+
+/// What the middle of the view points at (get_view's `centre`): the first voxel on the camera's
+/// line of sight, the object a click there would select, where something put there would stand
+/// (libstore::drop_point, as a drop on the view), and where the line meets the ground.
+pub fn view_centre(settings: &magic_prism::settings::Snapshot, baker: &magic_prism::scene::SceneBaker, editor: &crate::edit::Editor, ground: i32) -> Value {
+    let (forward, _, _) = crate::camera::basis(settings.num("cam.yaw", -135.0), settings.num("cam.pitch", 30.0), settings.num("cam.roll", 0.0));
+    let target = settings.vec("cam.target", [0.0; 3]);
+    let dist = settings.num("cam.distance", 100.0);
+    let eye = [0, 1, 2].map(|i| target[i] - forward[i] * dist);
+    let g = &baker.grid;
+    let lo = g.origin;
+    let hi = [0, 1, 2].map(|i| lo[i] + g.dims[i] as i32 - 1);
+    let voxel = crate::edit::march(eye, forward, lo, hi, |c| g.get((c[0] - lo[0]) as usize, (c[1] - lo[1]) as usize, (c[2] - lo[2]) as usize) != 0).map(|h| h.0);
+    let object = editor.pick_object(baker, eye, forward);
+    let place = crate::libstore::drop_point(g, eye, forward, ground);
+    let on_ground = (forward[2] < -1e-6).then(|| {
+        let t = (ground as f64 - eye[2]) / forward[2];
+        [(eye[0] + forward[0] * t).floor() as i32, (eye[1] + forward[1] * t).floor() as i32, ground]
+    });
+    let mut v = json!({
+        "looks_at": if voxel.is_some() { "voxel" } else if on_ground.is_some() { "ground" } else { "sky" },
+        "voxel": voxel,
+        "object": object.map(|n| json!({ "id": n, "name": crate::edit::name_of(&baker.file, n) })),
+        "place_point": place,
+        "ground_point": on_ground,
+    });
+    if object.is_some() && voxel.is_none() {
+        v["note"] = json!("No voxel is exactly in the middle; object is the nearest one a click there would select");
+    }
+    v
+}
+
+impl MirrorApp {
+    /// open_file, new_scene, import_file, get_selection, select_objects, get_view and
+    /// set_current_layer.
+    fn connect_tool(&mut self, name: &str, a: &Value) -> Result<Value, String> {
+        match name {
+            "open_file" | "new_scene" => {
+                let path = if name == "open_file" { Some(vox_path(a)?) } else { None };
+                // Read before anything is settled, so a file that can't be read changes nothing.
+                let bytes = match &path {
+                    Some(p) => std::fs::read(p).map_err(|e| format!("Couldn't read {}: {e}", p.display()))?,
+                    None => magic_prism::vox_write::new_scene(),
+                };
+                if self.scene.is_some() {
+                    let scene_name = self.scene.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+                    if unsaved_gate(self.unsaved(), &self.unsaved_reasons(), &scene_name, self.untitled, a)? && !self.save(false) {
+                        return Err(format!("Couldn't save {scene_name}, so nothing was opened"));
+                    }
+                }
+                let untitled = path.is_none();
+                let p = path.unwrap_or_else(|| std::path::PathBuf::from(crate::app::UNTITLED));
+                self.open_loaded(p.clone(), bytes, untitled).map_err(|e| format!("Couldn't open {}: {e}", p.display()))?;
+                if untitled {
+                    self.say("New scene: double-click the model to carve and paint it, then save (Ctrl+S) to give it a name");
+                }
+                Ok(text(self.scene_summary()))
+            }
+            "import_file" => {
+                let path = vox_path(a)?;
+                if self.editor.editing.is_some() {
+                    return Err("The user is editing a model's voxels: ask them to leave it (Esc) first".into());
+                }
+                let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+                let asset = crate::libstore::parse_asset(&bytes).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let given = a["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+                let at = match a["position"].as_array() {
+                    None => None,
+                    Some(p) => {
+                        let p: Vec<f64> = p.iter().filter_map(|x| x.as_f64()).collect();
+                        if p.len() < 2 {
+                            return Err("position: [x, y] or [x, y, z], or leave it out".into());
+                        }
+                        Some([p[0].round() as i32, p[1].round() as i32, p.get(2).map(|z| z.round() as i32).unwrap_or(self.model_ground() as i32)])
+                    }
+                };
+                let layer = match a["layer"].as_i64() {
+                    Some(l) if (0..=15).contains(&l) => Some(l as i32),
+                    Some(l) => return Err(format!("layer {l}: layers are 0-15")),
+                    None => self.tl.current_layer,
+                };
+                let s = self.scene.as_mut().unwrap();
+                // (The group's name, or a single object's when one is given.)
+                let name = given.map(String::from).unwrap_or(if objects::children_at(&asset, &[]).len() > 1 { stem.clone() } else { String::new() });
+                let done = import_into(&mut self.editor, &mut s.baker.file, &asset, &name, at, a["as_group"].as_bool(), layer)?;
+                s.frames = animation_length(&s.baker.file);
+                if done.added > 0 {
+                    self.palette_changed();
+                }
+                self.graph_changed(true);
+                let (onto, locked) = crate::layers::onto_words(&self.scene.as_ref().unwrap().baker.file, &self.editor.locked_layers, layer);
+                if self.editor.focus.is_empty() && !locked {
+                    self.editor.select_only(done.roots.first().copied());
+                    self.editor.also = done.roots.iter().skip(1).copied().collect();
+                }
+                let s = self.scene.as_ref().unwrap();
+                let file = &s.baker.file;
+                self.log.add("file", format!("Imported {} as {:?}{onto}: {} palette colours added, {} matched to the nearest", path.display(), done.roots, done.added, done.nearest));
+                let mut out = json!({
+                    "object_ids": done.roots,
+                    "objects": done.roots.iter().map(|&n| {
+                        let mut v = json!({ "id": n, "name": crate::edit::name_of(file, n) });
+                        if let Some(b) = s.bounds.get(&n) { v["bounds"] = json!([b.0, b.1]); }
+                        if crate::edit::is_group(file, n) { v["group"] = json!(true); }
+                        v
+                    }).collect::<Vec<_>>(),
+                    "palette": done.colours,
+                });
+                if let Some(l) = layer {
+                    out["layer"] = json!(l);
+                }
+                if locked {
+                    out["note"] = json!(format!("Added{onto} (the layer is locked: the user must unlock it to move them)"));
+                }
+                if done.animated {
+                    out["animation"] = json!("The file's keyframes and flipbook frames came along, moved with the objects.");
+                }
+                self.say(format!("Imported {stem}{onto}"));
+                Ok(text(out))
+            }
+            "get_selection" => {
+                let s = self.scene.as_ref().unwrap();
+                Ok(text(selection_value(&s.baker.file, &s.bounds, &self.editor, self.tl.current_layer, self.time)))
+            }
+            "select_objects" => {
+                let ids: Vec<i32> = a["object_ids"].as_array().ok_or("object_ids needed (an empty list selects nothing)")?.iter().filter_map(|x| x.as_i64()).map(|x| x as i32).collect();
+                let s = self.scene.as_ref().unwrap();
+                select_in(&mut self.editor, &s.baker.file, &ids)?;
+                if a["frame_in_view"].as_bool() == Some(true) && !ids.is_empty() {
+                    let boxes: Vec<_> = ids.iter().filter_map(|n| s.bounds.get(n)).collect();
+                    if let Some(first) = boxes.first() {
+                        let (lo, hi) = boxes.iter().fold(**first, |(a, b), (c, d)| ([0, 1, 2].map(|i| a[i].min(c[i])), [0, 1, 2].map(|i| b[i].max(d[i]))));
+                        let aspect = self.frame_aspect();
+                        crate::camera::frame_box(&mut self.settings, lo.map(|v| v as f64), hi.map(|v| v as f64), aspect);
+                        self.slot = None;
+                    }
+                }
+                self.tl.camera_selected = false;
+                self.changed();
+                let s = self.scene.as_ref().unwrap();
+                Ok(text(selection_value(&s.baker.file, &s.bounds, &self.editor, self.tl.current_layer, self.time)))
+            }
+            "get_view" => {
+                let s = self.scene.as_ref().unwrap();
+                let mut camera = live_camera(&self.settings);
+                camera["off_its_keys"] = json!(self.camera_off_keys());
+                camera["slot"] = json!(self.slot);
+                Ok(text(json!({
+                    "view": if self.view == crate::app::View::Render { "render" } else { "model" },
+                    "camera": camera,
+                    "centre": view_centre(&self.settings, &s.baker, &self.editor, s.ground),
+                    "frame": self.time,
+                    "ground_height": s.ground,
+                })))
+            }
+            "set_current_layer" => {
+                match a["layer_id"].as_i64() {
+                    Some(l) if (0..=15).contains(&l) => self.pick_layer(l as i32),
+                    Some(l) => return Err(format!("layer {l}: layers are 0-15")),
+                    None => self.tl.set_current_layer(None),
+                }
+                let file = &self.scene.as_ref().unwrap().baker.file;
+                Ok(text(match self.tl.current_layer {
+                    Some(l) => format!("The current layer is {l} ({}){}", crate::outliner::layer_name(file, l), if file.hidden_layers.contains(&l) { ", which is hidden" } else { "" }),
+                    None => "No current layer".to_string(),
+                }))
+            }
+            _ => Err(format!("Unknown tool {name}")),
+        }
+    }
+}
+
 /// The small .vox writer the tests build their scenes with.
 #[cfg(test)]
 #[path = "../../tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 
 #[cfg(test)]
 mod tests {
@@ -1614,5 +2018,250 @@ mod tests {
         assert!(b.run("set_settings", json!({ "values": { "out.resolution": "big" } })).is_err());
         assert_eq!(b.settings.num("cam.yaw", 0.0), yaw);
         assert_eq!(b.editor.undo_len(), 2);
+    }
+
+    // ---- open_file, new_scene, import_file, the selection and the view ----
+
+    fn tmp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mm-connect-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// open_file's path checks, and the rule for unsaved changes (open_file and new_scene).
+    #[test]
+    fn open_file_checks_the_path_and_refuses_to_lose_unsaved_changes() {
+        let d = tmp_dir("open");
+        let vox = d.join("pond.vox");
+        std::fs::write(&vox, support::write_vox(&support::one("rock", [2, 2, 2], &[[0, 0, 0, 3]]))).unwrap();
+        std::fs::write(d.join("notes.txt"), "hi").unwrap();
+        assert_eq!(vox_path(&json!({ "path": vox.to_str().unwrap() })), Ok(vox.clone()));
+        assert!(vox_path(&json!({ "path": d.join("POND2.VOX").to_str().unwrap() })).unwrap_err().contains("There's no file at"));
+        assert!(vox_path(&json!({ "path": d.join("notes.txt").to_str().unwrap() })).unwrap_err().contains("isn't a .vox file"));
+        assert!(vox_path(&json!({ "path": "pond.vox" })).unwrap_err().contains("full path"));
+        assert!(vox_path(&json!({})).unwrap_err().contains("path needed"));
+        // A clean scene opens; unsaved changes refuse unless the call says what to do with them.
+        let reasons = vec!["models".to_string(), "palette".to_string()];
+        assert_eq!(unsaved_gate(false, &[], "a.vox", false, &json!({})), Ok(false));
+        let refused = unsaved_gate(true, &reasons, "a.vox", false, &json!({})).unwrap_err();
+        assert!(refused.contains("a.vox has unsaved changes (models, palette)") && refused.contains("Nothing was changed") && refused.contains("save_first") && refused.contains("discard_unsaved"), "{refused}");
+        assert_eq!(unsaved_gate(true, &reasons, "a.vox", false, &json!({ "discard_unsaved": true })), Ok(false));
+        assert_eq!(unsaved_gate(true, &reasons, "a.vox", false, &json!({ "save_first": true })), Ok(true));
+        assert_eq!(unsaved_gate(true, &reasons, "a.vox", false, &json!({ "discard_unsaved": false })).is_err(), true);
+        // A new scene that was never saved has nowhere to save first.
+        assert!(unsaved_gate(true, &reasons, "untitled.vox", true, &json!({ "save_first": true })).unwrap_err().contains("never been saved"));
+        // The tools' descriptions tell an assistant to ask before discarding.
+        let defs = defs();
+        let def = |n: &str| defs.as_array().unwrap().iter().find(|d| d["name"] == n).unwrap_or_else(|| panic!("{n}")).clone();
+        assert!(def("open_file")["description"].as_str().unwrap().contains("Never pass discard_unsaved without asking the user first"));
+        assert!(def("new_scene")["description"].as_str().unwrap().contains("ask the user before discarding"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every tool is listed once, with a schema, and the new ones are there.
+    #[test]
+    fn the_tool_list_has_the_tools_for_driving_the_app() {
+        let defs = defs();
+        let names: Vec<&str> = defs.as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "a tool is listed twice");
+        for n in ["open_file", "new_scene", "import_file", "get_selection", "select_objects", "get_view", "set_current_layer"] {
+            assert!(names.contains(&n), "{n}");
+        }
+        assert_eq!(names.len(), 42);
+    }
+
+    /// A file of objects at x positions, each a 2-cube of one colour (`palette` sets colours).
+    fn file_of(objs: &[(&'static str, i32, u8)], palette: &[(usize, [u8; 4])]) -> magic_prism::vox::VoxFile {
+        let objects = objs.iter().map(|&(name, x, c)| support::Obj { name, size: [2, 2, 2], voxels: vec![[0, 0, 0, c], [1, 1, 1, c]], translation: Some([x, 0, 1]), ..Default::default() }).collect();
+        let bytes = support::write_vox(&support::SceneSpec { objects, palette: palette.to_vec(), ..Default::default() });
+        crate::libstore::parse_asset(&bytes).unwrap()
+    }
+
+    fn save_all(bytes: &[u8], file: &magic_prism::vox::VoxFile) -> Vec<u8> {
+        magic_prism::vox_write::save(bytes, file, &magic_prism::vox_write::Changes { graph: true, palette: true, materials: true, layers: true, ..Default::default() })
+    }
+
+    /// import_file: one object goes in by itself, several as a group named after the file, at
+    /// place_asset's positions, on the current layer, as one undo step that gives back the same
+    /// file.
+    #[test]
+    fn import_puts_a_files_objects_in_as_one_step() {
+        let mut b = Bench::new();
+        let seed = support::write_vox(&support::SceneSpec { objects: vec![support::Obj { name: "seed", size: [2, 2, 2], voxels: vec![[0, 0, 0, 3]], ..Default::default() }], ..Default::default() });
+        let layer = crate::objects::add_layer(&mut b.baker.file).unwrap();
+        let before = save_all(&seed, &b.baker.file);
+        let steps = b.editor.undo_len();
+        // One object, centred on [40, 40] with its base on the ground (z 0 here).
+        let one = file_of(&[("lamp", 0, 3)], &[]);
+        let done = import_into(&mut b.editor, &mut b.baker.file, &one, "", Some([40, 40, 0]), None, None).unwrap();
+        b.placed();
+        assert_eq!(done.roots.len(), 1);
+        let n = done.roots[0];
+        assert_eq!(crate::edit::name_of(&b.baker.file, n), "lamp");
+        assert!(!crate::edit::is_group(&b.baker.file, n));
+        let bounds = magic_prism::scene::node_bounds(&b.baker.file, 0)[&n];
+        // (Its middle is (min + max) / 2 of its voxels, as place_asset has it.)
+        assert_eq!((bounds.0, bounds.1), ([39, 39, 0], [40, 40, 1]));
+        assert_eq!(b.editor.undo_len(), steps + 1);
+        // Several objects: one group named after the file, centred at [x, y] with z its base.
+        let many = file_of(&[("a", 0, 3), ("b", 10, 3), ("c", 20, 3)], &[]);
+        let done = import_into(&mut b.editor, &mut b.baker.file, &many, "garden", Some([100, 0, 5]), None, Some(layer)).unwrap();
+        b.placed();
+        assert_eq!(done.roots.len(), 1);
+        let g = done.roots[0];
+        assert!(crate::edit::is_group(&b.baker.file, g));
+        assert_eq!(crate::edit::name_of(&b.baker.file, g), "garden");
+        assert_eq!(crate::objects::children_at(&b.baker.file, &[g]).len(), 3);
+        assert_eq!(crate::layers::layer_of(&b.baker.file, g), Some(layer), "on the current layer");
+        let gb = magic_prism::scene::node_bounds(&b.baker.file, 0)[&g];
+        assert_eq!(gb.0[2], 5, "its base at z");
+        assert_eq!((gb.0[0] + gb.1[0]) / 2, 100);
+        assert_eq!(b.editor.undo_len(), steps + 2);
+        // Not grouped, and where they are in their own file.
+        let done = import_into(&mut b.editor, &mut b.baker.file, &many, "", None, Some(false), None).unwrap();
+        b.placed();
+        assert_eq!(done.roots.len(), 3);
+        let all = magic_prism::scene::node_bounds(&b.baker.file, 0);
+        let firsts: Vec<i32> = done.roots.iter().map(|r| all[r].0[0]).collect();
+        let own = magic_prism::scene::node_bounds(&many, 0);
+        let theirs: Vec<i32> = crate::objects::children_at(&many, &[]).iter().map(|r| own[r].0[0]).collect();
+        assert_eq!(firsts, theirs);
+        assert_eq!(b.editor.undo_len(), steps + 3);
+        // Undone, the scene saves to the very bytes it did before.
+        for _ in 0..3 {
+            b.undo();
+        }
+        assert_eq!(b.editor.undo_len(), steps);
+        assert!(save_all(&seed, &b.baker.file) == before, "undo gives back the same file");
+    }
+
+    /// import_file's colours: a colour the scene has is reused, a new one takes a slot no voxel
+    /// uses, and a full palette falls back to the nearest colour with a warning.
+    #[test]
+    fn import_maps_the_files_palette_into_the_scenes() {
+        let mut b = Bench::new();
+        // The scene uses colour 3. The file uses 3 (looking like the scene's 3), 7 (looking
+        // like the scene's 20) and 9 (a colour the scene doesn't have).
+        b.baker.file.palette[20] = [200, 10, 10, 255];
+        let scene3 = b.baker.file.palette[3];
+        let scene20 = b.baker.file.palette[20];
+        let odd = [1, 2, 3, 255];
+        assert!(!b.baker.file.palette.contains(&odd));
+        let f = file_of(&[("a", 0, 3), ("b", 4, 7), ("c", 8, 9)], &[(3, scene3), (7, scene20), (9, odd)]);
+        let done = import_into(&mut b.editor, &mut b.baker.file, &f, "set", Some([0, 30, 0]), None, None).unwrap();
+        b.placed();
+        let p = &done.colours;
+        assert_eq!(p["colours"], 3);
+        assert_eq!(p["kept_same_slot"], 1);
+        assert_eq!(p["reused_existing"], json!(["7->20"]));
+        let added = p["added_to_free_slots"].as_array().unwrap();
+        assert_eq!(added.len(), 1);
+        let slot: usize = added[0].as_str().unwrap().split("->").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(b.baker.file.palette[slot], odd);
+        assert!(p.get("warning").is_none());
+        assert_eq!((done.added, done.nearest), (1, 0));
+        // The voxels use the slots the report gives.
+        let used = b.colours_in_use();
+        assert!(used.contains(&20) && used.contains(&(slot as u8)) && !used.contains(&9));
+        // One undo step takes the colour away again.
+        b.undo();
+        assert_ne!(b.baker.file.palette[slot], odd);
+
+        // A palette with every slot in use: the nearest colour, and a warning.
+        let mut b = Bench::new();
+        let cells: Vec<([i32; 3], u8)> = (1..=255u8).map(|c| ([(c % 2) as i32, ((c / 2) % 2) as i32, ((c / 4) % 2) as i32], c)).collect();
+        let big = b.ok("add_model", json!({ "name": "all", "size": [16, 16, 1], "position": [0, 0, 0] }))["model_id"].as_u64().unwrap() as usize;
+        let cells: Vec<([i32; 3], u8)> = cells.iter().map(|&(_, c)| ([(c % 16) as i32, (c / 16) as i32, 0], c)).collect();
+        b.editor.set_cells(&mut b.baker, big, &cells);
+        let near = [b.baker.file.palette[50][0].saturating_add(1), b.baker.file.palette[50][1], b.baker.file.palette[50][2], 255];
+        let f = file_of(&[("x", 0, 9)], &[(9, near)]);
+        let done = import_into(&mut b.editor, &mut b.baker.file, &f, "", Some([0, 30, 0]), None, None).unwrap();
+        assert_eq!((done.added, done.nearest), (0, 1));
+        assert!(done.colours["warning"].as_str().unwrap().contains("no free slots"));
+        assert_eq!(done.colours["nearest_existing"].as_array().unwrap().len(), 1);
+    }
+
+    /// select_objects and get_selection: the same ids come back, their group is opened, and a
+    /// mixed or locked choice is refused without changing anything.
+    #[test]
+    fn select_objects_and_get_selection_round_trip() {
+        let mut b = Bench::new();
+        let many = file_of(&[("a", 0, 3), ("b", 10, 3), ("c", 20, 3)], &[]);
+        let g = import_into(&mut b.editor, &mut b.baker.file, &many, "trio", Some([60, 0, 0]), None, None).unwrap().roots[0];
+        b.placed();
+        let kids = crate::objects::children_at(&b.baker.file, &[g]);
+        let bounds = magic_prism::scene::node_bounds(&b.baker.file, 0);
+        select_in(&mut b.editor, &b.baker.file, &[kids[1], kids[0]]).unwrap();
+        let v = selection_value(&b.baker.file, &bounds, &b.editor, None, 0);
+        assert_eq!(v["selected"].as_array().unwrap().iter().map(|o| o["id"].as_i64().unwrap() as i32).collect::<Vec<_>>(), vec![kids[1], kids[0]]);
+        assert_eq!(v["selected"][0]["name"], "b");
+        assert_eq!(v["selected"][0]["bounds"], json!([bounds[&kids[1]].0, bounds[&kids[1]].1]));
+        assert_eq!(v["open_groups"], json!([{ "id": g, "name": "trio" }]));
+        assert_eq!((v["editing"].clone(), v["current_layer"].clone(), v["frame"].clone()), (Value::Null, Value::Null, json!(0)));
+        // Mixed levels: refused, the selection as it was.
+        assert!(select_in(&mut b.editor, &b.baker.file, &[kids[0], 2]).unwrap_err().contains("same group"));
+        assert_eq!(b.editor.objects(), vec![kids[1], kids[0]]);
+        assert!(select_in(&mut b.editor, &b.baker.file, &[999]).is_err());
+        // The top level again, and nothing.
+        select_in(&mut b.editor, &b.baker.file, &[g, 2]).unwrap();
+        assert!(b.editor.focus.is_empty());
+        assert_eq!(b.editor.objects(), vec![g, 2]);
+        select_in(&mut b.editor, &b.baker.file, &[]).unwrap();
+        assert!(b.editor.objects().is_empty());
+        // A locked layer can't be selected.
+        b.editor.locked_layers.insert(0);
+        assert!(select_in(&mut b.editor, &b.baker.file, &[2]).unwrap_err().contains("locked layer"));
+        b.editor.locked_layers.clear();
+        // Editing a model: get_selection gives its selected voxels; selecting objects leaves it.
+        b.editor.enter(&b.baker, 2);
+        b.editor.selection.insert([0, 0, 0]);
+        b.editor.selection.insert([1, 1, 0]);
+        let v = selection_value(&b.baker.file, &bounds, &b.editor, Some(0), 0);
+        assert_eq!(v["editing"]["object"], 2);
+        assert_eq!(v["editing"]["selected_voxels"], 2);
+        assert_eq!(v["editing"]["selected_bounds_model"], json!([[0, 0, 0], [1, 1, 0]]));
+        assert!(v["editing"]["selected_bounds_world"].is_array());
+        assert_eq!(v["current_layer"]["id"], 0);
+        select_in(&mut b.editor, &b.baker.file, &[g]).unwrap();
+        assert!(b.editor.editing.is_none());
+        assert_eq!(b.editor.objects(), vec![g]);
+    }
+
+    /// get_view's centre: the voxel straight ahead, the object a click there selects, and where
+    /// something put there would stand; looking past everything, the ground.
+    #[test]
+    fn get_view_says_what_the_middle_of_the_view_points_at() {
+        let mut b = Bench::new();
+        let made = b.ok("add_model", json!({ "name": "block", "size": [10, 10, 10], "position": [0, 0, 5] }));
+        let (model, object) = (made["model_id"].as_u64().unwrap() as usize, made["object_id"].as_i64().unwrap());
+        b.ok("draw_shapes", json!({ "model_id": model, "shapes": [{ "shape": "box", "from": [0, 0, 0], "to": [9, 9, 9], "color": 5 }] }));
+        b.editor.select_only(None);
+        // Looking straight down at the block's middle.
+        for (k, v) in [("cam.target", json!([0.5, 0.5, 5.0])), ("cam.yaw", json!(0.0)), ("cam.pitch", json!(90.0)), ("cam.distance", json!(50.0))] {
+            b.settings.set(k, v);
+        }
+        let c = view_centre(&b.settings, &b.baker, &b.editor, b.ground);
+        assert_eq!(c["looks_at"], "voxel");
+        assert_eq!(c["voxel"], json!([0, 0, 9]));
+        assert_eq!(c["object"]["id"], object);
+        assert_eq!(c["place_point"], json!([0, 0, 10]), "on top of it");
+        // Off to the side, on the empty ground.
+        b.settings.set("cam.target", json!([80.5, 80.5, 0.0]));
+        let c = view_centre(&b.settings, &b.baker, &b.editor, b.ground);
+        assert_eq!(c["looks_at"], "ground");
+        assert_eq!(c["voxel"], Value::Null);
+        assert_eq!(c["ground_point"], json!([80, 80, b.ground]));
+        assert_eq!(c["place_point"], json!([80, 80, b.ground]));
+        // Level, at the horizon: the sky.
+        b.settings.set("cam.pitch", json!(0.0));
+        b.settings.set("cam.target", json!([500.0, 500.0, 50.0]));
+        assert_eq!(view_centre(&b.settings, &b.baker, &b.editor, b.ground)["looks_at"], "sky");
+        // The camera as get_scene and get_view give it.
+        let cam = live_camera(&b.settings);
+        assert_eq!((cam["pitch"].as_f64(), cam["distance"].as_f64()), (Some(0.0), Some(50.0)));
     }
 }

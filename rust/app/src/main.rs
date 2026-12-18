@@ -53,6 +53,7 @@ mod layers;
 mod marquee;
 mod frames;
 mod reorder;
+mod watch;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
