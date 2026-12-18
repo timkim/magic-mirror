@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.20.0
+
+- New: camera keys can animate Aperture and Focus distance, for a focus pull or a changing depth
+  of field. Key camera (K) records both; they blend between keys with the key's easing. The
+  Render view, Save image, Render animation and the farm follow them (prism 0.2.15; farm PCs need
+  this build).
+- Keys made before this, or that do not set them, use the scene's Aperture and Focus distance as
+  before, and old files save unchanged. A focus of 0 ("on the target") is turned into that key's
+  distance before blending.
+- Once keys hold the lens, the Camera panel's Aperture and Focus distance show and edit the keyed
+  values: a change there is dropped on the next frame change unless you press K, like yaw.
+- Clicking a voxel in the Render view to focus on it now sets the keyed focus when keys hold it.
+- For Claude: `set_camera_keyframes` takes `aperture`, `focus_distance` and `focus_on` (a point to
+  focus on) per key.
+
 ## 0.19.2
 
 - Changed: selection changes are rows in History ("Select tower", "Select 3 objects",
