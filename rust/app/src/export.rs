@@ -16,11 +16,16 @@ pub enum Target {
     Image(PathBuf),
     /// Folder, file name stem, first and last frame.
     Animation { dir: PathBuf, name: String, first: i32, last: i32 },
+    /// The making-of intro alone (making_of.rs), ending on frame `first`: `<name>_intro_####.png`
+    /// and `<name>_intro.mp4` in the folder.
+    Intro { dir: PathBuf, name: String, first: i32 },
 }
 
 enum Msg {
     Progress(f32, String),
     Done(Result<(String, PathBuf), String>),
+    /// A line for the log (a save the making-of intro skipped).
+    Note(String),
 }
 
 pub struct Export {
@@ -29,14 +34,25 @@ pub struct Export {
     pub fraction: f32,
     pub label: String,
     pub started: Instant,
+    /// Lines for the log, taken by the app.
+    pub notes: Vec<String>,
 }
 
 /// How an export ended: a message, and the file or folder to show.
 pub type Finished = Result<(String, PathBuf), String>;
 
 impl Export {
-    /// Render at the full output size (`out.resolution`), whatever the preview scale.
-    pub fn start(vox: Vec<u8>, mut settings: Snapshot, hdr: Option<Vec<u8>>, target: Target, samples: u32) -> Export {
+    /// Render at the full output size (`out.resolution`), whatever the preview scale. (The app
+    /// goes through `start_with`.)
+    #[cfg(test)]
+    pub fn start(vox: Vec<u8>, settings: Snapshot, hdr: Option<Vec<u8>>, target: Target, samples: u32) -> Export {
+        Export::start_with(vox, settings, hdr, target, samples, None)
+    }
+
+    /// `start`, with a making-of intro before the animation (or alone, for Target::Intro): its
+    /// saves are drawn first, then frame `first` is path traced once and used for both the
+    /// intro's last frame and the animation's first.
+    pub fn start_with(vox: Vec<u8>, mut settings: Snapshot, hdr: Option<Vec<u8>>, target: Target, samples: u32, intro: Option<crate::making_of::Job>) -> Export {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let c = cancel.clone();
@@ -49,26 +65,69 @@ impl Export {
                         (f, f)
                     }
                     Target::Animation { first, last, .. } => (*first, *last),
+                    Target::Intro { first, .. } => (*first, *first),
                 };
-                let _ = tx.send(Msg::Progress(0.0, "Loading the scene on the GPU…".into()));
+                // The intro's share of the progress bar: drawing its saves, then writing its
+                // frames (a path-traced frame counts as 1).
+                let traced = (last - first + 1).max(1) as f32;
+                let (draw_part, write_part) = if intro.is_some() { (traced * 0.25 + 0.5, traced * 0.15 + 0.25) } else { (0.0, 0.0) };
+                let whole = draw_part + traced + write_part;
+                let mut drawn = None;
+                if let Some(job) = &intro {
+                    let (mut progress, mut note) = (|f: f32, l: String| drop(tx.send(Msg::Progress(f * draw_part / whole, l))), |l: String| drop(tx.send(Msg::Note(l))));
+                    let mut hooks = crate::making_of::Hooks { progress: &mut progress, note: &mut note, cancelled: &|| c.load(Ordering::Relaxed) };
+                    match crate::making_of::draw_stages(job, &vox, &settings, first, &mut hooks)? {
+                        Some(d) => drawn = Some(d),
+                        None => return Ok(None),
+                    }
+                }
+                let mut intro_frames = 0;
+                let _ = tx.send(Msg::Progress(draw_part / whole, "Loading the scene on the GPU…".into()));
                 let mut s = Session::new(Renderer::new()?, &vox, Snapshot(settings.0.clone()), hdr.as_deref(), first)?;
                 let (w, h) = (s.renderer.width, s.renderer.height);
-                let total = (last - first + 1).max(1) as f32;
                 for (k, frame) in (first..=last).enumerate() {
                     let label = if first == last { format!("{w}×{h}") } else { format!("Frame {frame} of {first}-{last}, {w}×{h}") };
                     let png = s.render_frame_with(frame, samples, &mut |done| {
-                        let _ = tx.send(Msg::Progress((k as f32 + done as f32 / samples as f32) / total, format!("{label}: {done}/{samples} samples")));
+                        let _ = tx.send(Msg::Progress((draw_part + k as f32 + done as f32 / samples as f32) / whole, format!("{label}: {done}/{samples} samples")));
                         !c.load(Ordering::Relaxed)
                     })?;
                     let Some(png) = png else { return Ok(None) };
+                    // The intro ends on this frame, rendered once for both.
+                    if let (Some(d), Target::Animation { dir, name, .. } | Target::Intro { dir, name, .. }) = (drawn.take(), &target) {
+                        let px = s.renderer.read_pixels(&magic_prism::settings::post(&s.settings));
+                        let base = draw_part + 1.0;
+                        let (mut progress, mut note) = (|f: f32, l: String| drop(tx.send(Msg::Progress((base + f * write_part) / whole, l))), |l: String| drop(tx.send(Msg::Note(l))));
+                        let mut hooks = crate::making_of::Hooks { progress: &mut progress, note: &mut note, cancelled: &|| c.load(Ordering::Relaxed) };
+                        match crate::making_of::write_intro(&d, &png, &px, dir, name, &mut hooks)? {
+                            Some(n) => intro_frames = n,
+                            None => return Ok(None),
+                        }
+                    }
                     let path = match &target {
                         Target::Image(p) => p.clone(),
                         Target::Animation { dir, name, .. } => dir.join(format!("{name}_{frame:04}.png")),
+                        Target::Intro { .. } => continue,
                     };
                     std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 Ok(Some(match &target {
                     Target::Image(p) => (format!("Saved {}", p.display()), p.clone()),
+                    Target::Intro { dir, name, .. } => {
+                        let fps = settings.num("anim.fps", 30.0).max(1.0);
+                        let _ = tx.send(Msg::Progress(1.0, "Making the video…".into()));
+                        match crate::making_of::stitch(dir, name, fps, intro_frames, None) {
+                            Ok(v) => (format!("Rendered the making-of intro ({intro_frames} frames) and {}", v.display()), dir.clone()),
+                            Err(e) => (format!("Rendered the making-of intro ({intro_frames} frames) to {} (no video: {e})", dir.display()), dir.clone()),
+                        }
+                    }
+                    Target::Animation { dir, name, first, last } if intro_frames > 0 => {
+                        let fps = settings.num("anim.fps", 30.0).max(1.0);
+                        let _ = tx.send(Msg::Progress(1.0, "Making the video…".into()));
+                        match crate::making_of::stitch(dir, name, fps, intro_frames, Some((*first, (*last - *first + 1) as usize))) {
+                            Ok(v) => (format!("Rendered the making-of intro ({intro_frames} frames), frames {first}-{last} and {}", v.display()), dir.clone()),
+                            Err(e) => (format!("Rendered the making-of intro ({intro_frames} frames) and frames {first}-{last} to {} (no video: {e})", dir.display()), dir.clone()),
+                        }
+                    }
                     Target::Animation { dir, name, first, last } => {
                         let fps = settings.num("anim.fps", 30.0).max(1.0);
                         let _ = tx.send(Msg::Progress(1.0, "Making the video…".into()));
@@ -86,7 +145,7 @@ impl Export {
             };
             let _ = tx.send(Msg::Done(r));
         });
-        Export { cancel, rx, fraction: 0.0, label: "Starting…".into(), started: Instant::now() }
+        Export { cancel, rx, fraction: 0.0, label: "Starting…".into(), started: Instant::now(), notes: vec![] }
     }
 
     /// "37%, 1m 20s left" style text.
@@ -114,6 +173,7 @@ impl Export {
                     self.label = l;
                 }
                 Msg::Done(r) => out = Some(r),
+                Msg::Note(l) => self.notes.push(l),
             }
         }
         out

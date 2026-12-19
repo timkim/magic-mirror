@@ -422,6 +422,9 @@ impl MirrorApp {
             if self.unsaved() {
                 ui.label(theme::dim("The farm renders the file as last saved."));
             }
+            if self.making_of.on {
+                ui.label(theme::dim("The farm renders the animation without the making-of intro (Output: Render the intro only)."));
+            }
             self.farm.ui(ui, scene);
         });
     }
@@ -1052,6 +1055,7 @@ impl MirrorApp {
             s
         });
         ui.label(theme::dim(format!("Exports are {w} × {h} pixels")));
+        self.making_of_ui(ui);
         if let Some(e) = &self.export {
             ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_height(18.0));
         } else if let Some(p) = self.exported.clone() {

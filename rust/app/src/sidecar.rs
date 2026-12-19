@@ -22,6 +22,8 @@ pub struct Sidecar {
     /// The sky's HDR image: where it is relative to the scene's folder (when it's inside it, so
     /// the pair can move together) and its full path.
     pub hdr: Option<HdrRef>,
+    /// The making-of intro's switch and length (making_of.rs); absent: off, 3 seconds.
+    pub making_of: Option<crate::making_of::Settings>,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,7 +60,7 @@ impl HdrRef {
 
 impl Sidecar {
     pub fn is_empty(&self) -> bool {
-        self.lights.is_empty() && self.turns.is_empty() && self.locked_layers.is_empty() && !self.lights_locked && self.hdr.is_none()
+        self.lights.is_empty() && self.turns.is_empty() && self.locked_layers.is_empty() && !self.lights_locked && self.hdr.is_none() && self.making_of.is_none_or(|m| m.is_default())
     }
 }
 
@@ -86,7 +88,7 @@ pub fn save(vox: &Path, s: &Sidecar) -> Result<(), String> {
         }
         return Ok(());
     }
-    let text = serde_json::to_string_pretty(&Sidecar { version: 1, lights: s.lights.clone(), lights_on: s.lights_on, turns: s.turns.clone(), locked_layers: s.locked_layers.clone(), lights_locked: s.lights_locked, hdr: s.hdr.clone() }).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&Sidecar { version: 1, lights: s.lights.clone(), lights_on: s.lights_on, turns: s.turns.clone(), locked_layers: s.locked_layers.clone(), lights_locked: s.lights_locked, hdr: s.hdr.clone(), making_of: s.making_of.filter(|m| !m.is_default()) }).map_err(|e| e.to_string())?;
     std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))
 }
 
@@ -108,6 +110,23 @@ mod tests {
         save(&vox, &Sidecar::default()).unwrap();
         assert!(!path_for(&vox).exists());
         assert!(load(&vox).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_making_of_intro_round_trips() {
+        let dir = std::env::temp_dir().join(format!("mm-sidecar-intro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vox = dir.join("a v2.vox");
+        let m = crate::making_of::Settings { on: true, seconds: 5.0 };
+        save(&vox, &Sidecar { making_of: Some(m), ..Default::default() }).unwrap();
+        assert_eq!(load(&vox).unwrap().unwrap().making_of, Some(m));
+        // Off at 3 seconds is nothing to keep.
+        save(&vox, &Sidecar { making_of: Some(Default::default()), ..Default::default() }).unwrap();
+        assert!(!path_for(&vox).exists());
+        // An older sidecar without it reads as none.
+        std::fs::write(path_for(&vox), r#"{"version":1,"lights_locked":true}"#).unwrap();
+        assert_eq!(load(&vox).unwrap().unwrap().making_of, None);
         std::fs::remove_dir_all(&dir).ok();
     }
 

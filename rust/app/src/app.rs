@@ -216,6 +216,11 @@ pub struct MirrorApp {
     pub history: crate::history::HistoryPanel,
     /// Watching the open file for changes made by other programs (watch.rs).
     pub watch: crate::watch::Watch,
+    /// The making-of intro's settings (making_of.rs; kept in the sidecar), as saved, and the
+    /// saves last found beside the open file (scene, when, what).
+    pub making_of: crate::making_of::Settings,
+    pub making_of_saved: crate::making_of::Settings,
+    pub making_of_found: Option<(PathBuf, Instant, Vec<crate::making_of::Save>)>,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -324,6 +329,9 @@ impl MirrorApp {
             outl: Default::default(),
             history: Default::default(),
             watch: Default::default(),
+            making_of: Default::default(),
+            making_of_saved: Default::default(),
+            making_of_found: None,
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply();
@@ -343,7 +351,7 @@ impl MirrorApp {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || self.hdr_dirty || (self.scene.is_some() && vox_settings::settings_fingerprint(&self.settings) != self.saved_look)
+        !self.editor.changed_models.is_empty() || self.editor.changed_graph || self.palette_dirty || self.materials_dirty || self.cameras_dirty || self.layers_dirty || self.keys_dirty || self.lights_dirty || self.hdr_dirty || self.making_of != self.making_of_saved || (self.scene.is_some() && vox_settings::settings_fingerprint(&self.settings) != self.saved_look)
     }
 
     /// What `unsaved` sees, in words (for the log when a scene becomes unsaved).
@@ -358,6 +366,7 @@ impl MirrorApp {
             (self.keys_dirty, "camera keys or end frame"),
             (self.lights_dirty, "lights"),
             (self.hdr_dirty, "HDR sky image"),
+            (self.making_of != self.making_of_saved, "making-of intro"),
         ]
         .iter()
         .filter(|(on, _)| *on)
@@ -532,6 +541,10 @@ impl MirrorApp {
                     Ok(None) => {}
                     Err(e) => self.log.add("error", format!("Ignoring Magic Mirror's sidecar file: {e}")),
                 }
+                // The making-of intro's settings, as saved (so not an unsaved change).
+                self.making_of = crate::making_of::saved_for(&vox_path, untitled);
+                self.making_of_saved = self.making_of;
+                self.making_of_found = None;
                 // The sky's HDR image, as saved with the scene.
                 self.hdr_dirty = false;
                 if self.settings.string("sky.mode", "uniform") == "hdr" {
@@ -638,6 +651,7 @@ impl MirrorApp {
                 locked_layers,
                 lights_locked: self.lights_locked,
                 hdr: self.hdr_path.as_ref().filter(|_| self.hdr.is_some()).map(|h| crate::sidecar::HdrRef::new(&path, h)),
+                making_of: Some(self.making_of),
             }
         };
         if let Err(e) = crate::sidecar::save(&path, &side) {
@@ -645,6 +659,8 @@ impl MirrorApp {
         }
         self.lights_dirty = false;
         self.hdr_dirty = false;
+        self.making_of_saved = self.making_of;
+        self.making_of_found = None;
         // Later saves copy from what's on disk now.
         let chunks = magic_prism::vox::parse(&bytes).map(|f| f.chunks);
         let scene = self.scene.as_mut().unwrap();
@@ -1448,7 +1464,7 @@ impl MirrorApp {
                 settings.set("cam.keys", serde_json::json!("[]"));
                 "the live camera".to_string()
             }
-            crate::export::Target::Animation { .. } if keys > 0 => {
+            crate::export::Target::Animation { .. } | crate::export::Target::Intro { .. } if keys > 0 => {
                 if off {
                     self.say("Note: the camera has a move that isn't keyed; the animation follows the camera keys");
                 }
@@ -1469,6 +1485,7 @@ impl MirrorApp {
                 match &target {
                     crate::export::Target::Image(p) => format!("image {}", p.display()),
                     crate::export::Target::Animation { dir, first, last, .. } => format!("frames {first}-{last} to {}", dir.display()),
+                    crate::export::Target::Intro { dir, first, .. } => format!("the making-of intro alone, ending on frame {first}, to {}", dir.display()),
                 },
                 w,
                 h,
@@ -1482,7 +1499,8 @@ impl MirrorApp {
         );
         let hdr = self.hdr.as_ref().filter(|_| self.settings.string("sky.mode", "uniform") == "hdr").map(|h| h.1.clone());
         let samples = self.settings.num("anim.exportSamples", 256.0).max(1.0) as u32;
-        self.export = Some(crate::export::Export::start(vox, settings, hdr, target, samples));
+        let intro = self.intro_job(&target);
+        self.export = Some(crate::export::Export::start_with(vox, settings, hdr, target, samples, intro));
     }
 
     /// Render the current frame at full size and save it as a PNG.
@@ -1525,10 +1543,52 @@ impl MirrorApp {
         }
     }
 
+    /// The making-of intro for an export: always for Render the intro only, for Render
+    /// animation when it's switched on; none (with the reason) when there aren't saves for it.
+    fn intro_job(&mut self, target: &crate::export::Target) -> Option<crate::making_of::Job> {
+        let want = match target {
+            crate::export::Target::Intro { .. } => true,
+            crate::export::Target::Animation { .. } => self.making_of.on,
+            crate::export::Target::Image(_) => false,
+        };
+        let s = self.scene.as_ref().filter(|_| want)?;
+        let saves = if self.untitled { vec![] } else { crate::making_of::find_saves(&s.path) };
+        match crate::making_of::found_text(&saves) {
+            Ok(found) => {
+                let job = crate::making_of::Job::new(&s.path, &saves, self.making_of.seconds(), self.model_ground());
+                self.log.add("export", format!("Making-of intro: {:.1} s from {found}", job.seconds));
+                Some(job)
+            }
+            Err(why) => {
+                self.say(format!("{why}; rendering the animation without it"));
+                None
+            }
+        }
+    }
+
+    /// Render just the making-of intro: its frames and `<name>_intro.mp4`, in a folder.
+    pub fn render_intro_only(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let saves = if self.untitled { vec![] } else { crate::making_of::find_saves(&s.path) };
+        if let Err(why) = crate::making_of::found_text(&saves) {
+            return self.say(why);
+        }
+        let name = magic_prism::coordinator::safe_name(&s.name);
+        let (first, _) = crate::export::frame_range(self.export_range, self.timeline_end());
+        if let Some(dir) = self.prefs.dialog("frames").set_title("Folder for the intro's frames").pick_folder() {
+            self.prefs.used_folder("frames", &dir);
+            self.start_export(crate::export::Target::Intro { dir, name, first });
+        }
+    }
+
     fn finish_export(&mut self, ctx: &egui::Context) {
         let Some(e) = &mut self.export else { return };
         ctx.request_repaint_after(Duration::from_millis(200));
-        if let Some(r) = e.poll() {
+        let polled = e.poll();
+        for line in std::mem::take(&mut e.notes) {
+            self.log.add("export", line);
+        }
+        if let Some(r) = polled {
             self.export = None;
             match r {
                 Ok((msg, path)) => {

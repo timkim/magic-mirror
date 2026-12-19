@@ -57,6 +57,7 @@ mod frames;
 mod reorder;
 mod watch;
 mod lens;
+mod making_of;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]
