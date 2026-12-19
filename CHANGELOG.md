@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.21.0
+
+- New: a making-of intro. Output > "Start with a making-of intro" plays the numbered saves beside
+  the open file (name v1.vox, name v2.vox, ...) in order, in the Model view's flat look and all
+  from the animation's first camera, then dissolves into the path-traced first frame, so the
+  animation follows without a seam. 3 seconds by default (1 to 15). "Render the intro only"
+  writes just the intro.
+- Intro frames are written as `<name>_intro_0000.png` and up; the animation's frames keep their
+  names. With ffmpeg present, `<name>.mp4` holds the intro and then the animation.
+- The intro is made on this PC only: a farm render does not include it.
+
 ## 0.20.0
 
 - New: camera keys can animate Aperture and Focus distance, for a focus pull or a changing depth
