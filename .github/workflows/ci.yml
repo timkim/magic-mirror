@@ -33,7 +33,7 @@ jobs:
       - name: Bundle the coordinator, worker and headless renderer
         run: |
           for t in coordinator worker render-headless inspect-vox; do
-            npx esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning tools/$t.ts --outfile=.build/$t.mjs
+            npx esbuild --bundle --platform=node --format=esm --packages=external --log-level=warning --loader:.wgsl=text tools/$t.ts --outfile=.build/$t.mjs
           done
 
   cloud:

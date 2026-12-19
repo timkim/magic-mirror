@@ -30,6 +30,11 @@ jobs:
           $v = (Select-String -Path app/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { Write-Error "Tag ${{ github.ref_name }} doesn't match app/Cargo.toml version $v"; exit 1 }
           "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Cargo.lock matches the versions in the Cargo.toml files
+        shell: pwsh
+        run: |
+          cargo metadata --locked --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Error "rust/Cargo.lock is out of date: its magic-mirror or magic-prism version differs from Cargo.toml. Run 'cargo build' in rust/, commit Cargo.lock, and tag that commit."; exit 1 }
       - run: cargo build --release --locked --workspace
       - run: cargo test --release --locked --workspace
       - name: Build the installer (Inno Setup)
