@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.1
+
+- **Release builds work again.** The release check ran a render test on GitHub's Windows machines, which have no graphics card; that test is now skipped there. No change to the app itself.
+
 ## 0.21.0
 
 - New: a making-of intro. Output > "Start with a making-of intro" plays the numbered saves beside

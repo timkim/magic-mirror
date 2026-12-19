@@ -84,6 +84,7 @@ jobs:
         with:
           workspaces: rust
       - run: cargo build --release --locked --workspace
+      - run: cargo test --release --locked --workspace
       - name: Build the installer (Inno Setup)
         shell: pwsh
         working-directory: .

@@ -162,6 +162,12 @@ fn nothing_below_the_ground_is_rendered() {
         eprintln!("no GPU: skipped");
         return;
     };
+    // GitHub's Windows runners have no GPU, only Windows' software adapter on DirectX 12, whose
+    // shader compiler rejects the path tracer. Rendering isn't tested there.
+    if r.adapter_name.contains("Basic Render Driver") {
+        eprintln!("software adapter ({}): skipped", r.adapter_name);
+        return;
+    }
     // Half sunk: z -4..3, the ground fixed at 0, seen from the side and above.
     let half = red_cube(-4);
     let side = [("cam.target", json!([0, 0, 0])), ("cam.yaw", json!(-135)), ("cam.pitch", json!(20)), ("cam.distance", json!(30))];
