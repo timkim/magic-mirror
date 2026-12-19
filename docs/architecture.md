@@ -11,7 +11,7 @@ rust/           magic-prism: the path tracer, the farm worker and coordinator, t
                 and the connection for Claude (connect.rs, bridge.rs)
 connector/      the Claude desktop connector (.mcpb) and its packer
 test-scenes/    one small scene per feature being matched, with MagicaVoxel reference renders
-tools/          scoring against the references (match-score.py) and scene generators
+tools/          scoring against the references (match-score.py, media-probe.py)
 ```
 
 **Rendering:** progressive path tracing, one sample per pixel per pass, accumulated and then tone mapped. The scene is stored sparsely: its box is split into 8×8×8 bricks and only bricks with voxels take memory, so the 1.3-million-voxel city is about 3 MB instead of 38 MB, and scenes can be up to 16,384 voxels on a side. Rays skip empty bricks, then step voxel by voxel inside occupied ones. Direct light (sun or HDR sky) is traced through a single shadow-ray call in the shader, which keeps GPU compile times short.

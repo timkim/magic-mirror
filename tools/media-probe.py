@@ -3,10 +3,10 @@
 
   python3 tools/media-probe.py [--only glass,cloud-absorb] [--samples 64] [--out match-out/probe]
                                [--set key=value] [--vox other.vox --ref name] [--no-render]
-                               [--renderer rust|node] [--no-build]
+                               [--no-build]
 
 Renders with the native renderer, rust/target/release/prism (built with cargo when missing or
-out of date); `--renderer node` uses the headless TypeScript one (.build/render.mjs) instead.
+out of date).
 
 For each scene it reports, for MagicaVoxel's reference and for Magic Prism, in linear light
 (the ACES curve and gamma undone), for each of the three cubes (d = 0.01, 0.05, 0.25):
@@ -225,8 +225,6 @@ def main():
     ap.add_argument('--no-render', action='store_true', help='reuse the Magic Prism images already in --out')
     ap.add_argument('--no-denoise', action='store_true')
     ap.add_argument('--json', default='')
-    ap.add_argument('--renderer', default='rust', choices=['rust', 'node'],
-                    help='rust (default): rust/target/release/prism; node: the headless TypeScript renderer (.build/render.mjs)')
     ap.add_argument('--no-build', action='store_true', help="don't rebuild prism, use the binary that is there")
     a = ap.parse_args()
     global RENDER
@@ -238,7 +236,7 @@ def main():
         variant(os.path.join(MATCH, src + '.vox'), dst, material=json.loads(mat), colour=tuple(int(c) for c in col.split(',')) if col else None)
         return
     if not a.no_render or a.vox or not os.path.exists(os.path.join(out, 'layout.npz')):
-        RENDER = renderers.command(a.renderer, build=not a.no_build)
+        RENDER = renderers.command(build=not a.no_build)
     L = layout(out, a.samples)
     allres = {}
     if a.vox:

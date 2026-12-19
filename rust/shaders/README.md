@@ -1,4 +1,4 @@
-These `.wgsl` files are the single copy of Magic Mirror's shaders: Rust embeds them with `include_str!` (`rust/src/renderer.rs`), and the web app imports the same files as text (`src/render/shaders/*.wgsl.ts`: Vite and vitest through `?raw`, the esbuild bundles through `--loader:.wgsl=text`).
+These `.wgsl` files are the single copy of Magic Mirror's shaders: Rust embeds them with `include_str!` (`rust/src/renderer.rs`).
 
 | File | What it is |
 | --- | --- |

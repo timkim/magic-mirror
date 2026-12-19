@@ -4,8 +4,8 @@ Each `<name>.magicavoxel.png` is a MagicaVoxel 0.99.7 render (540 × 960, 1024 s
 `<name>.vox` is that scene **saved by MagicaVoxel after rendering**, so its render settings (`rOBJ`)
 and camera slot 0 (`rCAM`) are exactly what MagicaVoxel used. `<name>.settings.json` tells
 `tools/match-score.py` how to render it here (`cam.slot` 0; `-trshadow` references reuse another
-scene's `.vox` with TR-Shadow on). Score them with `npm run match` (or
-`python3 tools/match-score.py --only match/`).
+scene's `.vox` with TR-Shadow on). Score them with
+`python3 tools/match-score.py --only match/`.
 
 Sampling switches were MagicaVoxel's defaults (Stochastic, Anti-Aliasing and Shadow on;
 MIS-Reflect, MIS-Scatter, Pixelated and TR-Shadow off), bounces 2 / 5 / 5, energy 3.
@@ -32,7 +32,7 @@ MIS-Reflect, MIS-Scatter, Pixelated and TR-Shadow off), bounces 2 / 5 / 5, energ
 1. Start from a `.vox` in this folder (it has MagicaVoxel's full set of settings) and change only
    what the new reference needs. **Don't hand MagicaVoxel a file with settings missing:** it keeps
    whatever the previously opened scene had for every `rOBJ` the file lacks (fog, sky mode, sun),
-   and its panels can show one thing while it renders another. `tools/make-match-scenes.ts` writes
+   and its panels can show one thing while it renders another. `prism scenes` writes
    such minimal files; they are only safe as the first scene opened in a fresh MagicaVoxel.
 2. In MagicaVoxel: open the file, Render tab, set the image size, then in the console (F1)
    `set cam_slot 0 | cam load`. Loading a slot marks the file changed, so save (Ctrl+S) before

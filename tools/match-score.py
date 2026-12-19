@@ -4,15 +4,12 @@
   python3 tools/match-score.py [--scale 0.5] [--samples 64] [--out match-out] [--only a,b]
                                [--no-denoise] [--set key=value] [--json scores.json]
                                [--check baseline.json [--tolerance 0.3]]
-                               [--renderer rust|node] [--no-build]
+                               [--no-build]
   python3 tools/match-score.py --scale 1 --samples 256 --only glass,fog
   python3 tools/match-score.py --check test-scenes/reference/baseline-scores.json
-  npm run match                       (the TypeScript renderer: builds .build/render.mjs, then
-                                       scores with --renderer node)
 
 It renders with the native renderer, rust/target/release/prism (built first with cargo when it
-is missing or older than its sources); nothing needs Node. `--renderer node` scores the headless
-TypeScript renderer instead (.build/render.mjs, a cross-check while the web app exists).
+is missing or older than its sources).
 
 Every test-scenes/reference/**/<name>.magicavoxel.png is a reference. Beside it,
 <name>.settings.json (optional) says how MagicaVoxel rendered it: a flat dict of render settings
@@ -104,9 +101,6 @@ def main():
     ap.add_argument('--no-denoise', action='store_true')
     ap.add_argument('--set', action='append', default=[], help='extra key=value for every render')
     ap.add_argument('--json', default='', help='also write the scores here')
-    ap.add_argument('--renderer', default='rust', choices=['rust', 'node'],
-                    help='rust (default): rust/target/release/prism, built with cargo when missing or out of date; '
-                         'node: the headless TypeScript renderer, .build/render.mjs (npm run match builds it)')
     ap.add_argument('--no-build', action='store_true', help="don't rebuild prism, use the binary that is there")
     ap.add_argument('--check', default='', metavar='BASELINE.json',
                     help='compare blur scores with this earlier --json file; exit 1 if any scene got worse by more than --tolerance')
@@ -118,7 +112,7 @@ def main():
             baseline = json.load(open(a.check))['scenes']
         except (OSError, ValueError, KeyError) as e:
             sys.exit(f'--check {a.check}: not a scores file written by --json ({e})')
-    render_cmd = renderers.command(a.renderer, build=not a.no_build)
+    render_cmd = renderers.command(build=not a.no_build)
     out = a.out if os.path.isabs(a.out) else os.path.join(ROOT, a.out)
     os.makedirs(out, exist_ok=True)
     sigma = max(0.5, BLUR_SIGMA * a.scale)
@@ -180,7 +174,7 @@ def main():
 
     total = time.time() - t_all
     if rows:
-        print(f'\nMagic Prism ({a.renderer}) vs MagicaVoxel: scale {a.scale:g}, {a.samples} samples, denoise {"off" if a.no_denoise else "on"}'
+        print(f'\nMagic Prism vs MagicaVoxel: scale {a.scale:g}, {a.samples} samples, denoise {"off" if a.no_denoise else "on"}'
               + (', ' + ' '.join(a.set) if a.set else '') + f' ({total:.0f}s)\n')
         print('| scene | size | diff | blur | p99 | bias R | bias G | bias B | secs |')
         print('|---|---|---:|---:|---:|---:|---:|---:|---:|')
@@ -193,7 +187,7 @@ def main():
         mean = lambda k: sum(v[k] for v in rows.values()) / n
         print(f"| **mean of {n}** | | {mean('diff'):.2f} | {mean('blur'):.2f} | {mean('p99'):.1f} | | | | {total:.0f} |")
     if a.json:
-        json.dump({'renderer': a.renderer, 'scale': a.scale, 'samples': a.samples, 'denoise': not a.no_denoise, 'set': a.set, 'seconds': round(total, 1), 'scenes': rows},
+        json.dump({'renderer': 'rust', 'scale': a.scale, 'samples': a.samples, 'denoise': not a.no_denoise, 'set': a.set, 'seconds': round(total, 1), 'scenes': rows},
                   open(a.json, 'w'), indent=1)
     if baseline is not None:
         sys.exit(check(rows, failed, baseline, a.tolerance, a.check, bool(only)))

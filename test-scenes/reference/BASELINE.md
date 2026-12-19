@@ -1,11 +1,12 @@
 # Match baseline
 
-How far Magic Prism (the Node renderer, `tools/render-headless.ts`) is from the MagicaVoxel 0.99.7
-references in this folder. Numbers are 8-bit levels (0-255); lower is better.
+How far Magic Prism was from the MagicaVoxel 0.99.7
+references in this folder on the date below, measured with the TypeScript renderer the project had
+then (since removed; `prism` is the renderer now). Numbers are 8-bit levels (0-255); lower is better.
 
 - Date: 2026-12-03
 - Commit: 6c8b40a (renderer unchanged since 186dba9, version 0.12.0)
-- Command: `npm run match` = `python3 tools/match-score.py --scale 0.5 --samples 64`, denoise on
+- Command: `python3 tools/match-score.py --scale 0.5 --samples 64`, denoise on
 - Machine: lavapipe (software Vulkan), 2 cores; the whole run took 133 s. The scores came out the
   same on two runs.
 
@@ -47,7 +48,7 @@ Edges were checked at full size by finding the shift between the two images' edg
 | 01 to 05 | MagicaVoxel's camera for a .vox with no stored camera (below) | under 0.1 px |
 | lamp-test, lamp-flux, lamp-test-bloom, bloom/* | slot 0 stored in the .vox by MagicaVoxel | under 0.1 px |
 
-The five test scenes were written by `npm run scenes` and hold no camera, so MagicaVoxel used its
+The five test scenes were written by the scene generator (now `prism scenes`) and hold no camera, so MagicaVoxel used its
 own. Fitting yaw, pitch, distance and target to each render by edge alignment gave the same rule
 for all five, exact to the fit's precision (0.03 in distance):
 
@@ -57,13 +58,13 @@ for all five, exact to the fit's precision (0.03 in distance):
 - distance = the bounding box's diagonal + 20 voxels
 
 The lamp files line up with their stored cameras as they are, which confirms the perspective slot
-mapping in `src/vox/renderSettings.ts` (`YAW_OFFSET` -90, pitch negated, `_radius` as distance) at
+mapping (`YAW_OFFSET` -90, pitch negated, `_radius` as distance) at
 yaw 0. Other yaws and orthographic slots have no reference yet.
 
 ## Known geometry mismatch: 03-rotations
 
 Three of the four L shapes sit one voxel off MagicaVoxel's (the floor and the unrotated L line
-up). `transformVoxel` in `src/vox/scene.ts` places cell `v` at `R * (v - floor(size / 2)) + T`.
+up). At the time, the scene code placed cell `v` at `R * (v - floor(size / 2)) + T`.
 MagicaVoxel turns the voxel's cube, not its corner: the cell is
 `floor(R * (v + 0.5 - floor(size / 2)) + T)`, which is one less along every world axis the
 rotation flips. With the three translations moved by that much (rotation 17: x - 1; 52: x - 1 and

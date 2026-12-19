@@ -1,21 +1,20 @@
-"""Which renderer the scoring tools run: the native one (rust/target/release/prism) or the
-headless TypeScript one (.build/render.mjs, kept as a cross-check until the web app goes).
+"""The renderer the scoring tools run: rust/target/release/prism, built first when it is missing
+or older than its sources.
 
-Both take the same arguments: <scene.vox> <out.png> --samples N --set key=value ...
+It takes: <scene.vox> <out.png> --samples N --set key=value ...
 """
 import os, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUST = os.path.join(ROOT, 'rust')
 PRISM = os.path.join(RUST, 'target', 'release', 'prism.exe' if os.name == 'nt' else 'prism')
-NODE_RENDER = os.path.join(ROOT, '.build', 'render.mjs')
 BUILD_HINT = 'build it with `cargo build --release` in rust/ (Rust from https://rustup.rs)'
 
 
 def _newest_source():
     """The latest change to anything the prism binary is built from."""
     newest = 0.0
-    for top in ('src', 'shaders', 'build.rs', 'Cargo.toml', 'Cargo.lock', os.path.join('..', 'src', 'render', 'shaders')):
+    for top in ('src', 'shaders', 'build.rs', 'Cargo.toml', 'Cargo.lock'):
         path = os.path.join(RUST, top)
         if os.path.isfile(path):
             newest = max(newest, os.path.getmtime(path))
@@ -32,14 +31,10 @@ def _build_prism():
     return False
 
 
-def command(renderer, build=True):
-    """The start of the render command line for 'rust' or 'node'. Exits with what to do when
-    the renderer isn't there. The Rust one is built first when it is missing or older than its
-    sources (and cargo is installed); pass build=False to use whatever binary exists."""
-    if renderer == 'node':
-        if not os.path.exists(NODE_RENDER):
-            sys.exit('.build/render.mjs is missing: use `npm run match`, or run `npm run render` once (needs Node)')
-        return ['node', NODE_RENDER]
+def command(build=True):
+    """The start of the render command line. Exits with what to do when prism isn't there. It is
+    built first when it is missing or older than its sources (and cargo is installed); pass
+    build=False to use whatever binary exists."""
     missing = not os.path.exists(PRISM)
     stale = not missing and os.path.getmtime(PRISM) < _newest_source()
     if (missing or stale) and build:
