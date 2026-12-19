@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.21.2
+
+- **New icon:** an ornate voxel wall mirror, blue glass in a gold rim with gold webbing round it, in place of the blue cube. It is a real voxel model (`rust/app/assets/icon.vox`) rendered by Magic Prism, and is used for the app window, the taskbar, the installer and the Claude connector.
+
 ## 0.21.1
 
 - **Release builds work again.** The release check ran a render test on GitHub's Windows machines, which have no graphics card; that test is now skipped there. No change to the app itself.
