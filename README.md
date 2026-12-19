@@ -95,7 +95,6 @@ For people working on the code:
 
 - [How it's built](docs/architecture.md)
 - [Matching MagicaVoxel's look](docs/matching-magicavoxel.md)
-- [Roadmap](docs/roadmap.md)
 - [Building the Claude connector](connector/pack.py): `python3 connector/pack.py` writes `connector/dist/magic-mirror.mcpb`
 
 ## Licence
