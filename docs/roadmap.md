@@ -1,7 +1,6 @@
 # Roadmap
 
 
-- **Cloud:** the public site (accounts, uploads, storage on R2); finished videos viewable from the phone.
 - **Editor:** multi-select and grouping, drag-and-drop in the outliner, pattern brush.
 - **Camera:** import and export MagicaVoxel-Animation-Script camera files; roll and focus keys.
 - **Look:** calibrate the items listed above against MagicaVoxel renders; fog and subsurface media; edges and grid.

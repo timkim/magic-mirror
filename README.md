@@ -90,8 +90,6 @@ Any PC on your network can help render an animation. In the app, **Start the far
 
 - [Full reference for the native app](docs/native-app.md)
 - [Render farm and the `prism` command](docs/render-farm.md)
-- [The browser version](docs/web-app.md)
-- [The phone and claude.ai connector (Cloudflare Worker)](cloud/README.md)
 
 For people working on the code:
 
