@@ -158,16 +158,25 @@ fn red_pixels(r: &mut Renderer, vox_bytes: &[u8], pairs: &[(&str, Value)]) -> (u
 
 #[test]
 fn nothing_below_the_ground_is_rendered() {
+    // GitHub's Windows runners have no GPU, only Windows' software adapter on DirectX 12, whose
+    // shader compiler rejects the path tracer (the pipeline is built in Renderer::new, so this
+    // has to be asked first). Rendering isn't tested there.
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }));
+    if let Ok(a) = &adapter {
+        let info = a.get_info();
+        if info.device_type == wgpu::DeviceType::Cpu && info.backend == wgpu::Backend::Dx12 {
+            eprintln!("software adapter ({}): skipped", info.name);
+            return;
+        }
+    }
     let Ok(mut r) = Renderer::new() else {
         eprintln!("no GPU: skipped");
         return;
     };
-    // GitHub's Windows runners have no GPU, only Windows' software adapter on DirectX 12, whose
-    // shader compiler rejects the path tracer. Rendering isn't tested there.
-    if r.adapter_name.contains("Basic Render Driver") {
-        eprintln!("software adapter ({}): skipped", r.adapter_name);
-        return;
-    }
     // Half sunk: z -4..3, the ground fixed at 0, seen from the side and above.
     let half = red_cube(-4);
     let side = [("cam.target", json!([0, 0, 0])), ("cam.yaw", json!(-135)), ("cam.pitch", json!(20)), ("cam.distance", json!(30))];
