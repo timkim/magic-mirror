@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.1
+
+- **Switching palettes now leaves only the new palette in the grid.** The new colours fill the first slots in their own order; every voxel moves to the slot with its nearest colour; everything else is cleared to dark grey. A colour in use with a material (glass, metal, emit…) keeps it, in a slot of its own right after the palette. Still one undo step. (In 0.22.0 the used slots were recoloured where they sat, so the new palette was hard to pick out.)
+- **The brush follows its colour** to the new slot, or goes to slot 1 if no voxel used it.
+- After a switch, placed assets, imports and pasted objects put their new colours in the cleared slots first, and saving leaves out MagicaVoxel's palette display order and row names, which described the old palette.
+- **Fix:** palette changes were lost when saving a `.vox` that had no palette stored in it (old files).
+
 ## 0.22.0
 
 - **Palette switcher:** a **Palettes** button at the top of the palette column switches the scene to PICO-8 (Lexaloffle Games), Resurrect 64 (Kerrie Lake), Sweetie 16 (GrafxKid) or mulfok32 (mulfok). Every colour in use changes to the nearest colour in the new palette and keeps its material; the first free slots get the palette's colours to paint with. Voxels don't change, and it is one undo step ("Palette: PICO-8").
