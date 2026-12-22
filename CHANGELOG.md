@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.4 (Magic Prism 0.2.16)
+
+- **Fix (Render view and farm, orthographic): the near part of the scene is no longer cut off.** The path tracer had the same fault as the Model view in 0.22.3: in an orthographic view with a short orbit distance, everything nearer than that distance (voxels and ground) was left out below a straight line across the picture. Rays now start before the scene whatever the distance, so stills, animations and farm frames come out whole.
+- Not changed: an orthographic view **with fog on** still measures from the orbit distance, because that distance is what the fog is measured over.
+- **The renderer changed, so every farm PC needs this build** (the farm refuses workers on an older one).
+
 ## 0.22.3
 
 - **Fix (Model view, orthographic): the near part of the scene no longer disappears below a straight line.** In an orthographic view the camera's orbit distance decided where rays started, so with a short distance everything nearer than that (voxels, ground and grid) was left out and the background colour filled the bottom of the view. Rays now start before the scene whatever the distance. Clicking, selecting and drawing on that near part work again too.

@@ -743,7 +743,23 @@ fn cameraRay(px: vec2f, ro: ptr<function, vec3f>, rd: ptr<function, vec3f>) {
   let fwd = P.camFwd.xyz; let right = P.camRight.xyz; let up = P.camUp.xyz;
   let k = P.camRight.w;
   if (P.camUp.w > 0.5) {
-    *ro = P.camPos.xyz + right * (ndc.x * k * aspect) + up * (ndc.y * k);
+    var o = P.camPos.xyz + right * (ndc.x * k * aspect) + up * (ndc.y * k);
+    // Orthographic: the eye is a plane through the camera's position, and nothing should count
+    // as behind it. With a short orbit distance that plane cuts through the scene, and everything
+    // on its near side (voxels and ground) was left out below a straight line across the picture.
+    // Start each ray back along its own line, before the voxels and before the ground. Not in
+    // fog: there the distance from the eye plane is what the fog is measured over.
+    if (P.fog.w <= 0.0) {
+      let half = vec3f(P.dims.xyz) * 0.5;
+      let reach = length(half) + 2.0;
+      var back = max(dot(o - (P.gridOrigin.xyz + half), fwd) + reach, 0.0);
+      if (P.ground.w > 0.5 && fwd.z < 0.0) {
+        // (Capped: near side-on the ground runs off a very long way, and far starts lose precision.)
+        back = max(back, min(1.0 - (P.gridOrigin.w - o.z) / fwd.z, 2.0 * reach + 8192.0));
+      }
+      o -= fwd * back;
+    }
+    *ro = o;
     *rd = fwd;
     return;
   }

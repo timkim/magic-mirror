@@ -198,4 +198,13 @@ fn nothing_below_the_ground_is_rendered() {
     let (there, _) = red_pixels(&mut r, &deep, &[below.as_slice(), &[(GROUND_HEIGHT, json!(0)), ("ground.enabled", json!(false))]].concat());
     assert_eq!(gone, 0, "below the ground: not rendered");
     assert!(there > 100, "{there}");
+
+    // Orthographic: the picture doesn't depend on the orbit distance. With a short one the eye
+    // plane passes through the cube, and the half of it on the near side must still be drawn.
+    let standing = red_cube(0);
+    let ortho = |d: f64| [("cam.projection", json!("orth")), ("cam.orthoSize", json!(30)), ("cam.target", json!([0, 0, 4])), ("cam.yaw", json!(-135)), ("cam.pitch", json!(20)), ("cam.distance", json!(d))];
+    let (far, _) = red_pixels(&mut r, &standing, &ortho(300.0));
+    let (near, _) = red_pixels(&mut r, &standing, &ortho(1.0));
+    assert!(far > 100, "{far}");
+    assert!((near as i64 - far as i64).abs() * 50 <= far as i64, "orthographic at distance 1: {near} red pixels, at 300: {far}");
 }
