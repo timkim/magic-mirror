@@ -2098,6 +2098,36 @@ impl Editor {
         self.version += 1;
     }
 
+    /// Change several palette entries as one undo step (none when nothing changes). Pushed as one
+    /// step, not joined afterwards, so a whole palette can't push older steps off the history.
+    pub fn set_palettes(&mut self, file: &mut VoxFile, entries: Vec<(u8, [u8; 4], Option<magic_prism::vox::Dict>)>) {
+        let mut steps = vec![];
+        for (i, color, material) in entries.into_iter().filter(|e| e.0 > 0) {
+            let index = i as usize;
+            let before = (file.palette[index], file.materials.get(&(i as i32)).cloned());
+            let after = (color, material);
+            if before == after {
+                continue;
+            }
+            file.palette[index] = color;
+            match &after.1 {
+                Some(m) => file.materials.insert(i as i32, m.clone()),
+                None => file.materials.remove(&(i as i32)),
+            };
+            steps.push(Step::Palette(PaletteStep { index, before, after }));
+        }
+        self.palette_sealed = true;
+        let label = match steps.as_slice() {
+            [] => return,
+            [Step::Palette(p)] if p.before.1 != p.after.1 => format!("Set material {}", p.index),
+            [Step::Palette(p)] => format!("Set colour {}", p.index),
+            many => format!("Set {} colours", many.len()),
+        };
+        let step = if steps.len() == 1 { steps.remove(0) } else { Step::Multi(steps) };
+        self.push(step, label);
+        self.version += 1;
+    }
+
     /// The next palette change starts a new undo step (call when a drag or edit ends).
     pub fn seal_palette(&mut self) {
         self.palette_sealed = true;

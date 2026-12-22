@@ -58,6 +58,7 @@ mod reorder;
 mod watch;
 mod lens;
 mod making_of;
+mod palette_presets;
 #[cfg(test)]
 mod ported_tests;
 #[cfg(test)]

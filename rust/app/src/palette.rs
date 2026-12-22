@@ -39,6 +39,8 @@ pub struct PaletteUi {
     /// The colour editor's fixed part's height (colour number to RGB/HSV sliders), as last
     /// drawn: the left column keeps room for it under the grid (palette_fit.rs).
     pub editor_fixed: Option<f32>,
+    /// The imported palettes in the Palettes list (read from disk when the list opens).
+    pub imported: Option<Vec<crate::palette_presets::Palette>>,
 }
 
 pub fn code(c: [u8; 3]) -> String {
@@ -151,13 +153,7 @@ impl MirrorApp {
     /// Change several palette entries as one undo step.
     pub fn set_palette_entries(&mut self, entries: Vec<(u8, [u8; 4], Option<Dict>)>) {
         let Some(s) = &mut self.scene else { return };
-        let len = self.editor.undo_len();
-        for (i, c, m) in entries {
-            self.editor.seal_palette();
-            self.editor.set_palette(&mut s.baker.file, i as usize, c, m);
-        }
-        self.editor.seal_palette();
-        self.editor.join_since(len);
+        self.editor.set_palettes(&mut s.baker.file, entries);
         self.palette_changed();
     }
 

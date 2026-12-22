@@ -379,6 +379,7 @@ impl MirrorApp {
             ui.label(theme::dim("Open a scene to see its palette"));
             return;
         }
+        self.palettes_button(ui);
         let fit = crate::palette_fit::fit_in(ui, self.pal.editor_fixed.unwrap_or_else(|| crate::palette_fit::fixed_estimate(ui)));
         self.palette(ui, &fit);
         // Its rows lay themselves out in the column's width (column_fit.rs).
@@ -437,7 +438,7 @@ impl MirrorApp {
         let file = &mut scene.baker.file;
         let used: std::collections::HashSet<u8> = match &self.editor.editing {
             Some(e) if self.pal.mask => file.models[e.model].voxels.iter().map(|v| v[3]).collect(),
-            _ => file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect(),
+            _ => crate::palette_presets::used_colours(file),
         };
         // Its place and cell size (palette_fit.rs): the same whichever colour is selected.
         let (cols, rows, size) = (fit.cols, fit.rows, fit.size);

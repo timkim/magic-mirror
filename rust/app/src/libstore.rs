@@ -270,7 +270,7 @@ pub fn read_index(dir: &Path) -> Result<Vec<Entry>, String> {
 
 /// Replace a file in one move: written beside it first, then renamed over it, so a crash or a
 /// full disk never leaves half a file.
-fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
