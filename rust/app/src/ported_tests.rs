@@ -6,7 +6,7 @@
 //! rust/tests/support): object i is transform node 2 + 2i with shape node 3 + 2i, under group 1.
 
 #[path = "../../tests/support/mod.rs"]
-mod support;
+pub mod support;
 
 use crate::edit::{layer_state, Brush, Command, Editor, Mods, Ray, Shape, Target, Undone};
 use crate::objects;

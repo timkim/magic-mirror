@@ -920,6 +920,13 @@ impl Fragment {
             }
         }
     }
+
+    /// Follow a switch of palette in the file it was copied in: `map` gives its new colour
+    /// indices, `file` how those look now.
+    pub fn follow_palette(&mut self, map: &[u8; 256], file: &VoxFile) {
+        self.remap_colours(map);
+        self.palette = self.colours().into_iter().map(|i| (i, file.palette[i as usize], file.materials.get(&(i as i32)).cloned())).collect();
+    }
 }
 
 /// Move objects (every key) by `d`.

@@ -303,7 +303,7 @@ pub fn build(bytes: &[u8], file: &VoxFile, paths: &[Vec<i32>], name: Option<&str
     let baked = objects::bake_eases(&f);
     changes.graph = true;
     changes.layers = true;
-    let data = magic_prism::vox_write::save(bytes, baked.as_ref().unwrap_or(&f), &changes);
+    let data = crate::palette_presets::save(bytes, baked.as_ref().unwrap_or(&f), &changes);
     // Check it reads back with the same voxels.
     let back = magic_prism::vox::parse(&data).map_err(|e| format!("written file doesn't read back: {e}"))?;
     let back_vox = voxels_by_object(&back, &[vec![]]);

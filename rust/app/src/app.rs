@@ -616,6 +616,9 @@ impl MirrorApp {
         // its rOBJ entries; only those entries are written again. The ground's height among
         // them, when a model has moved below (or the lowest one above) it.
         self.sync_ground();
+        if self.editor.plain_order {
+            crate::palette_presets::forget_old_rows(&mut self.scene.as_mut().unwrap().baker.file);
+        }
         let look = vox_settings::settings_to_vox(&mut self.scene.as_mut().unwrap().baker.file, &self.settings);
         let scene = self.scene.as_ref().unwrap();
         let mut changes = Changes {
@@ -632,7 +635,7 @@ impl MirrorApp {
         if baked.is_some() {
             changes.graph = true;
         }
-        let bytes = vox_write::save(&scene.bytes, baked.as_ref().unwrap_or(&scene.baker.file), &changes);
+        let bytes = crate::palette_presets::save(&scene.bytes, baked.as_ref().unwrap_or(&scene.baker.file), &changes);
         if let Err(e) = std::fs::write(&path, &bytes) {
             self.say(format!("Couldn't save: {e}"));
             return false;
@@ -1448,7 +1451,7 @@ impl MirrorApp {
             render_objects: false,
             materials: self.materials_dirty,
         };
-        Some(vox_write::save(&s.bytes, &s.baker.file, &changes))
+        Some(crate::palette_presets::save(&s.bytes, &s.baker.file, &changes))
     }
 
     fn start_export(&mut self, target: crate::export::Target) {

@@ -35,11 +35,11 @@ pub struct ColourMatch {
 }
 
 /// A material that looks like no material at all.
-fn plain(m: Option<&Dict>) -> bool {
+pub fn plain(m: Option<&Dict>) -> bool {
     m.is_none_or(|d| d.get("_type").is_none_or(|t| t == "_diffuse"))
 }
 
-fn same_material(a: Option<&Dict>, b: Option<&Dict>) -> bool {
+pub fn same_material(a: Option<&Dict>, b: Option<&Dict>) -> bool {
     (plain(a) && plain(b)) || a == b
 }
 
@@ -48,7 +48,8 @@ fn same_material(a: Option<&Dict>, b: Option<&Dict>) -> bool {
 /// otherwise an entry that looks the same anywhere in the palette is used; the rest go into
 /// slots no voxel uses, side by side in their old order when there's a run of free slots long
 /// enough (so a block of colours stays a block), else one by one; and when the palette is full,
-/// onto the nearest colour.
+/// onto the nearest colour. Slots a palette switch cleared go first, so the new palette's own
+/// unused colours are kept while there are any.
 pub fn match_colours(file: &VoxFile, incoming: &[(u8, [u8; 4], Option<Dict>)]) -> ColourMatch {
     let mut map = [0u8; 256];
     for (i, m) in map.iter_mut().enumerate() {
@@ -75,11 +76,13 @@ pub fn match_colours(file: &VoxFile, incoming: &[(u8, [u8; 4], Option<Dict>)]) -
         }
     }
     let n = homeless.len();
-    let run = (1..=256usize.saturating_sub(n)).find(|&s| n > 0 && (s..s + n).all(|i| !taken.contains(&(i as u8))));
+    let cleared: BTreeSet<u8> = (1..=255u8).filter(|&i| !taken.contains(&i) && file.palette[i as usize] == crate::palette_presets::CLEARED && plain(file.materials.get(&(i as i32)))).collect();
+    let find_run = |free: &dyn Fn(u8) -> bool| (1..=256usize.saturating_sub(n)).find(|&s| n > 0 && (s..s + n).all(|i| free(i as u8)));
+    let run = find_run(&|i| cleared.contains(&i)).or_else(|| if cleared.is_empty() { find_run(&|i| !taken.contains(&i)) } else { None });
     let mut new_entries = vec![];
     let mut nearest = 0;
     for (k, c) in homeless.into_iter().enumerate() {
-        let slot = run.map(|s| (s + k) as u8).or_else(|| (1..=255u8).find(|i| !taken.contains(i)));
+        let slot = run.map(|s| (s + k) as u8).or_else(|| cleared.iter().copied().find(|i| !taken.contains(i))).or_else(|| (1..=255u8).find(|i| !taken.contains(i)));
         match slot {
             Some(i) => {
                 taken.insert(i);

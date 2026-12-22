@@ -436,11 +436,8 @@ impl Editor {
                     None => by_model.push((m, lo, hi)),
                 }
             }
-            for (m, lo, hi) in by_model {
-                if m < baker.file.models.len() {
-                    boxes.extend(Self::refresh(baker, m, lo, hi));
-                }
-            }
+            by_model.retain(|r| r.0 < baker.file.models.len());
+            boxes.extend(Self::refresh_all(baker, by_model));
             if !boxes.is_empty() {
                 out.push(Undone::Voxels(boxes));
             }

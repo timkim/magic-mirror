@@ -334,6 +334,22 @@ enum Step {
     /// Layers renumbered by a reorder (reorder.rs): (old id, new id) for each; the locked
     /// layers follow (the nodes and the layers' names are in the Graph and Layers steps with it).
     LayerIds(Box<Vec<(i32, i32)>>),
+    /// Every voxel's colour index changed by one table (switching palettes).
+    Reindex(Box<Reindex>),
+}
+
+/// What `Step::Reindex` keeps. Several colours can become one, so undoing needs the voxels as
+/// they were (4 bytes each); doing it again needs only the table.
+struct Reindex {
+    map: [u8; 256],
+    /// The models it changes, with their voxels before.
+    before: Vec<(usize, Vec<[u8; 4]>)>,
+    /// The copied voxels before: they follow, both ways, unless others were copied since.
+    clip: Option<Vec<([i32; 3], u8)>>,
+    /// The open turns before: they stay open, both ways.
+    turns: Vec<crate::turn::Turn>,
+    /// `Editor::plain_order` before.
+    plain_order: bool,
 }
 
 /// The file's layers (LAYR dicts) and hidden layers.
@@ -468,6 +484,9 @@ pub struct Editor {
     pub actor: Actor,
     /// The history's own bookkeeping (edit/history.rs).
     hist: history::Book,
+    /// The palette was switched: a save leaves out MagicaVoxel's display order of the old one
+    /// and its row names (palette_presets.rs `forget_old_rows`).
+    pub plain_order: bool,
 }
 
 pub fn is_group(file: &VoxFile, node: i32) -> bool {
@@ -616,6 +635,7 @@ impl Editor {
             float_next: None,
             actor: Actor::You,
             hist: history::Book::default(),
+            plain_order: false,
         }
     }
 
@@ -1271,6 +1291,22 @@ impl Editor {
             return vec![];
         }
         baker.refresh(&boxes)
+    }
+
+    /// `refresh` for several models at once: each placement is looked at once and the grid put
+    /// right in one go, however many models there are.
+    fn refresh_all(baker: &mut SceneBaker, regions: Vec<(usize, [i32; 3], [i32; 3])>) -> Vec<GridBox> {
+        let by_model: HashMap<usize, ([i32; 3], [i32; 3])> = regions.into_iter().map(|(m, lo, hi)| (m, (lo, hi))).collect();
+        let boxes: Vec<GridBox> = baker
+            .placed()
+            .iter()
+            .filter_map(|p| {
+                let (lo, hi) = *by_model.get(&p.model)?;
+                let (a, b) = local_box_world(&baker.file, p, lo, hi);
+                baker.grid_box(a, b)
+            })
+            .collect();
+        if boxes.is_empty() { vec![] } else { baker.refresh(&boxes) }
     }
 
     fn union(a: Option<([i32; 3], [i32; 3])>, b: Option<([i32; 3], [i32; 3])>) -> Option<([i32; 3], [i32; 3])> {
@@ -2101,6 +2137,20 @@ impl Editor {
     /// Change several palette entries as one undo step (none when nothing changes). Pushed as one
     /// step, not joined afterwards, so a whole palette can't push older steps off the history.
     pub fn set_palettes(&mut self, file: &mut VoxFile, entries: Vec<(u8, [u8; 4], Option<magic_prism::vox::Dict>)>) {
+        let mut steps = self.change_entries(file, entries);
+        let label = match steps.as_slice() {
+            [] => return,
+            [Step::Palette(p)] if p.before.1 != p.after.1 => format!("Set material {}", p.index),
+            [Step::Palette(p)] => format!("Set colour {}", p.index),
+            many => format!("Set {} colours", many.len()),
+        };
+        let step = if steps.len() == 1 { steps.remove(0) } else { Step::Multi(steps) };
+        self.push(step, label);
+        self.version += 1;
+    }
+
+    /// Change palette entries; returns a step for each that changed, not pushed.
+    fn change_entries(&mut self, file: &mut VoxFile, entries: Vec<(u8, [u8; 4], Option<magic_prism::vox::Dict>)>) -> Vec<Step> {
         let mut steps = vec![];
         for (i, color, material) in entries.into_iter().filter(|e| e.0 > 0) {
             let index = i as usize;
@@ -2117,15 +2167,78 @@ impl Editor {
             steps.push(Step::Palette(PaletteStep { index, before, after }));
         }
         self.palette_sealed = true;
-        let label = match steps.as_slice() {
-            [] => return,
-            [Step::Palette(p)] if p.before.1 != p.after.1 => format!("Set material {}", p.index),
-            [Step::Palette(p)] => format!("Set colour {}", p.index),
-            many => format!("Set {} colours", many.len()),
+        steps
+    }
+
+    /// Switch to another palette: set `entries`, and give every voxel of every model (hidden
+    /// ones and flipbook frames too) the colour index `map` has for its own. One undo step.
+    /// Returns the regions to upload.
+    pub fn switch_palette(&mut self, baker: &mut SceneBaker, entries: Vec<(u8, [u8; 4], Option<magic_prism::vox::Dict>)>, map: [u8; 256]) -> Vec<GridBox> {
+        let mut steps = self.change_entries(&mut baker.file, entries);
+        // A floating selection settles where it is, as with undo.
+        self.floating = None;
+        let models = &baker.file.models;
+        let mut turns: Vec<_> = self.turns.values().filter(|t| models.get(t.model).is_some_and(|m| crate::turn::fingerprint(m.size, &m.voxels) == t.result)).cloned().collect();
+        turns.sort_by_key(|t| t.model);
+        let r = Reindex {
+            map,
+            before: models.iter().enumerate().filter(|(_, m)| m.voxels.iter().any(|v| map[v[3] as usize] != v[3])).map(|(i, m)| (i, m.voxels.clone())).collect(),
+            clip: self.clip.as_ref().map(|c| c.cells.clone()),
+            turns,
+            plain_order: self.plain_order,
         };
-        let step = if steps.len() == 1 { steps.remove(0) } else { Step::Multi(steps) };
-        self.push(step, label);
+        let boxes = self.reindex(baker, &r, true);
+        steps.push(Step::Reindex(Box::new(r)));
+        self.push(Step::Multi(steps), "Switch palette");
+        boxes
+    }
+
+    fn reindex(&mut self, baker: &mut SceneBaker, r: &Reindex, forward: bool) -> Vec<GridBox> {
+        let to = |c: u8| r.map[c as usize];
+        let mut regions = vec![];
+        for (m, before) in &r.before {
+            let model = &mut baker.file.models[*m];
+            if forward {
+                model.voxels.iter_mut().for_each(|v| v[3] = to(v[3]));
+            } else {
+                // (Listed in the order they had then: `Editing::index` is made again below.)
+                model.voxels.clone_from(before);
+            }
+            self.changed_models.insert(*m);
+            regions.push((*m, [0; 3], model.size.map(|s| s - 1)));
+        }
+        if let Some(e) = self.editing.as_mut().filter(|e| r.before.iter().any(|b| b.0 == e.model)) {
+            e.index.fill(0);
+            for (k, v) in baker.file.models[e.model].voxels.iter().enumerate() {
+                if let Some(cell) = e.cell([v[0] as i32, v[1] as i32, v[2] as i32]) {
+                    e.index[cell] = k as u32 + 1;
+                }
+            }
+        }
+        if let (Some(clip), Some(before)) = (&mut self.clip, &r.clip) {
+            let after: Vec<_> = before.iter().map(|&(p, c)| (p, to(c))).collect();
+            let (from, into) = if forward { (before, &after) } else { (&after, before) };
+            if clip.cells == *from {
+                clip.cells = into.clone();
+            }
+        }
+        for t in &r.turns {
+            let mut t = t.clone();
+            if forward {
+                t.before.iter_mut().for_each(|v| v[3] = to(v[3] as u8) as i32);
+                let m = &baker.file.models[t.model];
+                t.result = crate::turn::fingerprint(m.size, &m.voxels);
+            }
+            self.turns.insert(t.model, t);
+        }
+        self.plain_order = forward || r.plain_order;
         self.version += 1;
+        // A History jump puts the grid right once, at the end (as `after`).
+        if let Some(d) = &mut self.hist.deferred {
+            d.extend(regions);
+            return vec![];
+        }
+        Self::refresh_all(baker, regions)
     }
 
     /// The next palette change starts a new undo step (call when a drag or edit ends).
@@ -2302,6 +2415,7 @@ impl Editor {
                 Undone::Palette
             }
             Step::Voxels(stroke) => Undone::Voxels(self.replay(baker, stroke, forward)),
+            Step::Reindex(r) => Undone::Voxels(self.reindex(baker, r, forward)),
             Step::Graph(g) => {
                 let f = &mut baker.file;
                 if forward {

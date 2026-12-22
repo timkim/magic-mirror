@@ -1,20 +1,25 @@
 //! The palette switcher: the built-in palettes, palette files (Lospec's download formats), the
 //! imported palettes kept between runs, and the "Palettes" list at the top of the palette column.
 //!
-//! Applying a palette recolours the scene without touching a voxel: each palette slot in use
-//! takes the nearest colour of the new palette (in Oklab) and keeps its material, and the free
-//! slots take the palette's own colours in order, to paint with. One undo step.
+//! Applying a palette makes the scene's palette afresh: the new colours in slots 1..N, then a
+//! slot for each colour in use that has a material (glass, metal, emit...), and the rest cleared
+//! to a neutral grey. Every voxel moves to the slot of the colour nearest its old one (in Oklab).
+//! One undo step.
 
 use crate::app::MirrorApp;
+use crate::libstore::{plain, same_material};
 use crate::{column_fit, icons, theme};
 use eframe::egui::{self, Color32, Rect, RichText, Sense};
-use magic_prism::vox::VoxFile;
-use std::collections::HashSet;
+use magic_prism::vox::{Dict, VoxFile};
+use magic_prism::vox_write::Changes;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// The most colours a palette can have: MagicaVoxel's slots 1-255.
 pub const MAX: usize = 255;
+/// The slots after a palette: a dark grey, clear of the panel's own and of black.
+pub const CLEARED: [u8; 4] = [0x2b, 0x2b, 0x2e, 255];
 /// Palette files bigger than this are refused unread.
 const MAX_FILE: u64 = 20 * 1024 * 1024;
 /// What "Import palette file…" opens.
@@ -83,50 +88,107 @@ pub fn nearest(c: [u8; 3], to: &[[u8; 3]]) -> Option<usize> {
     best.map(|(i, _)| i)
 }
 
-/// What applying a palette does to the slots.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A scene's palette made afresh for another one.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
-    /// The slots whose colour changes, with their new colour (alpha kept).
-    pub changes: Vec<(u8, [u8; 4])>,
-    /// How many slots are in use (each takes its nearest colour).
-    pub used: usize,
-    /// How many of the palette's colours found a free slot.
-    pub placed: usize,
+    /// Slots 1-255: colour and material (None: plain diffuse).
+    pub entries: Vec<(u8, [u8; 4], Option<Dict>)>,
+    /// Old colour index -> new. 0 (empty) stays 0; a slot no voxel uses goes to its nearest
+    /// colour (for copied voxels).
+    pub map: [u8; 256],
+    /// How many colours kept their material, in slots of their own after the palette.
+    pub kept: usize,
+    /// How many lost it: no slots left.
+    pub lost: usize,
 }
 
-/// Switch `palette` to the colours `to`: the slots in use take their nearest colour, the first
-/// free ones the colours of `to` in order; the free slots after those stay as they are.
-pub fn plan(palette: &[[u8; 4]; 256], in_use: &HashSet<u8>, to: &[[u8; 3]]) -> Plan {
-    let mut out = Plan::default();
-    let mut rest = to.iter();
+/// Switch to the colours `to` (1-255 of them): see the top of this file. `used` are the slots
+/// voxels use.
+pub fn plan(palette: &[[u8; 4]; 256], materials: &HashMap<i32, Dict>, used: &HashSet<u8>, to: &[[u8; 3]]) -> Plan {
+    let to = &to[..to.len().min(MAX)];
+    let opaque = |c: [u8; 3]| [c[0], c[1], c[2], 255];
+    let mut entries: Vec<(u8, [u8; 4], Option<Dict>)> = (1..=255u8).map(|i| (i, to.get(i as usize - 1).map_or(CLEARED, |&c| opaque(c)), None)).collect();
+    let mut map = [0u8; 256];
+    let (mut kept, mut lost) = (0, 0);
     for i in 1..=255u8 {
         let old = palette[i as usize];
-        let new = if in_use.contains(&i) {
-            out.used += 1;
-            nearest([old[0], old[1], old[2]], to).map(|k| to[k])
-        } else {
-            let c = rest.next().copied();
-            out.placed += c.is_some() as usize;
-            c
-        };
-        if let Some([r, g, b]) = new.filter(|c| c[..] != old[..3]) {
-            out.changes.push((i, [r, g, b, old[3]]));
+        let Some(k) = nearest([old[0], old[1], old[2]], to) else { continue };
+        map[i as usize] = k as u8 + 1;
+        let material = materials.get(&(i as i32)).filter(|m| used.contains(&i) && !plain(Some(*m)));
+        if let Some(m) = material {
+            let slot = to.len() + kept + 1;
+            if slot > MAX {
+                lost += 1;
+                continue;
+            }
+            entries[slot - 1] = (slot as u8, opaque(to[k]), Some(m.clone()));
+            map[i as usize] = slot as u8;
+            kept += 1;
         }
     }
-    out
+    Plan { entries, map, kept, lost }
+}
+
+impl Plan {
+    /// The entries that differ from the scene's.
+    fn changes(&self, file: &VoxFile) -> Vec<(u8, [u8; 4], Option<Dict>)> {
+        self.entries.iter().filter(|(i, c, m)| file.palette[*i as usize] != *c || !same_material(file.materials.get(&(*i as i32)), m.as_ref())).cloned().collect()
+    }
+
+    /// The brush follows its colour's voxels; a colour none used is gone, so it goes to slot 1.
+    fn brush(&self, brush: u8, used: &HashSet<u8>) -> u8 {
+        if used.contains(&brush) { self.map[brush as usize] } else { 1 }
+    }
+
+    /// What it did, in words.
+    fn summary(&self, name: &str, colours: usize, used: &HashSet<u8>) -> String {
+        if used.is_empty() {
+            return format!("Palette {name}: its {colours} colours are in the palette (the scene has no voxels to recolour)");
+        }
+        let now: HashSet<[u8; 4]> = used.iter().map(|&i| self.entries[self.map[i as usize] as usize - 1].1).collect();
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let mut out = format!("Palette {name}: the scene used {} colour{}, now {} of the palette's {colours}", used.len(), s(used.len()), now.len());
+        if self.kept > 0 {
+            out.push_str(&format!(". {} colour{} with a material (glass, metal, emit\u{2026}) kept it, right after the palette", self.kept, s(self.kept)));
+        }
+        if self.lost > 0 {
+            out.push_str(&format!(". {} colour{} lost {} material: no slots left", self.lost, s(self.lost), if self.lost == 1 { "its" } else { "their" }));
+        }
+        out
+    }
 }
 
 /// The colours any voxel of any model uses.
 pub fn used_colours(file: &VoxFile) -> HashSet<u8> {
-    file.models.iter().flat_map(|m| m.voxels.iter().map(|v| v[3])).collect()
+    let mut seen = [false; 256];
+    file.models.iter().flat_map(|m| &m.voxels).for_each(|v| seen[v[3] as usize] = true);
+    (1..=255u8).filter(|&i| seen[i as usize]).collect()
 }
 
-/// The slots a new palette must recolour rather than replace: those voxels use, and those given a
-/// material other than plain diffuse.
-pub fn slots_in_use(file: &VoxFile) -> HashSet<u8> {
-    let mut s = used_colours(file);
-    s.extend(file.materials.iter().filter(|(_, m)| m.get("_type").is_some_and(|t| t != "_diffuse")).filter_map(|(&i, _)| u8::try_from(i).ok()));
-    s
+// ---- Saving ----
+
+/// `vox_write::save`, with the palette put in when the original has none (an old file on
+/// MagicaVoxel's default palette): without it a changed palette would be lost, and the voxels
+/// would show the default colours at their new indices.
+pub fn save(original: &[u8], file: &VoxFile, changes: &Changes) -> Vec<u8> {
+    let mut out = magic_prism::vox_write::save(original, file, changes);
+    if changes.palette && !file.chunks.iter().any(|c| &c.id == b"RGBA") {
+        out.extend_from_slice(b"RGBA");
+        out.extend_from_slice(&1024i32.to_le_bytes());
+        out.extend_from_slice(&0i32.to_le_bytes());
+        out.extend_from_slice(file.palette[1..].as_flattened());
+        out.extend_from_slice(&[0; 4]);
+        // MAIN's size: everything after the two headers.
+        let size = (out.len() - 20) as i32;
+        out[16..20].copy_from_slice(&size.to_le_bytes());
+    }
+    out
+}
+
+/// After a switch, leave MagicaVoxel's display order (IMAP) and its names for the palette's rows
+/// (NOTE) out of the next save: both are about the old palette. Without IMAP the order is 1-255.
+pub fn forget_old_rows(file: &mut VoxFile) {
+    file.chunks.retain(|c| !matches!(&c.id, b"IMAP" | b"NOTE"));
 }
 
 // ---- Palette files ----
@@ -303,7 +365,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, can_remove: bool) -> (bool, bool) {
         removed = x.on_hover_text("Remove from the list (the scene keeps its colours)").clicked();
     }
     let n = p.colours.len();
-    let clicked = r.on_hover_text(format!("{title}\n{n} colour{}. Click: recolour the scene with this palette", if n == 1 { "" } else { "s" })).clicked();
+    let clicked = r.on_hover_text(format!("{title}\n{n} colour{}. Click: switch the scene to this palette", if n == 1 { "" } else { "s" })).clicked();
     (clicked, removed)
 }
 
@@ -381,18 +443,30 @@ impl MirrorApp {
 
     /// Switch the scene to a palette, as one undo step. Returns what happened, to show.
     fn apply_palette(&mut self, p: &Palette) -> String {
-        let Some(s) = &self.scene else { return "Open a scene first".into() };
+        let Some(s) = &mut self.scene else { return "Open a scene first".into() };
         let file = &s.baker.file;
-        let plan = plan(&file.palette, &slots_in_use(file), &p.colours);
-        if plan.changes.is_empty() {
+        let used = used_colours(file);
+        let plan = plan(&file.palette, &file.materials, &used, &p.colours);
+        let changes = plan.changes(file);
+        if changes.is_empty() && used.iter().all(|&i| plan.map[i as usize] == i) {
             return format!("The scene already has {}'s colours", p.name);
         }
-        let entries = plan.changes.iter().map(|&(i, c)| (i, c, file.materials.get(&(i as i32)).cloned())).collect();
-        self.set_palette_entries(entries);
+        let boxes = self.editor.switch_palette(&mut s.baker, changes, plan.map);
         self.editor.name(format!("Palette: {}", p.name));
-        let left = p.colours.len() - plan.placed;
-        let full = if left > 0 { format!(" ({left} of its colours had no free slot)") } else { String::new() };
-        format!("Palette {}: {} colour{} in use matched to it, {} added to paint with{full}", p.name, plan.used, if plan.used == 1 { "" } else { "s" }, plan.placed)
+        self.editor.color = plan.brush(self.editor.color, &used);
+        self.pal.sel.clear();
+        self.pal.anchor = self.editor.color;
+        // Objects copied in this file follow (matched by look from now on, so they also paste
+        // right after an undo); those from another file are matched as they are.
+        if self.clips.objects_from.as_ref() == Some(&s.path) {
+            if let Some(f) = &mut self.clips.objects {
+                f.follow_palette(&plan.map, &s.baker.file);
+            }
+            self.clips.objects_from = None;
+        }
+        self.upload(&boxes);
+        self.palette_changed();
+        plan.summary(&p.name, p.colours.len(), &used)
     }
 
     /// Ask for a palette file, apply it and keep it in the list.
@@ -425,13 +499,15 @@ mod tests {
     const RGB: [[u8; 3]; 3] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
 
     fn greys() -> [[u8; 4]; 256] {
-        std::array::from_fn(|i| [i as u8, i as u8, i as u8, 255])
+        std::array::from_fn(|i| [i as u8, i as u8, i as u8, 128])
     }
 
-    fn apply(palette: &mut [[u8; 4]; 256], plan: &Plan) {
-        for &(i, c) in &plan.changes {
-            palette[i as usize] = c;
-        }
+    fn material(kind: &str) -> Dict {
+        [("_type", kind), ("_rough", "0.25"), ("_ior", "0.3")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn opaque(c: [u8; 3]) -> [u8; 4] {
+        [c[0], c[1], c[2], 255]
     }
 
     #[test]
@@ -459,92 +535,219 @@ mod tests {
     }
 
     #[test]
-    fn used_slots_take_their_nearest_and_free_ones_the_palette_in_order() {
+    fn the_new_palette_is_first_and_the_rest_is_cleared() {
+        for preset in PRESETS.iter() {
+            let n = preset.colours.len();
+            let p = plan(&greys(), &HashMap::new(), &HashSet::from([3, 77]), &preset.colours);
+            assert_eq!(p.entries.len(), 255);
+            for (k, (i, c, m)) in p.entries.iter().enumerate() {
+                let want = if k < n { opaque(preset.colours[k]) } else { CLEARED };
+                assert_eq!((*i as usize, *c, m), (k + 1, want, &None));
+            }
+            // The grey can't be taken for one of the palette's colours.
+            assert!(!preset.colours.contains(&[CLEARED[0], CLEARED[1], CLEARED[2]]));
+            assert_eq!((p.kept, p.lost), (0, 0));
+        }
+    }
+
+    #[test]
+    fn voxels_go_to_their_nearest_colour() {
         let mut pal = greys();
-        pal[2] = [250, 20, 10, 128];
+        pal[2] = [250, 20, 10, 255];
+        pal[90] = [200, 30, 30, 255];
         pal[200] = [10, 10, 220, 255];
-        let used = HashSet::from([2, 200]);
-        let p = plan(&pal, &used, &RGB);
-        assert_eq!((p.used, p.placed), (2, 3));
-        let before = pal;
-        apply(&mut pal, &p);
-        // In place, alpha kept.
-        assert_eq!(pal[2], [255, 0, 0, 128]);
-        assert_eq!(pal[200], [0, 0, 255, 255]);
-        assert_eq!([pal[1], pal[3], pal[4]], [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]);
-        // Every other slot as it was.
-        assert!((0..256).filter(|i| ![1, 2, 3, 4, 200].contains(i)).all(|i| pal[i] == before[i]));
-        // Again: nothing to do.
-        assert!(plan(&pal, &used, &RGB).changes.is_empty());
+        let used = HashSet::from([2, 90, 200]);
+        let p = plan(&pal, &HashMap::new(), &used, &RGB);
+        // Two reds become one; empty stays empty.
+        assert_eq!([p.map[2], p.map[90], p.map[200], p.map[0]], [1, 1, 3, 0]);
+        assert!(p.map[1..].iter().all(|&i| (1..=3).contains(&i)));
+        // The brush follows its voxels, or goes to the first colour.
+        assert_eq!([p.brush(200, &used), p.brush(90, &used), p.brush(50, &used)], [3, 1, 1]);
+        assert_eq!(p.summary("RGB", 3, &used), "Palette RGB: the scene used 3 colours, now 2 of the palette's 3");
     }
 
     #[test]
-    fn with_nothing_in_use_the_palette_fills_the_first_slots() {
+    fn a_used_material_gets_its_own_slot_after_the_palette() {
         let mut pal = greys();
-        apply(&mut pal, &plan(&greys(), &HashSet::new(), &PRESETS[1].colours));
-        assert!((0..64).all(|i| pal[i + 1][..3] == PRESETS[1].colours[i]));
-        assert_eq!((pal[0], pal[65]), (greys()[0], greys()[65]));
+        pal[9] = [20, 20, 200, 255];
+        pal[40] = [240, 10, 10, 255];
+        let materials: HashMap<i32, Dict> = [(40, material("_glass")), (9, material("_emit")), (100, material("_metal")), (7, material("_diffuse"))].into();
+        let used = HashSet::from([7, 9, 40]);
+        let p = plan(&pal, &materials, &used, &RGB);
+        // In old-slot order, nearest colour, the whole dictionary; unused metal is gone.
+        assert_eq!(p.entries[3], (4, [0, 0, 255, 255], Some(material("_emit"))));
+        assert_eq!(p.entries[4], (5, [255, 0, 0, 255], Some(material("_glass"))));
+        assert_eq!((p.map[9], p.map[40], p.kept, p.lost), (4, 5, 2, 0));
+        assert!(p.entries[5..].iter().all(|e| e.1 == CLEARED && e.2.is_none()));
+        assert!(p.entries[..3].iter().all(|e| e.2.is_none()) && p.map[7] <= 3);
+        assert_eq!(p.brush(40, &used), 5);
+        assert!(p.summary("RGB", 3, &used).contains("2 colours with a material"));
     }
 
     #[test]
-    fn a_palette_bigger_than_the_free_slots_fills_what_is_free() {
-        let mut pal = greys();
-        let used: HashSet<u8> = (1..=253).collect();
-        let p = plan(&pal, &used, &RGB);
-        assert_eq!((p.used, p.placed), (253, 2));
-        apply(&mut pal, &p);
-        assert_eq!((pal[254], pal[255]), ([255, 0, 0, 255], [0, 255, 0, 255]));
-        let full: HashSet<u8> = (1..=255).collect();
-        assert_eq!(plan(&pal, &full, &RGB).placed, 0);
+    fn materials_with_no_slot_left_are_lost_and_counted() {
+        let to: Vec<[u8; 3]> = (0..254).map(|i| [i as u8, i as u8, i as u8]).collect();
+        let materials: HashMap<i32, Dict> = [10, 20, 30].map(|i| (i, material("_glass"))).into();
+        let used = HashSet::from([10, 20, 30]);
+        let p = plan(&greys(), &materials, &used, &to);
+        assert_eq!((p.kept, p.lost), (1, 2));
+        assert_eq!([p.map[10], p.map[20], p.map[30]], [255, 21, 31]);
+        assert_eq!(p.entries.iter().filter(|e| e.2.is_some()).count(), 1);
+        assert!(p.summary("Greys", 254, &used).contains("2 colours lost their material"));
     }
 
-    fn scene() -> SceneBaker {
-        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
-        SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap()
+    use crate::ported_tests::support::{write_vox, Obj, SceneSpec};
+
+    /// Two models: a red, a blue and a glass voxel; and a dark red one.
+    fn spec() -> SceneSpec {
+        SceneSpec {
+            objects: vec![
+                Obj { name: "a", size: [4, 4, 4], voxels: vec![[0, 0, 0, 20], [1, 0, 0, 30], [2, 0, 0, 40]], translation: Some([10, 0, 2]), rotation: None },
+                Obj { name: "b", size: [3, 3, 3], voxels: vec![[1, 1, 1, 21]], translation: Some([-10, 0, 2]), rotation: None },
+            ],
+            palette: vec![(20, [250, 10, 10, 255]), (21, [160, 10, 10, 255]), (30, [10, 10, 240, 255]), (40, [10, 230, 10, 255])],
+            ..Default::default()
+        }
+    }
+
+    fn scene() -> (Vec<u8>, SceneBaker) {
+        let bytes = write_vox(&spec());
+        let mut file = magic_prism::vox::parse(&bytes).unwrap();
+        file.materials.insert(40, material("_glass"));
+        (bytes, SceneBaker::new(file, 0).unwrap())
+    }
+
+    fn switch(baker: &mut SceneBaker, ed: &mut Editor, to: &[[u8; 3]]) -> Plan {
+        let p = plan(&baker.file.palette, &baker.file.materials, &used_colours(&baker.file), to);
+        let changes = p.changes(&baker.file);
+        ed.switch_palette(baker, changes, p.map);
+        ed.name("Palette: RGB");
+        p
+    }
+
+    /// Each model's voxels, in one order.
+    fn voxels(b: &SceneBaker) -> Vec<Vec<[u8; 4]>> {
+        b.file.models.iter().map(|m| { let mut v = m.voxels.clone(); v.sort_unstable(); v }).collect()
+    }
+
+    fn grid_in_step(b: &SceneBaker) {
+        assert!(b.grid.to_dense() == SceneBaker::new(b.file.clone(), 0).unwrap().grid.to_dense());
     }
 
     #[test]
-    fn a_slot_with_a_material_counts_as_in_use() {
-        let mut file = scene().file;
-        let voxels = used_colours(&file);
-        let free: Vec<u8> = (1..=255).filter(|i| !voxels.contains(i)).take(2).collect();
-        file.materials.clear();
-        file.materials.insert(free[0] as i32, [("_type".to_string(), "_glass".to_string())].into());
-        file.materials.insert(free[1] as i32, [("_type".to_string(), "_diffuse".to_string())].into());
-        let used = slots_in_use(&file);
-        assert!(used.contains(&free[0]) && !used.contains(&free[1]));
-        assert_eq!(used.len(), voxels.len() + 1);
-    }
-
-    /// Through the editor, as `set_palette_entries` does it: one named step that takes one undo,
-    /// materials kept, voxels untouched, older steps still there in a full history.
-    #[test]
-    fn applying_a_palette_is_one_undo_step() {
-        let mut baker = scene();
+    fn switching_is_one_undo_step_for_the_palette_and_the_voxels() {
+        let (_, mut baker) = scene();
         let mut ed = Editor::new();
-        ed.set_history_limit(3);
-        ed.set_palette(&mut baker.file, 250, [1, 2, 3, 255], Some([("_type".to_string(), "_glass".to_string())].into()));
-        let (before, voxels) = (baker.file.clone(), baker.file.models[0].voxels.clone());
-        let entries = |f: &VoxFile| plan(&f.palette, &slots_in_use(f), &PRESETS[1].colours).changes.iter().map(|&(i, c)| (i, c, f.materials.get(&(i as i32)).cloned())).collect::<Vec<_>>();
-        let e = entries(&baker.file);
-        assert!(e.len() > 3);
-        ed.set_palettes(&mut baker.file, e);
-        ed.name("Palette: Resurrect 64");
+        ed.set_cells(&mut baker, 0, &[([3, 3, 3], 20)]);
+        ed.set_history_limit(2);
+        let (before, old) = (baker.file.clone(), voxels(&baker));
+        ed.clip = Some(crate::edit::Clip { cells: vec![([0, 0, 0], 40), ([1, 0, 0], 30)], origin: [0; 3] });
+        switch(&mut baker, &mut ed, &RGB);
         let labels: Vec<&str> = ed.history_steps().map(|m| m.label.as_str()).collect();
-        assert_eq!(labels, ["Set material 250", "Palette: Resurrect 64"]);
-        assert_eq!(baker.file.materials, before.materials);
-        assert_eq!(baker.file.models[0].voxels, voxels);
-        let after = baker.file.palette;
-        assert!(slots_in_use(&baker.file).iter().all(|&i| PRESETS[1].colours.iter().any(|c| c[..] == after[i as usize][..3])));
-        // A second time changes nothing and makes no step.
-        let again = entries(&baker.file);
-        assert!(again.is_empty());
-        ed.set_palettes(&mut baker.file, again);
-        assert_eq!(ed.undo_len(), 2);
+        assert_eq!(labels, ["Set voxels", "Palette: RGB"]);
+        let new = voxels(&baker);
+        assert_eq!(new, [vec![[0, 0, 0, 1], [1, 0, 0, 3], [2, 0, 0, 4], [3, 3, 3, 1]], vec![[1, 1, 1, 1]]]);
+        assert_eq!(baker.file.materials.get(&4), Some(&material("_glass")));
+        assert_eq!((baker.file.palette[4], baker.file.palette[5], baker.file.palette[40]), ([0, 255, 0, 255], CLEARED, CLEARED));
+        assert_eq!(ed.clip.as_ref().unwrap().cells, [([0, 0, 0], 4), ([1, 0, 0], 3)]);
+        assert!(ed.plain_order && ed.changed_models.len() == 2);
+        grid_in_step(&baker);
+        let after = baker.file.clone();
         ed.undo(&mut baker);
-        assert_eq!(baker.file.palette, before.palette);
+        assert_eq!((baker.file.palette, &baker.file.materials, voxels(&baker)), (before.palette, &before.materials, old.clone()));
+        assert_eq!(ed.clip.as_ref().unwrap().cells, [([0, 0, 0], 40), ([1, 0, 0], 30)]);
+        assert!(!ed.plain_order);
+        grid_in_step(&baker);
         ed.redo(&mut baker);
-        assert_eq!(baker.file.palette, after);
+        assert_eq!((baker.file.palette, &baker.file.materials, voxels(&baker)), (after.palette, &after.materials, new.clone()));
+        grid_in_step(&baker);
+        // From the History panel: back past both steps, and forward again.
+        ed.jump(&mut baker, 0);
+        assert_eq!(voxels(&baker)[0].len(), 3);
+        grid_in_step(&baker);
+        ed.jump(&mut baker, 2);
+        assert_eq!(voxels(&baker), new);
+        grid_in_step(&baker);
+        // The same palette again changes nothing.
+        let p = plan(&baker.file.palette, &baker.file.materials, &used_colours(&baker.file), &RGB);
+        assert!(p.changes(&baker.file).is_empty() && used_colours(&baker.file).iter().all(|&i| p.map[i as usize] == i));
+    }
+
+    /// The model being edited and an open turn stay usable, switched and undone.
+    #[test]
+    fn editing_and_an_open_turn_follow() {
+        let (_, mut baker) = scene();
+        let mut ed = Editor::new();
+        let node = crate::objects::children_at(&baker.file, &[])[0];
+        ed.enter(&baker, node);
+        ed.turn(&mut baker, [0.0, 0.0, 90.0], false, false);
+        assert!(ed.open_turn(&baker.file).is_some());
+        for step in 0..3 {
+            match step {
+                0 => drop(switch(&mut baker, &mut ed, &RGB)),
+                1 => drop(ed.undo(&mut baker)),
+                _ => drop(ed.redo(&mut baker)),
+            }
+            assert_eq!(ed.open_turn(&baker.file).map(|t| t.0), Some([0.0, 0.0, 90.0]), "{step}");
+            let e = ed.editing.as_ref().unwrap();
+            for v in &baker.file.models[e.model].voxels {
+                assert_eq!(e.color_at(&baker.file, [v[0] as i32, v[1] as i32, v[2] as i32]), v[3]);
+            }
+        }
+        // Back to 0 from the turn's original: in the new colours.
+        ed.turn(&mut baker, [0.0; 3], false, false);
+        assert!(baker.file.models[0].voxels.iter().all(|v| [1, 3, 4].contains(&v[3])));
+    }
+
+    #[test]
+    fn a_switched_scene_saves_with_its_palette_and_without_the_old_rows() {
+        let with = |bytes: &[u8], id: &[u8; 4], content: &[u8]| {
+            let mut b = bytes.to_vec();
+            b.extend_from_slice(id);
+            b.extend_from_slice(&(content.len() as i32).to_le_bytes());
+            b.extend_from_slice(&[0; 4]);
+            b.extend_from_slice(content);
+            let n = (b.len() - 20) as i32;
+            b[16..20].copy_from_slice(&n.to_le_bytes());
+            b
+        };
+        let order: Vec<u8> = (0..=255).rev().collect();
+        let full = with(&with(&scene().0, b"IMAP", &order), b"NOTE", &[0; 4]);
+        // The same without its RGBA chunk (12 + 1024 bytes).
+        let at = full.windows(4).position(|w| w == b"RGBA").unwrap();
+        let mut bare = [&full[..at], &full[at + 1036..]].concat();
+        let n = (bare.len() - 20) as i32;
+        bare[16..20].copy_from_slice(&n.to_le_bytes());
+        for bytes in [full, bare] {
+            let mut baker = SceneBaker::new(magic_prism::vox::parse(&bytes).unwrap(), 0).unwrap();
+            let mut ed = Editor::new();
+            switch(&mut baker, &mut ed, &RGB);
+            assert!(ed.plain_order);
+            forget_old_rows(&mut baker.file);
+            let saved = save(&bytes, &baker.file, &Changes { models: ed.changed_models.clone(), palette: true, materials: true, ..Default::default() });
+            let back = magic_prism::vox::parse(&saved).unwrap();
+            assert_eq!(back.palette[1..], baker.file.palette[1..]);
+            assert_eq!(back.models.iter().map(|m| &m.voxels).collect::<Vec<_>>(), baker.file.models.iter().map(|m| &m.voxels).collect::<Vec<_>>());
+            let count = |id: &[u8; 4]| back.chunks.iter().filter(|c| &c.id == id).count();
+            assert_eq!((count(b"RGBA"), count(b"IMAP"), count(b"NOTE")), (1, 0, 0));
+        }
+    }
+
+    /// Objects copied before the switch, and colours that come with an asset after it.
+    #[test]
+    fn copied_objects_follow_and_new_colours_take_cleared_slots() {
+        let (_, mut baker) = scene();
+        let mut ed = Editor::new();
+        let roots = crate::objects::children_at(&baker.file, &[]);
+        let mut frag = crate::objects::extract(&baker.file, &roots);
+        let p = switch(&mut baker, &mut ed, &RGB);
+        frag.follow_palette(&p.map, &baker.file);
+        assert_eq!(frag.colours().into_iter().collect::<Vec<_>>(), [1, 3, 4]);
+        let m = crate::libstore::match_colours(&baker.file, &frag.palette);
+        assert!(m.new_entries.is_empty() && m.map[4] == 4);
+        // Slot 2 (green) is the palette's but unused: a new colour leaves it alone.
+        let m = crate::libstore::match_colours(&baker.file, &[(9, [1, 2, 3, 255], None), (12, [4, 5, 6, 255], None)]);
+        assert_eq!(m.new_entries.iter().map(|e| e.0).collect::<Vec<_>>(), [5, 6]);
     }
 
     // ---- Palette files ----
