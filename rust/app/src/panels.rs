@@ -919,7 +919,7 @@ impl MirrorApp {
         let mut size: [i32; 3] = ui.data(|d| d.get_temp(id)).unwrap_or(now);
         let mut done = false;
         let mut busy = false;
-        ui.label(theme::dim("Size")).on_hover_text("The model's size in voxels (1 to 256 per side). Shrinking deletes the voxels that no longer fit.");
+        ui.label(theme::dim("Size")).on_hover_text("The model's size in voxels (1 to 256 per side). Room is added or cut evenly on both sides, unless the Selection panel's resize anchor says otherwise. Shrinking deletes the voxels that no longer fit.");
         for (v, axis) in size.iter_mut().zip(["X", "Y", "Z"]) {
             let r = ui.add(egui::DragValue::new(v).range(1..=256).speed(0.2)).on_hover_text(format!("{axis} size"));
             done |= r.drag_stopped() || r.lost_focus();

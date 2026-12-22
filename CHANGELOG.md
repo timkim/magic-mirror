@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.2
+
+- **Resizing a model adds the room from the centre.** Growing a model now puts the new space evenly on both sides of each axis (shrinking cuts evenly), instead of appending it at the far end. The voxels stay where they are in the world. This is the default for the Size fields in the top bar, the Selection panel's resize (its anchor now starts on Centre; Corner and Bottom are still there, and the top bar follows the same choice) and Claude's `resize_model` tool.
+- Resizing from the top bar now keeps every object that shares the model in place, not only the one being edited.
+
 ## 0.22.1
 
 - **Switching palettes now leaves only the new palette in the grid.** The new colours fill the first slots in their own order; every voxel moves to the slot with its nearest colour; everything else is cleared to dark grey. A colour in use with a material (glass, metal, emit…) keeps it, in a slot of its own right after the palette. Still one undo step. (In 0.22.0 the used slots were recoloured where they sat, so the new palette was hard to pick out.)

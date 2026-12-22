@@ -163,7 +163,7 @@ fn shrinking_a_model_cuts_what_falls_outside() {
     let (_, mut baker, mut ed) = box_scene();
     let before = world(&baker);
     ed.enter(&baker, 2);
-    assert!(ed.resize(&mut baker, [2, 2, 2]));
+    assert!(ed.resize(&mut baker, [2, 2, 2], crate::selection::Anchor::Corner));
     let baker2 = SceneBaker::new(baker.file.clone(), 0).unwrap();
     let after = world(&baker2);
     assert_eq!(after.len(), 1);

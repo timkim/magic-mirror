@@ -1985,8 +1985,9 @@ impl Editor {
     }
 
     /// Resize the model being edited (1-256 per side), keeping its voxels where they are in the
-    /// world: the model grows or shrinks on its far side. Undoable.
-    pub fn resize(&mut self, baker: &mut SceneBaker, size: [i32; 3]) -> bool {
+    /// world. `anchor` says where the room goes: evenly on both sides (Centre, the default), or
+    /// on the far sides (Corner). Every object using the model stays put. Undoable.
+    pub fn resize(&mut self, baker: &mut SceneBaker, size: [i32; 3], anchor: crate::selection::Anchor) -> bool {
         let Some(e) = &self.editing else { return false };
         let size = size.map(|v| v.clamp(1, 256));
         let (node, m, old) = (e.node, e.model, e.size);
@@ -1996,18 +1997,7 @@ impl Editor {
         let snap = self.snapshot(&baker.file);
         let before = baker.file.models[m].clone();
         let file = &mut baker.file;
-        file.models[m].size = size;
-        file.models[m].voxels.retain(|v| (v[0] as i32) < size[0] && (v[1] as i32) < size[1] && (v[2] as i32) < size[2]);
-        // The model is centred on its translation: move it so the voxels stay put.
-        let shift = [0, 1, 2].map(|i| size[i] / 2 - old[i] / 2);
-        if let Some(Node::Transform { frames, .. }) = file.nodes.get_mut(&node) {
-            for f in frames.iter_mut() {
-                let d = magic_prism::scene::apply(&f.rotation, shift);
-                for (t, x) in f.translation.iter_mut().zip(d) {
-                    *t += x;
-                }
-            }
-        }
+        crate::objects::resize_model(file, m, size, crate::selection::anchor_offset(anchor, old, size));
         let after = file.models[m].clone();
         self.push(Step::Graph(GraphStep { before: snap.nodes, after: file.nodes.clone(), models_before: snap.models, added: vec![], model: Some((m, before, after)) }), "Resize model");
         self.changed_graph = true;
@@ -2713,12 +2703,14 @@ mod tests {
         let before = world(&baker);
         for name in ["L-r52", "L-r17", "L-r4"] {
             let (path, _) = placements(&baker.file, 0).into_iter().find(|(path, _)| name_of(&baker.file, *path.last().unwrap()) == name).unwrap();
-            let mut ed = Editor::new();
-            ed.start_editing(&baker, *path.last().unwrap());
-            assert!(ed.resize(&mut baker, [17, 12, 9]));
-            assert_eq!(world(&baker), before, "{name}");
-            ed.undo(&mut baker);
-            assert_eq!(world(&baker), before, "{name} undo");
+            for anchor in crate::selection::Anchor::ALL {
+                let mut ed = Editor::new();
+                ed.start_editing(&baker, *path.last().unwrap());
+                assert!(ed.resize(&mut baker, [17, 12, 9], anchor));
+                assert_eq!(world(&baker), before, "{name} {anchor:?}");
+                ed.undo(&mut baker);
+                assert_eq!(world(&baker), before, "{name} {anchor:?} undo");
+            }
         }
     }
 }

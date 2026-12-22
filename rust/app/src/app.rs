@@ -1331,7 +1331,7 @@ impl MirrorApp {
 
     pub fn resize_editing(&mut self, size: [i32; 3]) {
         if let Some(s) = &mut self.scene {
-            if self.editor.resize(&mut s.baker, size) {
+            if self.editor.resize(&mut s.baker, size, self.sel_ui.anchor) {
                 self.regrid();
                 self.graph_changed(false);
                 self.say(format!("Resized to {} × {} × {}", size[0], size[1], size[2]));

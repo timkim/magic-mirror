@@ -13,11 +13,11 @@ use magic_prism::vox::{Node, Rot3, VoxFile, IDENTITY};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Anchor {
     /// At the low corner: the box grows or shrinks on its far sides.
-    #[default]
     Corner,
     /// Centred in X and Y, kept on the floor: room is added all round and on top.
     Bottom,
-    /// Centred on every axis.
+    /// Centred on every axis: room is added (or cut) evenly on both sides. The default.
+    #[default]
     Centre,
 }
 
