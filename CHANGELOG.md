@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.3
+
+- **Fix (Model view, orthographic): the near part of the scene no longer disappears below a straight line.** In an orthographic view the camera's orbit distance decided where rays started, so with a short distance everything nearer than that (voxels, ground and grid) was left out and the background colour filled the bottom of the view. Rays now start before the scene whatever the distance. Clicking, selecting and drawing on that near part work again too.
+- In an orthographic Model view the ground grid is now evenly lit, instead of fading by a distance that depended on the hidden orbit distance.
+- Known, not fixed here: the Render view (the path tracer) has the same cut in orthographic views with a short orbit distance. Fixing it changes the farm's renderer.
+
 ## 0.22.2
 
 - **Resizing a model adds the room from the centre.** Growing a model now puts the new space evenly on both sides of each axis (shrinking cuts evenly), instead of appending it at the far end. The voxels stay where they are in the world. This is the default for the Size fields in the top bar, the Selection panel's resize (its anchor now starts on Centre; Corner and Bottom are still there, and the top bar follows the same choice) and Claude's `resize_model` tool.

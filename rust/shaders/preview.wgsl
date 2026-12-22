@@ -157,13 +157,28 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
   previewRay(vec2f(gid.xy) + 0.5, &ro, &rd);
   let idx = gid.y * w + gid.x;
 
-  let local = ro - P.gridOrigin.xyz;
+  var local = ro - P.gridOrigin.xyz;
+  let hide = hideBits();
+  let gz = P.gridOrigin.w - P.gridOrigin.z;
+  // Orthographic: the eye is a plane through the camera's position, and nothing should count as
+  // behind it (with a short orbit distance that plane cuts through the scene, and everything on
+  // the near side of it, ground included, went missing below a straight line across the view).
+  // Start each ray back along its own line, before the voxels and before the ground.
+  let ortho = P.camUp.w > 0.5;
+  if (ortho) {
+    let half = vec3f(P.dims.xyz) * 0.5;
+    let reach = length(half) + 2.0;
+    var back = max(dot(local - half, rd) + reach, 0.0);
+    if (rd.z < 0.0 && (hide & 2u) == 0u) {
+      // (Capped: near side-on the ground runs off a very long way, and far starts lose precision.)
+      back = max(back, min(1.0 - (gz - local.z) / rd.z, 2.0 * reach + 8192.0));
+    }
+    local -= rd * back;
+  }
   let h = traceShown(local, rd, BIG);
   // The ground: a reference plane with a grid (unless switched off). It never hides a voxel:
   // voxels below it (a model moved down past it) show through it, darkened below, since the
   // Render view leaves them out.
-  let hide = hideBits();
-  let gz = P.gridOrigin.w - P.gridOrigin.z;
   var tg = BIG;
   if (rd.z < 0.0 && (hide & 2u) == 0u) { tg = (gz - local.z) / rd.z; }
   if (tg <= 0.0) { tg = BIG; }
@@ -233,7 +248,8 @@ fn preview(@builtin(global_invocation_id) gid: vec3u) {
     // Every 16 voxels counted from the world's 0, 0, so the origin lines fall on major lines.
     let major = gridLine(wxy / 16.0, pw / 16.0) * (1.0 - smoothstep(1.0, 3.2, pw));
     // Fade the grid with distance so the horizon stays calm.
-    let fade = exp(-tg / (P.extra.x * 4.0 + 64.0));
+    // (Orthographic has no horizon, and its distances are measured from an arbitrary start: an even, quieter grid.)
+    let fade = select(exp(-tg / (P.extra.x * 4.0 + 64.0)), 0.6, ortho);
     // Dark lines on a light ground, light lines on a dark one.
     let ink = select(vec3f(1.0), vec3f(0.0), dot(base, vec3f(0.33)) > 0.25);
     let gridOn = (hide & 1u) == 0u;

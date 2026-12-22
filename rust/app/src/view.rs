@@ -17,6 +17,9 @@ pub(crate) struct Lens {
     pub(crate) rect: Rect,
 }
 
+/// How far back an orthographic screen ray starts, in voxels.
+const ORTHO_BACK: f64 = 65536.0;
+
 impl Lens {
     fn ndc(&self, p: Pos2) -> (f64, f64, f64) {
         let x = ((p.x - self.rect.left()) / self.rect.width()) as f64 * 2.0 - 1.0;
@@ -31,7 +34,11 @@ impl Lens {
         let k = c.scale;
         let side = |i: usize| c.right[i] * x * k * aspect + c.up[i] * y * k;
         if c.orthographic {
-            ([0, 1, 2].map(|i| c.position[i] + side(i)), camera::clean(c.forward))
+            // The eye is a plane and nothing is behind it: start well back, so a short orbit
+            // distance never puts the near part of the scene behind the ray's start (as in the
+            // Model view shader).
+            let f = camera::clean(c.forward);
+            ([0, 1, 2].map(|i| c.position[i] + side(i) - f[i] * ORTHO_BACK), f)
         } else {
             let d = [0, 1, 2].map(|i| c.forward[i] + side(i));
             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
@@ -2123,6 +2130,41 @@ mod world_shots {
     /// Tim's aquarium seen from above, rebuilt: a floor disc, a cylinder of blue water, a ring
     /// of 40 tall thin orange slabs round its rim, a few one-voxel reeds standing in the water.
     /// About 180 000 voxels in 46 models. Colour 1 grey, 2 blue, 3 orange, 4 green.
+    /// Orthographic, Model view: the picture doesn't depend on the orbit distance. (With a short
+    /// one the eye plane cut through the scene and everything on its near side, voxels and ground,
+    /// went missing below a straight line across the view.) And a click on that near part finds
+    /// its object.
+    #[test]
+    #[ignore]
+    fn orthographic_view_ignores_the_orbit_distance() {
+        let mut shot = Shot::new(aquarium());
+        shot.s.set("cam.projection", json!("orth"));
+        shot.s.set("cam.orthoSize", json!(120.0));
+        for (yaw, pitch) in [(-135.0, 19.0), (40.0, 35.0), (-90.0, 60.0)] {
+            shot.s.set("cam.yaw", json!(yaw));
+            shot.s.set("cam.pitch", json!(pitch));
+            shot.s.set("cam.distance", json!(5000.0));
+            let far = shot.draw(None);
+            for d in [5.0, 40.0, 300.0] {
+                shot.s.set("cam.distance", json!(d));
+                let near = shot.draw(None);
+                let diff = differ(&far, &near, 24);
+                if d == 5.0 && yaw == -135.0 {
+                    save("ortho-distance-5.png", &near);
+                    save("ortho-distance-5000.png", &far);
+                }
+                assert!(diff < 0.002, "yaw {yaw} pitch {pitch} distance {d}: {:.2}% of the picture differs", diff * 100.0);
+                // Screen rays start outside the scene, whatever the distance.
+                let lens = shot.lens();
+                let (o, dir) = lens.ray(Pos2::new(W as f32 / 2.0, H as f32 - 2.0));
+                let (lo, hi) = (shot.baker.grid.origin.map(|v| v as f64), [0, 1, 2].map(|i| (shot.baker.grid.origin[i] + shot.baker.grid.dims[i] as i32) as f64));
+                let centre = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+                let along: f64 = (0..3).map(|i| (centre[i] - o[i]) * dir[i]).sum();
+                assert!(along > 1000.0, "the ray starts before the scene ({along})");
+            }
+        }
+    }
+
     fn aquarium() -> VoxFile {
         let mut objects = vec![];
         let disc = |r: i32, h: u8, c: u8| -> Vec<[u8; 4]> {
