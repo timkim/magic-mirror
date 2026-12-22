@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.0
+
+- **Palette switcher:** a **Palettes** button at the top of the palette column switches the scene to PICO-8 (Lexaloffle Games), Resurrect 64 (Kerrie Lake), Sweetie 16 (GrafxKid) or mulfok32 (mulfok). Every colour in use changes to the nearest colour in the new palette and keeps its material; the first free slots get the palette's colours to paint with. Voxels don't change, and it is one undo step ("Palette: PICO-8").
+- **Import palette file…** in the same list reads `.hex`, `.gpl`, `.txt` (paint.net), `.pal` (JASC) and `.png`, as downloaded from Lospec, up to 255 colours. An imported palette is applied at once and stays in the list (kept in `%APPDATA%\Magic Mirror\palettes`); the × on its row removes it.
+- **Fix:** changing many palette colours at once (pasting, sorting, switching) is now a single history step, so it no longer pushes older steps off a full history.
+
 ## 0.21.2
 
 - **New icon:** an ornate voxel wall mirror, blue glass in a gold rim with gold webbing round it, in place of the blue cube. It is a real voxel model (`rust/app/assets/icon.vox`) rendered by Magic Prism, and is used for the app window, the taskbar, the installer and the Claude connector.
