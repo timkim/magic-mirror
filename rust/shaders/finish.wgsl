@@ -46,12 +46,25 @@ fn texel(p: vec2i) -> vec4f {
   }
   return c;
 }
-// Between the four pixels around a place.
+// The picture at a place between pixels: a cubic curve (Catmull-Rom) through the sixteen around it,
+// which keeps it sharper than mixing the nearest four, kept between those so edges don't ring.
+fn cubic(f: f32) -> vec4f {
+  return vec4f(f * (-0.5 + f * (1.0 - 0.5 * f)), 1.0 + f * f * (-2.5 + 1.5 * f), f * (0.5 + f * (2.0 - 1.5 * f)), f * f * (-0.5 + 0.5 * f));
+}
 fn between(at: vec2f) -> vec4f {
   let p = at - vec2f(0.5);
   let i = vec2i(floor(p));
   let f = p - floor(p);
-  return mix(mix(texel(i), texel(i + vec2i(1, 0)), f.x), mix(texel(i + vec2i(0, 1)), texel(i + vec2i(1, 1)), f.x), f.y);
+  let wx = cubic(f.x); let wy = cubic(f.y);
+  var sum = vec4f(0.0); var lo = vec4f(1e9); var hi = vec4f(-1e9);
+  for (var y = 0; y < 4; y++) {
+    for (var x = 0; x < 4; x++) {
+      let t = texel(i + vec2i(x - 1, y - 1));
+      sum += t * wx[x] * wy[y];
+      if ((x == 1 || x == 2) && (y == 1 || y == 2)) { lo = min(lo, t); hi = max(hi, t); }
+    }
+  }
+  return clamp(sum, lo, hi);
 }
 // Where in the picture the light at a place of the finished one comes from; `size` is how big this
 // colour's picture is.
