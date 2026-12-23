@@ -22,6 +22,12 @@ struct Params {
   flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below); y: groundCut()
   display: vec4f,     // how the present pass shows radiance: x exposure, y tone curve (0 none, 1 ACES, 2 Reinhard)
   shape: vec4f,       // the voxels' shape (shapes.wgsl): x which (as SHAPE there), y radius of Round's edges
+  lens: vec4f,        // x the aperture's sides (0 round), y its rotation (rad), z 1 = panorama; w most luminance of a sample's indirect light (0 = no limit)
+  // Motion blur: camPos to camUp again, at the end of the time the samples are spread over.
+  endPos: vec4f,
+  endFwd: vec4f,
+  endRight: vec4f,
+  endUp: vec4f,       // w: 1 = the camera moves (0: these four are unused)
 };
 
 struct Material {
@@ -67,6 +73,18 @@ fn groundCut() -> i32 { return i32(P.flags.y); }
 fn limitEnergy(v: vec3f, bounce: u32, energy: f32) -> vec3f {
   if (energy <= 0.0 || bounce <= 1u) { return v; }
   return min(v, vec3f(energy));
+}
+// Clamp (P.lens.w): the light a sample brings after the first bounce is added up apart, and its
+// luminance limited at the end (limitIndirect). What the camera sees directly (through glass
+// too), and the light falling straight on the first thing it meets, is never in it.
+var<private> indirect: vec3f;
+fn addLight(sum: vec3f, v: vec3f, isIndirect: bool) -> vec3f {
+  if (P.lens.w > 0.0 && isIndirect) { indirect += v; return sum; }
+  return sum + v;
+}
+fn limitIndirect() -> vec3f {
+  let lum = dot(indirect, vec3f(0.2126, 0.7152, 0.0722));
+  return indirect * select(1.0, P.lens.w / lum, lum > P.lens.w);
 }
 const BRICK = 8;
 const GROUND_ID = 256u;
@@ -137,6 +155,17 @@ fn sampleCone(dir: vec3f, cosMax: f32) -> vec3f {
 fn randomInDisk() -> vec2f {
   let r = sqrt(rand()); let phi = 2.0 * PI * rand();
   return vec2f(cos(phi), sin(phi)) * r;
+}
+// A point in the aperture: the disc, or the regular polygon in it (cam.blades), evenly by area.
+// The polygon has a corner at the top (up is +y) before it is turned.
+fn randomInAperture() -> vec2f {
+  if (P.lens.x < 2.5) { return randomInDisk(); }
+  // One of the triangles from the centre to a side, and a point in it.
+  let u = rand() * P.lens.x; let r = sqrt(rand());
+  let k = min(floor(u), P.lens.x - 1.0);
+  let a = P.lens.y + PI * 0.5 + 2.0 * PI * k / P.lens.x;
+  let b = a + 2.0 * PI / P.lens.x;
+  return mix(vec2f(cos(a), sin(a)), vec2f(cos(b), sin(b)), u - k) * r;
 }
 fn randomUnit() -> vec3f {
   let z = rand() * 2.0 - 1.0; let phi = 2.0 * PI * rand();
@@ -739,14 +768,39 @@ fn sampleLamp(p: vec3f, sn: vec3f) -> LampSample {
 
 
 
+// Where this sample's camera is (it moves during the shutter with motion blur).
+var<private> eye: vec3f;
+
 fn cameraRay(px: vec2f, ro: ptr<function, vec3f>, rd: ptr<function, vec3f>) {
   let size = vec2f(f32(P.misc.x), f32(P.misc.y));
   let ndc = vec2f((px.x / size.x) * 2.0 - 1.0, 1.0 - (px.y / size.y) * 2.0);
   let aspect = size.x / size.y;
-  let fwd = P.camFwd.xyz; let right = P.camRight.xyz; let up = P.camUp.xyz;
-  let k = P.camRight.w;
+  var fwd = P.camFwd.xyz; var right = P.camRight.xyz; var up = P.camUp.xyz;
+  var k = P.camRight.w;
+  var focus = P.camFwd.w;
+  var aperture = P.camPos.w;
+  eye = P.camPos.xyz;
+  if (P.endUp.w > 0.5) {
+    // Motion blur: the camera at a moment of its own for each sample.
+    let t = rand();
+    eye = mix(P.camPos.xyz, P.endPos.xyz, t);
+    fwd = normalize(mix(fwd, P.endFwd.xyz, t));
+    right = mix(right, P.endRight.xyz, t);
+    right = normalize(right - fwd * dot(right, fwd));
+    up = cross(right, fwd);
+    k = mix(k, P.endRight.w, t);
+    focus = mix(focus, P.endFwd.w, t);
+    aperture = mix(aperture, P.endPos.w, t);
+  }
+  if (P.lens.z > 0.5) {
+    // Panorama: across the picture is all the way round, down it is from straight up to straight down.
+    let lon = ndc.x * PI; let lat = ndc.y * PI * 0.5;
+    *ro = eye;
+    *rd = normalize((fwd * cos(lon) + right * sin(lon)) * cos(lat) + up * sin(lat));
+    return;
+  }
   if (P.camUp.w > 0.5) {
-    var o = P.camPos.xyz + right * (ndc.x * k * aspect) + up * (ndc.y * k);
+    var o = eye + right * (ndc.x * k * aspect) + up * (ndc.y * k);
     // Orthographic: the eye is a plane through the camera's position, and nothing should count
     // as behind it. With a short orbit distance that plane cuts through the scene, and everything
     // on its near side (voxels and ground) was left out below a straight line across the picture.
@@ -767,10 +821,10 @@ fn cameraRay(px: vec2f, ro: ptr<function, vec3f>, rd: ptr<function, vec3f>) {
     return;
   }
   var dir = normalize(fwd + right * (ndc.x * k * aspect) + up * (ndc.y * k));
-  var origin = P.camPos.xyz;
-  if (P.camPos.w > 0.0) {
-    let focusPoint = origin + dir * (P.camFwd.w / dot(dir, fwd));
-    let d = randomInDisk() * P.camPos.w;
+  var origin = eye;
+  if (aperture > 0.0) {
+    let focusPoint = origin + dir * (focus / dot(dir, fwd));
+    let d = randomInAperture() * aperture;
     origin = origin + right * d.x + up * d.y;
     dir = normalize(focusPoint - origin);
   }
@@ -863,7 +917,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       neeCell = vec3f(-1.0);
       fogGlowRay = false;
       neeFogGlow = false;
-      radiance += select(limitEnergy(neeValue * vis, bounce, energy), neeValue * vis, neeDirect);
+      radiance = addLight(radiance, select(limitEnergy(neeValue * vis, bounce, energy), neeValue * vis, neeDirect), bounce > 1u);
       neePending = false;
       neeDirect = false;
       neeLamp = false;
@@ -915,7 +969,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (inside != 0u) {
       // An emissive medium glows along the way (up to where the ray next meets something).
       let glow = mediaGlow(mats[inside]);
-      if (max(glow.r, max(glow.g, glow.b)) > 0.0) { radiance += throughput * glow * min(select(64.0, h.t, h.hit), 64.0); }
+      if (max(glow.r, max(glow.g, glow.b)) > 0.0) { radiance = addLight(radiance, throughput * glow * min(select(64.0, h.t, h.hit), 64.0), !cameraPath); }
       throughput *= exp(-absorption(mats[inside]) * min(h.t, 64.0));
     }
 
@@ -935,7 +989,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       let p = ro + rd * scatterT;
       // Fog in front of open sky is as far away as the sky, for the denoiser.
       let inFog = inside == 0u;
-      if (!fSet) { fSet = true; fDepth = select(distance(p, P.camPos.xyz), 1e4, inFog && !h.hit); }
+      if (!fSet) { fSet = true; fDepth = select(distance(p, eye), 1e4, inFog && !h.hit); }
       if (scatLeft == 0u || bounce > maxBounces) { done = true; continue; }
       scatLeft--;
       throughput *= scatterColor;
@@ -995,8 +1049,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
         if (lastPhasePdf > 0.0 && flag(FLAG_MIS_SCATTER)) { sky += sunL * lastPhasePdf * lastPhasePdf / (lastPhasePdf * lastPhasePdf + sunPdf * sunPdf); }
       }
-      if (cameraPath) { seen += throughput * sky; } else { radiance += limitEnergy(throughput * sky, bounce, energy); }
-      radiance += throughput * sunSeen;
+      if (cameraPath) { seen += throughput * sky; } else { radiance = addLight(radiance, limitEnergy(throughput * sky, bounce, energy), true); }
+      radiance = addLight(radiance, throughput * sunSeen, true);
       done = true;
       continue;
     }
@@ -1100,7 +1154,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       albedo *= SSS_REFLECT + SSS_TRANSMIT;
       if (rand() * (SSS_REFLECT + SSS_TRANSMIT) < SSS_TRANSMIT) { sn = -h.n; inside = select(h.id, 0u, sssOut); }
     }
-    if (!fSet) { fSet = true; fAlbedo = albedo; fNormal = h.n; fDepth = distance(hp, P.camPos.xyz); }
+    if (!fSet) { fSet = true; fAlbedo = albedo; fNormal = h.n; fDepth = distance(hp, eye); }
     if (mtype == 3.0 && m.a.w > 0.0) {
       // Strength fitted against MagicaVoxel renders (the light emitters cast on nearby surfaces).
       // A bounce ray straight from a diffuse surface may also have been found by lamp sampling:
@@ -1119,7 +1173,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       var e = lampRadiance(m);
       // MagicaVoxel's bloom works on what is shown, so these glow only as much as they show.
       if (cameraPath && m.c.w > 0.0) { e = mix(e, shownAs(m.color.rgb), clamp(m.c.w, 0.0, 1.0)); }
-      if (cameraPath) { seen += throughput * e * w; } else { radiance += limitEnergy(throughput * e * w, bounce - 1u, energy); }
+      if (cameraPath) { seen += throughput * e * w; } else { radiance = addLight(radiance, limitEnergy(throughput * e * w, bounce - 1u, energy), true); }
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
@@ -1260,6 +1314,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
+  if (P.lens.w > 0.0) { radiance += limitIndirect(); }
   // Clamp rare fireflies so progressive frames settle quickly. Lights the camera sees directly
   // aren't fireflies: they keep their full strength and colour, which is what bloom spreads.
   radiance = min(radiance, vec3f(64.0)) + seen;

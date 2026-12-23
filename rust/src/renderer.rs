@@ -61,7 +61,7 @@ pub fn shader_sources() -> [(&'static str, String); 6] {
 }
 
 const DENOISE_PASSES: usize = 5;
-const PARAMS_BYTES: u64 = 22 * 16;
+const PARAMS_BYTES: u64 = 27 * 16;
 
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -631,14 +631,21 @@ impl Renderer {
 
     /// `cut`: the grid z below which the tracer leaves voxels out (0 for none; see `ground_cut`).
     fn params_bytes(&self, f: &Frame, size: [u32; 2], cut: u32) -> Vec<u8> {
-        let c = &f.camera;
+        let c = &f.camera.traced();
         let l = &f.lighting;
-        let mut fv = [0f32; 88];
-        let put = |fv: &mut [f32; 88], slot: usize, v: [f64; 3], w: f64| {
+        let mut fv = [0f32; 108];
+        let put = |fv: &mut [f32; 108], slot: usize, v: [f64; 3], w: f64| {
             fv[slot * 4..slot * 4 + 4].copy_from_slice(&[v[0] as f32, v[1] as f32, v[2] as f32, w as f32]);
         };
         fv[84..88].copy_from_slice(&[f.shape.mode as f32, f.shape.radius as f32, 0.0, 0.0]);
-        put(&mut fv, 0, c.position, if c.orthographic { 0.0 } else { c.aperture });
+        fv[88..92].copy_from_slice(&[c.blades as f32, c.blade_rotation.to_radians() as f32, if c.panorama { 1.0 } else { 0.0 }, f.sampling.clamp as f32]);
+        if let Some(e) = f.camera_close.as_ref().map(|e| e.traced()) {
+            put(&mut fv, 23, e.position, e.aperture);
+            put(&mut fv, 24, e.forward, e.focus_distance);
+            put(&mut fv, 25, e.right, e.scale);
+            put(&mut fv, 26, e.up, 1.0);
+        }
+        put(&mut fv, 0, c.position, c.aperture);
         put(&mut fv, 1, c.forward, c.focus_distance);
         put(&mut fv, 2, c.right, c.scale);
         put(&mut fv, 3, c.up, if c.orthographic { 1.0 } else { 0.0 });

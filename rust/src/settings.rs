@@ -29,7 +29,7 @@ impl Snapshot {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Camera {
     pub position: Vec3,
     pub forward: Vec3,
@@ -39,6 +39,28 @@ pub struct Camera {
     pub orthographic: bool,
     pub aperture: f64,
     pub focus_distance: f64,
+    /// The aperture's sides: 0 is round, 3 to 12 a regular polygon.
+    pub blades: u32,
+    /// How far the polygon is turned counter-clockwise from having a corner at the top, in degrees.
+    pub blade_rotation: f64,
+    /// A full 360° x 180° picture (equirectangular) from `position`: see `traced`.
+    pub panorama: bool,
+}
+
+impl Camera {
+    /// The camera as the path tracer takes it. A panorama has the camera's heading in the middle
+    /// of the picture and the horizon level across it, whatever the camera's pitch and roll, and
+    /// no depth of field; an orthographic camera has none either.
+    pub fn traced(&self) -> Camera {
+        let mut c = self.clone();
+        if c.panorama {
+            (c.forward, c.right, c.up) = level_basis(c.forward, c.right, c.up);
+        }
+        if c.panorama || c.orthographic {
+            c.aperture = 0.0;
+        }
+        c
+    }
 }
 
 pub struct Lighting {
@@ -76,6 +98,9 @@ pub struct Frame {
     pub max_bounces: u32,
     pub sampling: Sampling,
     pub shape: Shape,
+    /// Motion blur: where the camera has got to when the shutter closes (`camera` is where it is
+    /// when it opens). Each sample takes a moment in between. None: the camera stands still.
+    pub camera_close: Option<Camera>,
 }
 
 /// The shapes voxels can be rendered as (`shape.mode`), in the order of SHAPE in shapes.wgsl.
@@ -143,6 +168,27 @@ pub fn roll_basis(right: Vec3, up: Vec3, roll: f64) -> (Vec3, Vec3) {
     ([0, 1, 2].map(|i| right[i] * c - up[i] * s), [0, 1, 2].map(|i| up[i] * c + right[i] * s))
 }
 
+/// The aperture's sides (`cam.blades`): 3 to 12, or 0 for round, which 1 and 2 are too.
+fn blades(s: &Snapshot) -> u32 {
+    let n = s.num("cam.blades", 0.0).round();
+    if n >= 3.0 { n.min(12.0) as u32 } else { 0 }
+}
+
+/// A panorama's axes (`Camera::traced`). Straight down (or up), the heading is where the top (or
+/// bottom) of the ordinary picture points.
+fn level_basis(forward: Vec3, right: Vec3, up: Vec3) -> (Vec3, Vec3, Vec3) {
+    let mut f = [forward[0], forward[1], 0.0];
+    if f[0].hypot(f[1]) < 1e-6 {
+        let top = if forward[2] < 0.0 { up } else { scale(up, -1.0) };
+        f = [top[0], top[1], 0.0];
+    }
+    if f[0].hypot(f[1]) < 1e-6 {
+        f = [-right[1], right[0], 0.0];
+    }
+    let f = norm(f);
+    ([f[0], f[1], 0.0], [f[1], -f[0], 0.0], [0.0, 0.0, 1.0])
+}
+
 pub fn orbit_direction(yaw: f64, pitch: f64) -> Vec3 {
     let (y, p) = (rad(yaw), rad(pitch));
     [p.cos() * y.cos(), p.cos() * y.sin(), p.sin()]
@@ -177,7 +223,9 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
     let right = norm(right);
     let up = norm(cross(right, forward));
     let (right, up) = roll_basis(right, up, s.num("cam.roll", 0.0));
-    let ortho = s.string("cam.projection", "pers") == "orth";
+    let projection = s.string("cam.projection", "pers");
+    let ortho = projection == "orth";
+    let panorama = projection == "pano";
     let focus = live_focus(s);
     let bg = s.string("bg.mode", "sky");
     let sky = match s.string("sky.mode", "uniform").as_str() {
@@ -195,6 +243,9 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
             orthographic: ortho,
             aperture: live_aperture(s),
             focus_distance: if focus > 0.0 { focus } else { dist },
+            blades: blades(s),
+            blade_rotation: s.num("cam.bladeRotation", 0.0),
+            panorama,
         },
         lighting: Lighting {
             // Sun yaw is in MagicaVoxel units; its 0 is our -90° (src/render/params.ts SUN_YAW_OFFSET).
@@ -227,12 +278,14 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
             display: { let p = post(s); (p.exposure, p.tonemap) },
         },
         shape: shape(s),
+        camera_close: None,
         max_bounces: (s.num("rt.diffuse", 2.0) + s.num("rt.specular", 5.0) + s.num("rt.scatter", 5.0) + 2.0) as u32,
         sampling: Sampling {
             diffuse: s.num("rt.diffuse", 2.0),
             specular: s.num("rt.specular", 5.0),
             scatter: s.num("rt.scatter", 5.0),
             energy: s.num("rt.energy", 3.0),
+            clamp: s.num("rt.clamp", 0.0).max(0.0),
             flags: [
                 s.boolean("rt.stochastic", true),
                 s.boolean("rt.misReflect", false),
@@ -355,6 +408,68 @@ pub fn apply_camera_keys(s: &mut Snapshot, frame: f64) {
     }
 }
 
+/// Motion blur (`mb.enabled`): how long the shutter is open, as a share of a frame, and how many
+/// moments of it the moving objects are drawn at. None when off.
+pub fn motion_blur(s: &Snapshot) -> Option<(f64, u32)> {
+    let shutter = s.num("mb.shutter", 0.5).clamp(0.0, 1.0);
+    (s.boolean("mb.enabled", false) && shutter > 0.0).then(|| (shutter, s.num("mb.steps", 4.0).round().clamp(1.0, 16.0) as u32))
+}
+
+/// The camera at times `from` and `to` (frames, fractions too) as its keys have it. The second
+/// is None when it is the same: no keys, or none that move it in between.
+pub fn camera_between(s: &Snapshot, from: f64, to: f64) -> (Camera, Option<Camera>) {
+    let at = |t: f64| {
+        let mut k = Snapshot(s.0.clone());
+        apply_camera_keys(&mut k, t);
+        frame(&k, 0.0).camera
+    };
+    let (open, close) = (at(from), at(to));
+    let moved = open.traced() != close.traced();
+    (open, moved.then_some(close))
+}
+
+/// When a shutter that opens at `frame` closes: `shutter` of a frame later, but never quite at
+/// the next frame, where a key's Hold would already have jumped to the next key.
+fn shutter_close(frame: f64, shutter: f64) -> f64 {
+    frame + shutter.min(1.0 - 1e-6)
+}
+
+/// The camera over the whole shutter of `frame`, for the app's live view, which blurs the
+/// camera's moves but not the objects': as `camera_between`, None with motion blur off.
+pub fn camera_over_shutter(s: &Snapshot, frame: f64) -> Option<(Camera, Camera)> {
+    let (shutter, _) = motion_blur(s)?;
+    let (open, close) = camera_between(s, frame, shutter_close(frame, shutter));
+    Some((open, close?))
+}
+
+/// One part of a frame's exposure.
+pub struct Slice {
+    /// The moment the objects and lights are drawn at (frames, a fraction): the slice's middle.
+    pub time: f64,
+    /// The camera from its start to its end (as in `Frame`).
+    pub camera: Camera,
+    pub camera_close: Option<Camera>,
+    pub samples: u32,
+}
+
+/// A frame's `samples` shared out over the shutter: `mb.steps` equal slices of time, each with
+/// its share. None with motion blur off. The camera's keys must be applied by the caller for the
+/// frame itself as usual; each slice's camera comes from them again.
+pub fn slices(s: &Snapshot, frame: f64, samples: u32) -> Option<Vec<Slice>> {
+    let (shutter, steps) = motion_blur(s)?;
+    let n = steps.min(samples.max(1));
+    let at = |i: u32| shutter_close(frame, shutter * i as f64 / n as f64);
+    let share = |i: u32| (samples as u64 * i as u64 / n as u64) as u32;
+    Some(
+        (0..n)
+            .map(|i| {
+                let (camera, camera_close) = camera_between(s, at(i), at(i + 1));
+                Slice { time: (at(i) + at(i + 1)) / 2.0, camera, camera_close, samples: share(i + 1) - share(i) }
+            })
+            .collect(),
+    )
+}
+
 /// Where `apply_camera_keys` puts the aperture and focus distance the camera keys give for the
 /// frame, when any key has them (absent otherwise). Not saved: the scene's own `cam.aperture` and
 /// `cam.focus` stay as they are, and keys without the values fall back to them.
@@ -450,5 +565,7 @@ pub struct Sampling {
     pub specular: f64,
     pub scatter: f64,
     pub energy: f64,
+    /// The most luminance one sample may bring by indirect light (`rt.clamp`); 0 = no limit.
+    pub clamp: f64,
     pub flags: u32,
 }

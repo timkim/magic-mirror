@@ -260,19 +260,32 @@ pub fn frame_ease(f: &crate::vox::TransformFrame) -> &str {
 }
 
 pub fn pose_at(frames: &[crate::vox::TransformFrame], time: i32) -> (Rot3, [i32; 3]) {
+    pose_between(frames, time as f64)
+}
+
+/// `pose_at` a moment between two frames as well (motion blur): positions are still whole
+/// voxels, and a rotation holds until the next key.
+pub fn pose_between(frames: &[crate::vox::TransformFrame], time: f64) -> (Rot3, [i32; 3]) {
     if frames.len() == 1 || frames[0].frame.is_none() {
         return (frames[0].rotation, frames[0].translation);
     }
     let mut sorted: Vec<_> = frames.to_vec();
+    // An eased move is saved with a key every frame for MagicaVoxel, marked _baked (the app's
+    // objects::bake_eases). Between frames the real keys' ease says where things are: a straight
+    // line from one baked key to the next would start a Hold's jump a frame early.
+    let baked = |f: &crate::vox::TransformFrame| f.raw.contains_key("_baked");
+    if time.fract() != 0.0 && sorted.iter().any(|f| !baked(f)) {
+        sorted.retain(|f| !baked(f));
+    }
     sorted.sort_by_key(|f| f.frame.unwrap_or(0));
-    if time <= sorted[0].frame.unwrap_or(0) {
+    if time <= sorted[0].frame.unwrap_or(0) as f64 {
         return (sorted[0].rotation, sorted[0].translation);
     }
     for w in sorted.windows(2) {
         let (a, b) = (&w[0], &w[1]);
         let (fa, fb) = (a.frame.unwrap_or(0), b.frame.unwrap_or(0));
-        if time >= fa && time < fb {
-            let k = ease(frame_ease(a), (time - fa) as f64 / (fb - fa) as f64);
+        if time >= fa as f64 && time < fb as f64 {
+            let k = ease(frame_ease(a), (time - fa as f64) / (fb - fa) as f64);
             // Round like JavaScript's Math.round (halves go up).
             let t = [0, 1, 2].map(|j| (a.translation[j] as f64 + (b.translation[j] - a.translation[j]) as f64 * k + 0.5).floor() as i32);
             return (a.rotation, t);
@@ -308,6 +321,12 @@ pub fn shape_model_at(attrs: &crate::vox::Dict, models: &[(i32, Option<i32>)], t
 
 /// Every visible model with its world transform at `time`, in scene order.
 pub fn place_models(file: &VoxFile, time: i32) -> Vec<Placed> {
+    place_models_between(file, time as f64)
+}
+
+/// `place_models` a moment between two frames as well (motion blur). A flipbook shows the frame
+/// the moment falls in.
+pub fn place_models_between(file: &VoxFile, time: f64) -> Vec<Placed> {
     let mut out = vec![];
     if file.nodes.is_empty() {
         for i in 0..file.models.len() {
@@ -315,7 +334,7 @@ pub fn place_models(file: &VoxFile, time: i32) -> Vec<Placed> {
         }
         return out;
     }
-    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], depth: u32, time: i32, out: &mut Vec<Placed>) {
+    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], depth: u32, time: f64, out: &mut Vec<Placed>) {
         let Some(node) = file.nodes.get(&id) else { return };
         if depth > 256 || node.attrs().get("_hidden").map(|v| v == "1").unwrap_or(false) {
             return;
@@ -325,7 +344,7 @@ pub fn place_models(file: &VoxFile, time: i32) -> Vec<Placed> {
                 if file.hidden_layers.contains(layer) {
                     return;
                 }
-                let (r, t) = pose_at(frames, time);
+                let (r, t) = pose_between(frames, time);
                 let tt = apply(&rot, t);
                 visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], depth + 1, time, out);
             }
@@ -335,7 +354,7 @@ pub fn place_models(file: &VoxFile, time: i32) -> Vec<Placed> {
                 }
             }
             Node::Shape { attrs, models, .. } => {
-                if let Some(m) = shape_model_at(attrs, models, time) {
+                if let Some(m) = shape_model_at(attrs, models, time.floor() as i32) {
                     if (m as usize) < file.models.len() && m >= 0 {
                         out.push(Placed { model: m as usize, rotation: rot, translation: tr });
                     }
@@ -553,6 +572,8 @@ pub struct SceneBaker {
     /// an added model drops it from the file).
     placed_bounds: Vec<([i32; 3], [i32; 3])>,
     pub time: i32,
+    /// The moment the grid shows: `time`, or later in that frame (motion blur).
+    moment: f64,
 }
 
 impl SceneBaker {
@@ -561,7 +582,7 @@ impl SceneBaker {
         let dims = [0, 1, 2].map(|i| (hi[i] - lo[i] + 1) as usize);
         let placed = place_models(&file, time);
         let placed_bounds = placed.iter().map(|p| bounds(&file, p)).collect();
-        let mut baker = SceneBaker { file, grid: Grid::new(lo, dims)?, placed, placed_bounds, time };
+        let mut baker = SceneBaker { file, grid: Grid::new(lo, dims)?, placed, placed_bounds, time, moment: time as f64 };
         let all = baker.full_box();
         baker.rebuild(&[all]);
         Ok(baker)
@@ -588,7 +609,7 @@ impl SceneBaker {
     /// shown or hidden). Returns the regions to upload, or None when something now lies outside
     /// the grid and the scene needs `rebuild_all`.
     pub fn reposition(&mut self) -> Option<Vec<GridBox>> {
-        let next = place_models(&self.file, self.time);
+        let next = place_models_between(&self.file, self.moment);
         let g = &self.grid;
         let hi = [0, 1, 2].map(|i| g.origin[i] + g.dims[i] as i32 - 1);
         if next.iter().any(|p| {
@@ -646,10 +667,16 @@ impl SceneBaker {
 
     /// Move to `time`; returns the regions that changed.
     pub fn set_time(&mut self, time: i32) -> Vec<GridBox> {
-        if time == self.time {
+        self.set_moment(time as f64)
+    }
+
+    /// `set_time` to a moment between two frames as well (motion blur). Only what stands on
+    /// another voxel than before is baked again.
+    pub fn set_moment(&mut self, moment: f64) -> Vec<GridBox> {
+        if moment == self.moment {
             return vec![];
         }
-        let next = place_models(&self.file, time);
+        let next = place_models_between(&self.file, moment);
         let g = &self.grid;
         let to_grid = |(lo, hi): ([i32; 3], [i32; 3])| GridBox {
             min: [0, 1, 2].map(|i| (lo[i] - g.origin[i]).max(0) as usize),
@@ -668,7 +695,8 @@ impl SceneBaker {
         }
         self.placed_bounds = next.iter().map(|p| bounds(&self.file, p)).collect();
         self.placed = next;
-        self.time = time;
+        self.time = moment.floor() as i32;
+        self.moment = moment;
         if boxes.is_empty() {
             return boxes;
         }

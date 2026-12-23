@@ -45,22 +45,33 @@ impl Session {
     }
 
     /// Render one frame to PNG bytes, reporting samples done; `progress` returning false cancels
-    /// (and the result is Ok(None)).
+    /// (and the result is Ok(None)). With motion blur on (`mb.enabled`) the samples are shared
+    /// out over the time the shutter is open (settings::slices), all into the one picture.
     pub fn render_frame_with(&mut self, frame: i32, samples: u32, progress: &mut dyn FnMut(u32) -> bool) -> Result<Option<Vec<u8>>, String> {
-        let boxes = self.baker.set_time(frame);
-        self.renderer.update_regions(&self.baker.grid, &boxes);
-        self.renderer.samples = 0;
         settings::apply_camera_keys(&mut self.settings, frame as f64);
-        self.renderer.set_lights(&self.baker.grid, lights::pack(&self.settings, frame as f64));
-        let f = settings::frame(&self.settings, self.baker.grid.origin[2] as f64);
+        let mut f = settings::frame(&self.settings, self.baker.grid.origin[2] as f64);
+        let slices = settings::slices(&self.settings, frame as f64, samples)
+            .unwrap_or_else(|| vec![settings::Slice { time: frame as f64, camera: f.camera.clone(), camera_close: None, samples }]);
         let mut done = 0;
-        while done < samples {
-            let n = (samples - done).min(8);
-            self.renderer.trace(&f, n);
-            self.renderer.wait();
-            done += n;
-            if !progress(done) {
-                return Ok(None);
+        for slice in slices {
+            // (Only what moved since the last slice is baked and uploaded: with nothing moving
+            // the slices cost nothing.)
+            let boxes = self.baker.set_moment(slice.time);
+            self.renderer.update_regions(&self.baker.grid, &boxes);
+            self.renderer.set_lights(&self.baker.grid, lights::pack(&self.settings, slice.time));
+            // Those start the picture over when something changed; the samples so far stay.
+            self.renderer.samples = done;
+            f.camera = slice.camera;
+            f.camera_close = slice.camera_close;
+            let end = done + slice.samples;
+            while done < end {
+                let n = (end - done).min(8);
+                self.renderer.trace(&f, n);
+                self.renderer.wait();
+                done += n;
+                if !progress(done) {
+                    return Ok(None);
+                }
             }
         }
         let px = self.renderer.read_pixels(&settings::post(&self.settings));
@@ -69,20 +80,6 @@ impl Session {
 
     /// Render one frame to PNG bytes.
     pub fn render_frame(&mut self, frame: i32, samples: u32) -> Result<Vec<u8>, String> {
-        let boxes = self.baker.set_time(frame);
-        self.renderer.update_regions(&self.baker.grid, &boxes);
-        self.renderer.samples = 0;
-        settings::apply_camera_keys(&mut self.settings, frame as f64);
-        let f = settings::frame(&self.settings, self.baker.grid.origin[2] as f64);
-        let mut done = 0;
-        while done < samples {
-            let n = (samples - done).min(8);
-            self.renderer.trace(&f, n);
-            self.renderer.wait();
-            done += n;
-        }
-        let px = self.renderer.read_pixels(&settings::post(&self.settings));
-        encode_png(self.renderer.width, self.renderer.height, &px)
+        self.render_frame_with(frame, samples, &mut |_| true)?.ok_or_else(|| "render stopped".into())
     }
 }
-

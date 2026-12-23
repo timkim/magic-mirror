@@ -221,6 +221,8 @@ pub struct MirrorApp {
     pub making_of: crate::making_of::Settings,
     pub making_of_saved: crate::making_of::Settings,
     pub making_of_found: Option<(PathBuf, Instant, Vec<crate::making_of::Save>)>,
+    /// The Render view's picture so far has the camera's motion blur (view.rs traced_frame).
+    pub live_blur: bool,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -332,6 +334,7 @@ impl MirrorApp {
             making_of: Default::default(),
             making_of_saved: Default::default(),
             making_of_found: None,
+            live_blur: false,
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply();
@@ -1462,6 +1465,9 @@ impl MirrorApp {
         let keys = self.camera_keys().len();
         let off = self.camera_off_keys();
         let camera = match &target {
+            // Motion blur needs to know how the camera moves on from here. On its keys, the camera
+            // they give is the live one.
+            crate::export::Target::Image(_) if keys > 0 && !off && settings::motion_blur(&settings).is_some() => format!("{keys} camera keys, for the motion blur"),
             // A still image is what the Render view shows: the live camera, keyed or not.
             crate::export::Target::Image(_) => {
                 settings.set("cam.keys", serde_json::json!("[]"));

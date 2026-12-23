@@ -39,7 +39,8 @@ pub fn basis(yaw: f64, pitch: f64, roll: f64) -> ([f64; 3], [f64; 3], [f64; 3]) 
 /// The renderer's inputs for the Model view: `settings::frame` with the camera's axes from
 /// `basis` (so a straight-down view keeps its yaw and draws without stripes). The Lens of the
 /// Model view is this camera. The Render view keeps `settings::frame` as it is: that is what the
-/// path tracer and the farm render.
+/// path tracer and the farm render. There is no panorama here: that projection shows the ordinary
+/// perspective view.
 pub fn frame(s: &Snapshot, ground: f64) -> magic_prism::settings::Frame {
     let mut f = magic_prism::settings::frame(s, ground);
     let (forward, right, up) = basis(s.num("cam.yaw", -135.0), s.num("cam.pitch", 30.0), s.num("cam.roll", 0.0));
@@ -48,6 +49,7 @@ pub fn frame(s: &Snapshot, ground: f64) -> magic_prism::settings::Frame {
     let c = &mut f.camera;
     c.position = [0, 1, 2].map(|i| target[i] - forward[i] * dist);
     (c.forward, c.right, c.up) = (forward, right, up);
+    c.panorama = false;
     f
 }
 

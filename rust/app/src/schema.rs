@@ -62,7 +62,16 @@ fn pers(s: &Snapshot) -> bool {
     s.string("cam.projection", "pers") == "pers"
 }
 fn orth(s: &Snapshot) -> bool {
-    !pers(s)
+    s.string("cam.projection", "pers") == "orth"
+}
+fn not_orth(s: &Snapshot) -> bool {
+    !orth(s)
+}
+fn bladed(s: &Snapshot) -> bool {
+    s.num("cam.blades", 0.0) >= 3.0
+}
+fn motion_blur(s: &Snapshot) -> bool {
+    s.boolean("mb.enabled", false)
 }
 fn bg_colour(s: &Snapshot) -> bool {
     s.string("bg.mode", "sky") == "color"
@@ -144,6 +153,7 @@ pub static BOUNCE: Group = Group {
         num("rt.specular", "Specular", || json!(10.0), 0.0, 32.0, 1.0, "Reflections, and passes through glass"),
         num("rt.scatter", "Scatter", || json!(10.0), 0.0, 32.0, 1.0, "Scattering in fog, clouds and media"),
         num("rt.energy", "Energy", || json!(3.0), 0.0, 64.0, 0.5, "Cap on indirect light per sample (0 = none)"),
+        num("rt.clamp", "Clamp", || json!(0.0), 0.0, 64.0, 0.1, "Takes out bright specks: the most brightness one sample may bring by bounced light (0 = off). Try 4, most of all with Energy at 0 or raised; lower is cleaner and a little darker"),
     ],
 };
 
@@ -163,16 +173,35 @@ pub static SAMPLE: Group = Group {
 pub static CAMERA: Group = Group {
     title: "Camera",
     fields: &[
-        Field { key: "cam.projection", label: "Projection", kind: Kind::Select(&[("pers", "Perspective"), ("orth", "Orthographic")]), default: || json!("pers"), help: "", resets: true, when: None },
+        Field { key: "cam.projection", label: "Projection", kind: Kind::Select(&[("pers", "Perspective"), ("orth", "Orthographic"), ("pano", "Panorama")]), default: || json!("pers"), help: "Panorama is everything around the camera (360° x 180°, horizon level); a size twice as wide as tall suits it. The Model view shows it as Perspective", resets: true, when: None },
         Field { key: "cam.target", label: "Target", kind: Kind::Vec3 { step: 0.5 }, default: || json!([0.0, 0.0, 0.0]), help: "", resets: true, when: None },
         num("cam.yaw", "Yaw", || json!(-135.0), -180.0, 180.0, 0.5, ""),
         num("cam.pitch", "Pitch", || json!(30.0), -89.0, 89.0, 0.5, ""),
         num("cam.roll", "Roll", || json!(0.0), -180.0, 180.0, 0.5, "Tilts the picture; positive is counter-clockwise, as in MagicaVoxel"),
-        when(num("cam.distance", "Distance", || json!(100.0), 1.0, 50000.0, 1.0, ""), pers),
+        when(num("cam.distance", "Distance", || json!(100.0), 1.0, 50000.0, 1.0, ""), not_orth),
         when(num("cam.fov", "Field of view", || json!(45.0), 5.0, 120.0, 0.5, "Vertical, degrees"), pers),
         when(num("cam.orthoSize", "Zoom", || json!(100.0), 1.0, 20000.0, 1.0, "Height of the view, in voxels"), orth),
         num("cam.aperture", "Aperture", || json!(0.0), 0.0, 10.0, 0.05, "Depth of field; 0 = everything sharp"),
         num("cam.focus", "Focus distance", || json!(0.0), 0.0, 5000.0, 1.0, "0 = the target"),
+        Field {
+            key: "cam.blades",
+            label: "Bokeh shape",
+            kind: Kind::Select(&[("0", "Round"), ("3", "3 sides"), ("4", "4 sides"), ("5", "5 sides"), ("6", "6 sides"), ("7", "7 sides"), ("8", "8 sides"), ("9", "9 sides"), ("10", "10 sides"), ("11", "11 sides"), ("12", "12 sides")]),
+            default: || json!(0),
+            help: "The shape out-of-focus lights spread into, with Aperture above 0: round, or as many sides as the lens has blades",
+            resets: true,
+            when: None,
+        },
+        when(num("cam.bladeRotation", "Bokeh turn", || json!(0.0), -180.0, 180.0, 0.5, "Turns the shape, in degrees; 0 has a corner at the top"), bladed),
+    ],
+};
+
+pub static MOTION: Group = Group {
+    title: "Motion blur",
+    fields: &[
+        flag("mb.enabled", "Motion blur", || json!(false), "Keyed camera moves and moving objects smear in saved images, animations and farm renders. The Render view shows the camera's part of it, at rest on a frame"),
+        when(num("mb.shutter", "Shutter", || json!(0.5), 0.0, 1.0, 0.01, "How much of each frame the shutter is open for, from the frame on: longer smears more. 0.5 is a film camera's"), motion_blur),
+        when(num("mb.steps", "Steps", || json!(4.0), 1.0, 16.0, 1.0, "Moments of the shutter that moving objects are drawn at: more is smoother and slower. The camera is always smooth"), motion_blur),
     ],
 };
 
@@ -223,7 +252,7 @@ pub static ANIMATION: Group = Group {
     ],
 };
 
-pub static ALL: [&Group; 10] = [&SUN, &SKY, &GROUND, &SHAPE, &BOUNCE, &SAMPLE, &CAMERA, &OUTPUT, &POST, &ANIMATION];
+pub static ALL: [&Group; 11] = [&SUN, &SKY, &GROUND, &SHAPE, &BOUNCE, &SAMPLE, &CAMERA, &MOTION, &OUTPUT, &POST, &ANIMATION];
 
 /// Every setting at its default.
 pub fn defaults() -> Snapshot {

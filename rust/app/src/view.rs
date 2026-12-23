@@ -31,6 +31,12 @@ impl Lens {
     pub(crate) fn ray(&self, p: Pos2) -> ([f64; 3], [f64; 3]) {
         let (x, y, aspect) = self.ndc(p);
         let c = &self.cam;
+        if c.panorama {
+            // As the path tracer's cameraRay: x is all the way round, y from straight down to up.
+            let c = c.traced();
+            let ((sx, cx), (sy, cy)) = ((x * std::f64::consts::PI).sin_cos(), (y * std::f64::consts::FRAC_PI_2).sin_cos());
+            return (c.position, camera::clean([0, 1, 2].map(|i| (c.forward[i] * cx + c.right[i] * sx) * cy + c.up[i] * sy)));
+        }
         let k = c.scale;
         let side = |i: usize| c.right[i] * x * k * aspect + c.up[i] * y * k;
         if c.orthographic {
@@ -50,6 +56,12 @@ impl Lens {
         let c = &self.cam;
         let d = [0, 1, 2].map(|i| w[i] - c.position[i]);
         let dot = |a: [f64; 3]| a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
+        if c.panorama {
+            let c = c.traced();
+            let (f, r, u) = (dot(c.forward), dot(c.right), dot(c.up));
+            let (x, y) = (r.atan2(f) / std::f64::consts::PI, u.atan2(f.hypot(r)) / std::f64::consts::FRAC_PI_2);
+            return Some(Pos2::new(self.rect.left() + ((x + 1.0) / 2.0) as f32 * self.rect.width(), self.rect.top() + ((1.0 - y) / 2.0) as f32 * self.rect.height()));
+        }
         let aspect = (self.rect.width() / self.rect.height()) as f64;
         let (x, y) = if c.orthographic {
             (dot(c.right) / (c.scale * aspect), dot(c.up) / c.scale)
@@ -275,6 +287,20 @@ impl MirrorApp {
         shown.id
     }
 
+    /// The renderer's inputs for the Render view as it is now. With motion blur on, the camera's
+    /// keyed move at this frame blurs it while the view is at rest: not while playing, nor with
+    /// the camera moved off its keys. Moving objects are blurred only in saved renders (the grid
+    /// here is the one being edited, which only ever shows whole frames).
+    pub fn traced_frame(&self) -> settings::Frame {
+        let mut f = settings::frame(&self.settings, self.ground());
+        if !self.playing && settings::motion_blur(&self.settings).is_some() && !self.camera_off_keys() {
+            if let Some((open, close)) = settings::camera_over_shutter(&self.settings, self.time as f64) {
+                (f.camera, f.camera_close) = (open, Some(close));
+            }
+        }
+        f
+    }
+
     pub fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -295,7 +321,7 @@ impl MirrorApp {
         self.camera_input(ui, &response, rect);
         // The Model view's camera keeps yaw straight down (camera::frame); the Render view's is
         // the path tracer's own.
-        let f = if self.view == View::Model { camera::frame(&self.settings, self.ground()) } else { settings::frame(&self.settings, self.ground()) };
+        let f = if self.view == View::Model { camera::frame(&self.settings, self.ground()) } else { self.traced_frame() };
         let lens = Lens { cam: f.camera.clone(), rect };
         let ppp = ui.ctx().pixels_per_point();
         match self.view {
@@ -331,6 +357,11 @@ impl MirrorApp {
                 let (w, h) = settings::output_size(&self.settings);
                 self.renderer.resize(w, h);
                 self.sync_lights();
+                // Camera motion blur comes on when the view comes to rest: start over with it.
+                if self.live_blur != f.camera_close.is_some() {
+                    self.live_blur = !self.live_blur;
+                    self.renderer.samples = 0;
+                }
                 let max = self.settings.num("rt.maxSamples", 1024.0) as u32;
                 if self.renderer.samples < max {
                     // As many samples per screen refresh as keeps the window smooth.
@@ -839,6 +870,10 @@ impl MirrorApp {
             return;
         }
         let c = &lens.cam;
+        if c.panorama {
+            self.say("A panorama has no focus: everything in it is sharp");
+            return;
+        }
         let depth: f64 = (0..3).map(|i| (cell[i] as f64 + 0.5 - c.position[i]) * c.forward[i]).sum();
         let depth = (depth * 10.0).round() / 10.0;
         // (The keyed focus while camera keys hold it: lens.rs.)
@@ -1435,7 +1470,7 @@ mod click_tests {
         let right = n(cross(forward, [0.0, 0.0, 1.0]));
         let up = cross(right, forward);
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0));
-        let cam = Camera { position: forward.map(|v| -500.0 * v), forward, right, up, scale: 400.0 / per, orthographic: true, aperture: 0.0, focus_distance: 1.0 };
+        let cam = Camera { position: forward.map(|v| -500.0 * v), forward, right, up, scale: 400.0 / per, orthographic: true, aperture: 0.0, focus_distance: 1.0, ..Default::default() };
         Lens { cam, rect }
     }
 
@@ -2353,5 +2388,56 @@ mod world_shots {
                 save(&format!("render-{name}-yaw{yaw}-pitch{pitch}.png"), &px);
             }
         }
+    }
+}
+
+/// The panorama (`cam.projection` pano): the Render view's clicks go through its own mapping,
+/// and everything that works by the camera's direction sees an ordinary perspective camera.
+#[cfg(test)]
+mod panorama_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn settings_with(projection: &str) -> settings::Snapshot {
+        let mut s = crate::schema::defaults();
+        for (k, v) in [("cam.projection", json!(projection)), ("cam.yaw", json!(180)), ("cam.pitch", json!(35)), ("cam.roll", json!(10)), ("cam.distance", json!(40)), ("cam.aperture", json!(2))] {
+            s.set(k, v);
+        }
+        s
+    }
+
+    #[test]
+    fn clicks_in_a_panorama_go_where_it_shows() {
+        let lens = Lens { cam: settings::frame(&settings_with("pano"), 0.0).camera, rect: Rect::from_min_size(Pos2::new(10.0, 20.0), egui::vec2(400.0, 200.0)) };
+        let look = |x: f32, y: f32| lens.ray(Pos2::new(10.0 + x, 20.0 + y)).1;
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+        // Level along +X in the middle, whatever the pitch and roll; +Y to the left.
+        assert!(near(look(200.0, 100.0), [1.0, 0.0, 0.0]) && near(look(100.0, 100.0), [0.0, 1.0, 0.0]) && near(look(300.0, 100.0), [0.0, -1.0, 0.0]));
+        assert!(near(look(0.0, 100.0), [-1.0, 0.0, 0.0]) && near(look(77.0, 0.0), [0.0, 0.0, 1.0]) && near(look(77.0, 200.0), [0.0, 0.0, -1.0]));
+        for (x, y) in [(20.0, 30.0), (200.0, 100.0), (390.0, 170.0), (133.0, 5.0)] {
+            let p = Pos2::new(10.0 + x, 20.0 + y);
+            let (o, d) = lens.ray(p);
+            let q = lens.project([0, 1, 2].map(|i| o[i] + d[i] * 25.0)).unwrap();
+            assert!((p - q).length() < 0.01, "{p:?} {q:?}");
+        }
+    }
+
+    #[test]
+    fn the_model_view_shows_it_as_perspective() {
+        let (pano, pers) = (settings_with("pano"), settings_with("pers"));
+        assert_eq!(camera::frame(&pano, 0.0).camera, camera::frame(&pers, 0.0).camera);
+        assert!(!camera::orthographic(&pano));
+        // Orbiting, panning and zooming do what they do in perspective.
+        let (mut a, mut b) = (pano, pers);
+        for s in [&mut a, &mut b] {
+            camera::orbit_about(s, 2, 20.0);
+            camera::orbit_about(s, 0, 5.0);
+            camera::rotate(s, 12.0, -7.0);
+            camera::pan(s, 30.0, 4.0, 500.0);
+            camera::zoom(s, 40.0);
+        }
+        a.set("cam.projection", json!("pers"));
+        assert!(a.0 == b.0);
+        assert!(b.num("cam.pitch", 0.0).abs() > 10.0);
     }
 }

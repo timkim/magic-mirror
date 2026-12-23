@@ -301,6 +301,14 @@ static SLOTS: &[Slot] = &[
     slot("rt.pixelated", KEYS_ROBJ, "_pixelated", Codec::Flag),
     slot("shape.mode", KEYS_ROBJ, "_shape", Codec::Name(&crate::settings::SHAPES)),
     slot("shape.round", KEYS_ROBJ, "_shape_round", Codec::Num(1.0)),
+    // (MagicaVoxel's _lens has _blade_n and _blade_r. They aren't read: they never
+    // did anything here, and a scene that has them must keep rendering as it did.)
+    slot("cam.blades", KEYS_ROBJ, "_blades", Codec::Num(1.0)),
+    slot("cam.bladeRotation", KEYS_ROBJ, "_blade_turn", Codec::Num(1.0)),
+    slot("rt.clamp", KEYS_ROBJ, "_clamp", Codec::Num(1.0)),
+    slot("mb.enabled", KEYS_ROBJ, "_mb", Codec::Flag),
+    slot("mb.shutter", KEYS_ROBJ, "_mb_shutter", Codec::Num(1.0)),
+    slot("mb.steps", KEYS_ROBJ, "_mb_steps", Codec::Num(1.0)),
     // The ground's height when it isn't the scene's lowest voxel (settings::GROUND_HEIGHT).
     slot(crate::settings::GROUND_HEIGHT, KEYS_ROBJ, "_ground_z", Codec::Opt),
 ];
@@ -535,11 +543,16 @@ pub fn camera_from_slot(file: &VoxFile, id: i32) -> Map<String, Value> {
         }
         out.insert("cam.distance".into(), json!(2000.0));
     } else {
-        out.insert("cam.projection".into(), json!("pers"));
+        let pano = cam.get(PANO_KEY).is_some_and(|v| v == "1");
+        out.insert("cam.projection".into(), json!(if pano { "pano" } else { "pers" }));
         out.insert("cam.distance".into(), json!(nums(cam.get("_radius"))[0]));
     }
     out
 }
+
+/// Marks a camera slot as a panorama, which MagicaVoxel's slots have no mode for: it is stored as
+/// a perspective camera (what MagicaVoxel shows) with this key beside it.
+const PANO_KEY: &str = "_mm_pano";
 
 /// The other way: a MagicaVoxel camera slot from camera settings, keeping the slot's other keys.
 pub fn slot_from_camera(s: &crate::settings::Snapshot, existing: Option<&Dict>) -> Dict {
@@ -548,6 +561,11 @@ pub fn slot_from_camera(s: &crate::settings::Snapshot, existing: Option<&Dict>) 
     let t = s.vec("cam.target", [0.0; 3]);
     let mut out = existing.cloned().unwrap_or_default();
     out.insert("_mode".into(), if orth { "orth".into() } else { "pers".into() });
+    if s.string("cam.projection", "pers") == "pano" {
+        out.insert(PANO_KEY.into(), "1".into());
+    } else {
+        out.remove(PANO_KEY);
+    }
     out.insert("_focus".into(), t.iter().map(|&v| r(v)).collect::<Vec<_>>().join(" "));
     out.insert("_angle".into(), format!("{} {} {}", r(-s.num("cam.pitch", 30.0)), r(wrap(s.num("cam.yaw", -135.0) - YAW_OFFSET)), r(0.0 - s.num("cam.roll", 0.0))));
     let keep = existing.and_then(|e| e.get("_radius")).filter(|v| v.parse::<f64>().is_ok_and(|x| x > 1.0)).cloned();

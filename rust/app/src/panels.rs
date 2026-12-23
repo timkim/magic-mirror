@@ -864,6 +864,7 @@ impl MirrorApp {
             section(ui, "Library", false, |ui| self.library_panel(ui));
             let mut c = Changed::default();
             section(ui, "Camera", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::CAMERA));
+            section(ui, "Motion blur", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::MOTION));
             self.apply(c);
             section(ui, "Scene info", false, |ui| self.scene_info_panel(ui));
         });
@@ -1168,14 +1169,15 @@ impl MirrorApp {
         ui.horizontal_wrapped(|ui| {
             ui.horizontal(|ui| {
             // Projection.
-            let pers = self.settings.string("cam.projection", "pers") == "pers";
+            let projection = self.settings.string("cam.projection", "pers");
+            let (pers, pano) = (projection == "pers", projection == "pano");
             let yaw = self.settings.num("cam.yaw", -135.0);
-            let iso = !pers && (self.settings.num("cam.pitch", 30.0) - 35.26).abs() < 0.1 && ((yaw.rem_euclid(90.0)) - 45.0).abs() < 0.1;
+            let iso = !pers && !pano && (self.settings.num("cam.pitch", 30.0) - 35.26).abs() < 0.1 && ((yaw.rem_euclid(90.0)) - 45.0).abs() < 0.1;
             if icon(ui, icons::PERSPECTIVE, "Perspective: things further away look smaller", pers).clicked() {
                 self.settings.set("cam.projection", json!("pers"));
                 self.changed();
             }
-            if icon(ui, icons::SQUARE, "Orthographic: parallel lines stay parallel", !pers && !iso).clicked() {
+            if icon(ui, icons::SQUARE, "Orthographic: parallel lines stay parallel", !pers && !pano && !iso).clicked() {
                 self.settings.set("cam.projection", json!("orth"));
                 self.changed();
             }
@@ -1184,6 +1186,10 @@ impl MirrorApp {
                 self.settings.set("cam.projection", json!("orth"));
                 self.settings.set("cam.pitch", json!(35.26));
                 self.settings.set("cam.yaw", json!(if y > 180.0 { y - 360.0 } else { y }));
+                self.changed();
+            }
+            if icon(ui, icons::PANORAMA, "Panorama: everything around the camera, 360° across and 180° up and down, with the horizon level. Made for a size twice as wide as tall (Output). The Model view shows the ordinary perspective view", pano).clicked() {
+                self.settings.set("cam.projection", json!("pano"));
                 self.changed();
             }
             });
@@ -1274,7 +1280,8 @@ impl MirrorApp {
                 ui.end_row();
             }
         }
-        let pers = self.settings.string("cam.projection", "pers") == "pers";
+        // (A panorama too: its Model view is the perspective one.)
+        let pers = self.settings.string("cam.projection", "pers") != "orth";
         let s = &mut self.settings;
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
@@ -1328,7 +1335,7 @@ impl MirrorApp {
     }
 
     /// The camera fields saved by Export camera.
-    const CAMERA_KEYS: [&'static str; 10] = ["cam.projection", "cam.target", "cam.yaw", "cam.pitch", "cam.roll", "cam.distance", "cam.fov", "cam.orthoSize", "cam.aperture", "cam.focus"];
+    const CAMERA_KEYS: [&'static str; 12] = ["cam.projection", "cam.target", "cam.yaw", "cam.pitch", "cam.roll", "cam.distance", "cam.fov", "cam.orthoSize", "cam.aperture", "cam.focus", "cam.blades", "cam.bladeRotation"];
 
     /// The camera (and its keys) as the JSON that Export camera saves and Copy camera copies.
     pub fn camera_doc(&self) -> serde_json::Value {

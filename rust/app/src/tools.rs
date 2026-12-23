@@ -864,7 +864,7 @@ impl MirrorApp {
             magic_prism::settings::output_size(&s)
         };
         self.sync_ground();
-        let f = magic_prism::settings::frame(&self.settings, self.ground());
+        let f = self.traced_frame();
         self.sync_lights();
         let (pw, ph, px) = preview_pixels(&mut self.renderer, &f, &magic_prism::settings::post(&self.settings), samples, full, max, (w, h));
         let png = magic_prism::renderer::encode_png(pw, ph, &px)?;
