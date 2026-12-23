@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.0 (Magic Prism 0.5.0)
+
+For compositing. All off by default; existing scenes render exactly as before.
+
+- **Transparent background** (Output > Transparent): saved pictures are PNGs with alpha, see-through where the camera sees only sky or background, with clean edges (no fringe of the old background) and bloom that fades out past an edge. The Render view shows a checkerboard. **Shadow catcher**, below it, hides the ground but keeps the shadows on it. Videos can't be transparent: the MP4 sits over the background colour, or black.
+- **Render passes** (Output > Passes): Depth, Normals, Albedo, Materials and Objects, saved beside each picture as `name.depth.png` and so on, with a `name.passes.json` legend that says which colour is which material and object and what range the depth covers (white is near; one range for a whole animation, so it doesn't flicker). Also `prism render --passes depth,normal,albedo,material,object`, and they come back from the farm.
+- **Per-object render flags** (Selection > Render): **Hidden from camera** (its shadow, reflections and light stay) and **No shadow**. On a group they apply to everything inside. Saved with the scene.
+- Claude's `set_object` tool can set both flags.
+- Known limits: glass and clouds count as fully covered, so sky still shows inside them; the shadow catcher can only darken (a lamp's glow on the ground is lost); passes are always opaque.
+- **The renderer changed, so every farm PC needs this build.**
+
 ## 0.24.0 (Magic Prism 0.4.0)
 
 All four are off by default; existing scenes render exactly as before.
