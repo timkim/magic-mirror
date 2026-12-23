@@ -67,6 +67,9 @@ fn orth(s: &Snapshot) -> bool {
 fn bg_colour(s: &Snapshot) -> bool {
     s.string("bg.mode", "sky") == "color"
 }
+fn round_shape(s: &Snapshot) -> bool {
+    s.string("shape.mode", "cube") == "round"
+}
 fn bloom_on(s: &Snapshot) -> bool {
     s.num("bloom.mix", 0.0) > 0.0
 }
@@ -112,6 +115,22 @@ pub static GROUND: Group = Group {
         num("fog.density", "Fog", || json!(0.0), 0.0, 1.0, 0.005, ""),
         Field { key: "fog.color", label: "Fog colour", kind: Kind::Color, default: || json!([1.0, 1.0, 1.0]), help: "", resets: true, when: None },
         num("fog.g", "Fog glow", || json!(0.0), -0.9, 0.9, 0.01, "Positive scatters light forwards"),
+    ],
+};
+
+pub static SHAPE: Group = Group {
+    title: "Shape",
+    fields: &[
+        Field {
+            key: "shape.mode",
+            label: "Shape",
+            kind: Kind::Select(&[("cube", "Cube"), ("round", "Round"), ("sphere", "Sphere"), ("cylinder", "Cylinder"), ("lego", "Lego"), ("marching", "Marching cubes"), ("clay", "Clay")]),
+            default: || json!("cube"),
+            help: "What each voxel is rendered as, with any material. The Model view always shows cubes",
+            resets: true,
+            when: None,
+        },
+        when(num("shape.round", "Round amount", || json!(0.5), 0.0, 1.0, 0.01, "0 = cube, 1 = sphere"), round_shape),
     ],
 };
 
@@ -204,7 +223,7 @@ pub static ANIMATION: Group = Group {
     ],
 };
 
-pub static ALL: [&Group; 9] = [&SUN, &SKY, &GROUND, &BOUNCE, &SAMPLE, &CAMERA, &OUTPUT, &POST, &ANIMATION];
+pub static ALL: [&Group; 10] = [&SUN, &SKY, &GROUND, &SHAPE, &BOUNCE, &SAMPLE, &CAMERA, &OUTPUT, &POST, &ANIMATION];
 
 /// Every setting at its default.
 pub fn defaults() -> Snapshot {

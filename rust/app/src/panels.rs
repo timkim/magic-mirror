@@ -403,6 +403,7 @@ impl MirrorApp {
             }
         });
         section(ui, "Ground and fog", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::GROUND));
+        section(ui, "Shape", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::SHAPE));
         section(ui, "Sampling", false, |ui| {
             ui.label(theme::dim("Bounce"));
             c |= schema::show(ui, &mut self.settings, &schema::BOUNCE);

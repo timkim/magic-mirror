@@ -14,6 +14,10 @@ const BLOOM: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/b
 const DENOISE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/denoise.wgsl"));
 /// The Model view's own half (focus, selection, shading and entry point); not a whole shader.
 const PREVIEW_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/preview.wgsl"));
+/// The voxel shapes other than the cube: the rest of the path tracer's shader.
+const SHAPES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/shapes.wgsl"));
+/// Which parts of the grid are near a voxel, for two of the shapes.
+const NEAR: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/near.wgsl"));
 /// Where the path tracer's shared part (header, bindings, voxel traversal) ends.
 const PREVIEW_MARK: &str = "// ---------- materials ----------";
 
@@ -24,10 +28,31 @@ fn preview_wgsl() -> String {
     format!("{head}{PREVIEW_MAIN}")
 }
 
+/// The whole path tracer: one shader for every voxel shape. Which shape is the constant SHAPE of
+/// the pipeline (`shape_pipeline`).
+fn pathtrace_wgsl() -> String {
+    format!("{PATHTRACE}{SHAPES}")
+}
+
+/// A path tracer for one voxel shape (an index into `settings::SHAPES`). Each shape has its own
+/// pipeline, so the GPU's compiler drops everything the others need: cubes cost what they did
+/// before there were shapes.
+fn shape_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, shape: usize) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("pathtrace"),
+        layout: None,
+        module,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SHAPE", shape as f64)], ..Default::default() },
+        cache: None,
+    })
+}
+
 /// Every shader exactly as it is handed to the GPU, by name.
-pub fn shader_sources() -> [(&'static str, String); 5] {
+pub fn shader_sources() -> [(&'static str, String); 6] {
     [
-        ("pathtrace", PATHTRACE.to_string()),
+        ("pathtrace", pathtrace_wgsl()),
+        ("near", NEAR.to_string()),
         ("present", PRESENT.to_string()),
         ("bloom", BLOOM.to_string()),
         ("denoise", DENOISE.to_string()),
@@ -36,13 +61,23 @@ pub fn shader_sources() -> [(&'static str, String); 5] {
 }
 
 const DENOISE_PASSES: usize = 5;
-const PARAMS_BYTES: u64 = 21 * 16;
+const PARAMS_BYTES: u64 = 22 * 16;
 
 pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_name: String,
-    trace: wgpu::ComputePipeline,
+    /// The path tracer by voxel shape (`settings::SHAPES`): cubes from the start, the others the
+    /// first time they are used.
+    trace: [Option<wgpu::ComputePipeline>; crate::settings::SHAPES.len()],
+    trace_module: wgpu::ShaderModule,
+    /// What the shaped voxels' surfaces are read from (shape_table.rs), for the material table.
+    shape_table: wgpu::Buffer,
+    /// near.wgsl's pass and its size uniform, and what it wrote: made the first time a shape that
+    /// needs it is rendered, and again after the voxels change (`near_stale`).
+    near_pass: Option<(wgpu::ComputePipeline, wgpu::Buffer)>,
+    near: wgpu::Buffer,
+    near_stale: bool,
     present: wgpu::RenderPipeline,
     bloom_prep: wgpu::ComputePipeline,
     bloom_blur: wgpu::ComputePipeline,
@@ -135,15 +170,8 @@ impl Renderer {
     /// can be drawn straight into the UI).
     pub fn with_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
 
-        let pt = shader(&device, "pathtrace", PATHTRACE);
-        let trace = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("pathtrace"),
-            layout: None,
-            module: &pt,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pt = shader(&device, "pathtrace", &pathtrace_wgsl());
+        let trace = shape_pipeline(&device, &pt, 0);
         let pr = shader(&device, "present", PRESENT);
         let present = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("present"),
@@ -254,13 +282,22 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&[0f32; 4]),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             }),
+            shape_table: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("shapes"),
+                contents: bytemuck::cast_slice(&crate::shape_table::shape_table(&[])),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            }),
+            near_pass: None,
+            near: Self::near_buffer(&device, 1),
+            near_stale: true,
             material_table: vec![],
             lamp_cells: (vec![], vec![]),
             cut: 0,
             device,
             queue,
             adapter_name,
-            trace,
+            trace: [Some(trace), None, None, None, None, None, None],
+            trace_module: pt,
             present,
             bloom_prep,
             bloom_blur,
@@ -306,6 +343,56 @@ impl Renderer {
         };
         r.samples = 0;
         r
+    }
+
+    fn near_buffer(device: &wgpu::Device, bricks: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("near"), size: bricks as u64 * 8, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
+    }
+
+    /// Work out which parts of the grid are near a voxel (near.wgsl), if that has changed.
+    fn update_near(&mut self) {
+        if !std::mem::take(&mut self.near_stale) {
+            return;
+        }
+        let b = self.grid_dims.map(|d| d.div_ceil(8));
+        let n = b[0] * b[1] * b[2];
+        if self.near.size() != n as u64 * 8 {
+            self.near = Self::near_buffer(&self.device, n);
+        }
+        let device = &self.device;
+        let (pipeline, size) = self.near_pass.get_or_insert_with(|| {
+            let module = shader(device, "near", NEAR);
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("near"),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+            (pipeline, device.create_buffer(&wgpu::BufferDescriptor { label: Some("near size"), size: 16, usage, mapped_at_creation: false }))
+        });
+        self.queue.write_buffer(size, 0, bytemuck::cast_slice(&[b[0] as u32, b[1] as u32, b[2] as u32, 0]));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("near"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: size.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.pool.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.brick_tex.as_ref().unwrap().create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.near.as_entire_binding() },
+            ],
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let [x, y, z] = b.map(|v| (v as u32).div_ceil(4));
+            pass.dispatch_workgroups(x, y, z);
+        }
+        self.queue.submit([enc.finish()]);
     }
 
     fn make_env_texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, data: &[u16]) -> wgpu::Texture {
@@ -389,10 +476,12 @@ impl Renderer {
         self.write_map(&bt, [0; 3], grid.bdims, &grid.map);
         self.brick_tex = Some(bt);
         self.upload_pool(grid, true, &[]);
+        self.near_stale = true;
         self.grid_origin = grid.origin;
         self.grid_dims = grid.dims;
         self.queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
         self.material_table = materials.to_vec();
+        self.upload_see_through();
         self.update_lamps(grid);
         self.samples = 0;
         Ok(())
@@ -402,8 +491,14 @@ impl Renderer {
     pub fn set_materials(&mut self, grid: &Grid, materials: &[f32]) {
         self.queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
         self.material_table = materials.to_vec();
+        self.upload_see_through();
         self.update_lamps(grid);
         self.samples = 0;
+    }
+
+    /// Which materials are see-through, for the shaped voxels.
+    fn upload_see_through(&self) {
+        self.queue.write_buffer(&self.shape_table, 0, bytemuck::cast_slice(&crate::shape_table::see_through(&self.material_table)));
     }
 
     /// New lights (lights::pack); starts the render over if they changed.
@@ -476,6 +571,7 @@ impl Renderer {
             let all = slots.len() * 4 > grid.slots();
             self.upload_pool(grid, all, &slots);
         }
+        self.near_stale = true;
         self.update_lamps(grid);
         self.samples = 0;
     }
@@ -537,10 +633,11 @@ impl Renderer {
     fn params_bytes(&self, f: &Frame, size: [u32; 2], cut: u32) -> Vec<u8> {
         let c = &f.camera;
         let l = &f.lighting;
-        let mut fv = [0f32; 84];
-        let put = |fv: &mut [f32; 84], slot: usize, v: [f64; 3], w: f64| {
+        let mut fv = [0f32; 88];
+        let put = |fv: &mut [f32; 88], slot: usize, v: [f64; 3], w: f64| {
             fv[slot * 4..slot * 4 + 4].copy_from_slice(&[v[0] as f32, v[1] as f32, v[2] as f32, w as f32]);
         };
+        fv[84..88].copy_from_slice(&[f.shape.mode as f32, f.shape.radius as f32, 0.0, 0.0]);
         put(&mut fv, 0, c.position, if c.orthographic { 0.0 } else { c.aperture });
         put(&mut fv, 1, c.forward, c.focus_distance);
         put(&mut fv, 2, c.right, c.scale);
@@ -573,10 +670,10 @@ impl Renderer {
         bytes
     }
 
-    fn trace_group(&self) -> wgpu::BindGroup {
+    fn trace_group(&self, pipeline: &wgpu::ComputePipeline) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("trace"),
-            layout: &self.trace.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: self.pool.as_ref().unwrap().as_entire_binding() },
@@ -587,6 +684,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 6, resource: self.env_table.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: self.feat.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 9, resource: self.lamps.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: self.shape_table.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 12, resource: self.near.as_entire_binding() },
             ],
         })
     }
@@ -600,13 +699,21 @@ impl Renderer {
             self.upload_lamps();
             self.samples = 0;
         }
-        let group = self.trace_group();
+        let shape = frame.shape.mode;
+        if self.trace[shape].is_none() {
+            self.trace[shape] = Some(shape_pipeline(&self.device, &self.trace_module, shape));
+        }
+        if crate::settings::NEAR_SHAPES.contains(&crate::settings::SHAPES[shape]) {
+            self.update_near();
+        }
+        let pipeline = self.trace[shape].as_ref().unwrap();
+        let group = self.trace_group(pipeline);
         for _ in 0..count {
             self.queue.write_buffer(&self.params, 0, &self.params_bytes(frame, [self.width, self.height], cut));
             let mut enc = self.device.create_command_encoder(&Default::default());
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&self.trace);
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(self.width.div_ceil(8), self.height.div_ceil(8), 1);
             }

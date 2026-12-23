@@ -21,6 +21,7 @@ struct Params {
   samp: vec4f,        // MagicaVoxel's Bounce settings: x diffuse, y specular, z scatter, w energy (0 = no limit)
   flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below); y: groundCut()
   display: vec4f,     // how the present pass shows radiance: x exposure, y tone curve (0 none, 1 ACES, 2 Reinhard)
+  shape: vec4f,       // the voxels' shape (shapes.wgsl): x which (as SHAPE there), y radius of Round's edges
 };
 
 struct Material {
@@ -522,8 +523,9 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
   let through = flag(FLAG_TR_SHADOW) && !opaque;
   if (inside != 0u && !through) { return vec3f(0.0); }
   // Enough steps for a cloud full of pockets (each pocket is two steps).
-  for (var i = 0; i < 40; i++) {
-    let h = traceScene(o, l, inside);
+  let most = select(40, 160, SHAPE != 0u);
+  for (var i = 0; i < most; i++) {
+    let h = traceWorld(o, l, inside);
     let reach = select(BIG, h.t, h.hit);
     if (reach >= left) {
       if (inside == 0u) { T *= fogTransmittance(o, l, left); }
@@ -544,7 +546,8 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
       inside = h.id;
     }
     if (max(T.r, max(T.g, T.b)) < 0.01) { return vec3f(0.0); }
-    o = o + l * (h.t + EPS);
+    if (SHAPE == 0u) { o = o + l * (h.t + EPS); }
+    else { o = o + l * h.t - h.n * EPS; } // curved surfaces: straight through, not along them
     left -= h.t + EPS;
   }
   return T;
@@ -683,7 +686,7 @@ fn lampPick(cell: vec3f, id: u32, p: vec3f, sn: vec3f) -> f32 {
   return 0.0;
 }
 // Pick a lamp by power and a point on one of its faces that faces p: (direction, distance), id and pdf.
-struct LampSample { dir: vec3f, dist: f32, id: u32, pdf: f32, radiance: vec3f };
+struct LampSample { dir: vec3f, dist: f32, id: u32, pdf: f32, radiance: vec3f, cell: vec3f };
 fn sampleLamp(p: vec3f, sn: vec3f) -> LampSample {
   var out: LampSample;
   out.pdf = 0.0;
@@ -728,7 +731,7 @@ fn sampleLamp(p: vec3f, sn: vec3f) -> LampSample {
   let l = d / t;
   let id = brickVoxelAt(vec3i(cell));
   if (id == 0u) { return out; }
-  out.dir = l; out.dist = t; out.id = id;
+  out.dir = l; out.dist = t; out.id = id; out.cell = cell;
   out.pdf = lampPdf(id, cell, p, sn, nrm, l, t);
   out.radiance = lampRadiance(mats[id]);
   return out;
@@ -818,6 +821,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var neeInside = 0u;
   var neeDirect = false;    // the sun in a reflection: direct light, so not energy-limited
   var neeLamp = false;      // light from a lamp voxel (blocked by any voxel)
+  var neeCell = vec3f(-1.0); // that lamp's grid cell (x < 0: a light, not a lamp), for shaped voxels
   var neeFogGlow = false;   // the sun reaching a point in the fog (the fog doesn't dim it)
   var fogLeft = P.fog.w > 0.0; // the path hasn't scattered in the fog yet
   var segment: Hit;         // the ray being followed, kept while its fog glow is looked up
@@ -842,6 +846,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   // Stepping into or out of a cloud isn't a bounce: those steps are counted here instead, so a
   // cloud full of small pockets doesn't use up the bounces (and come out darker).
   var crossings = 0u;
+  let maxCrossings = select(96u, 400u, SHAPE != 0u);
   // First thing the camera ray meets, for the denoiser (sky and volumes: no normal).
   var fSet = false;
   var fAlbedo = vec3f(1.0);
@@ -852,7 +857,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (neePending) {
       // Lamps always cast shadows (Shadow only switches off the sun's).
       fogGlowRay = neeFogGlow;
-      let vis = select(vec3f(1.0), shadowTransmittance(neeOrigin, neeDir, neeInside, neeMax, neeLamp), flag(FLAG_SHADOW) || neeLamp);
+      var vis = vec3f(1.0);
+      if (SHAPE != 0u && neeLamp && neeCell.x >= 0.0) { vis = lampSeen(neeOrigin, neeDir, neeCell); }
+      else if (flag(FLAG_SHADOW) || neeLamp) { vis = shadowTransmittance(neeOrigin, neeDir, neeInside, neeMax, neeLamp); }
+      neeCell = vec3f(-1.0);
       fogGlowRay = false;
       neeFogGlow = false;
       radiance += select(limitEnergy(neeValue * vis, bounce, energy), neeValue * vis, neeDirect);
@@ -881,7 +889,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       segmentKept = false;
     } else {
       bounce++;
-      h = traceScene(ro, rd, inside);
+      h = traceWorld(ro, rd, inside);
       // The fog's glow along this ray, up to what the ray meets: the sun's light scattered
       // towards us at a point picked by how likely the ray is to scatter there. Every ray
       // gets it (rather than only the few that happen to scatter), which keeps the haze smooth.
@@ -1005,13 +1013,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       ro = hp - h.n * EPS;
       bounce--;
       crossings++;
-      if (crossings > 96u) { done = true; }
+      if (crossings > maxCrossings) { done = true; }
       continue;
     }
 
     // Leaving a clear material into air.
     if (inside != 0u && h.id == 0u && !sssOut && !blendWall) {
-      if (specLeft == 0u) { done = true; continue; }
+      if (specLeft == 0u) {
+        // Shaped glass is many small solids: out of bounces, a ray goes on straight through
+        // rather than ending black.
+        if (SHAPE != 0u && crossings < maxCrossings) { crossings++; bounce--; inside = 0u; ro = hp - h.n * EPS; continue; }
+        done = true; continue;
+      }
       specLeft--;
       let m = mats[inside];
       let r = dielectric(rd, h.n, m.b.x, m.a.y);
@@ -1048,13 +1061,16 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       ro = hp - h.n * EPS;
       bounce--;
       crossings++;
-      if (crossings > 96u) { done = true; }
+      if (crossings > maxCrossings) { done = true; }
       continue;
     }
 
     // Entering a clear material (glass, or the see-through part of a blend).
     if (h.id != GROUND_ID && h.id != inside && isClear(m) && !sssFace && !sssOut && !blendWall && rand() < m.b.w) {
-      if (specLeft == 0u) { done = true; continue; }
+      if (specLeft == 0u) {
+        if (SHAPE != 0u && crossings < maxCrossings) { crossings++; bounce--; inside = h.id; ro = hp - h.n * EPS; continue; }
+        done = true; continue;
+      }
       specLeft--;
       if (cameraPath && !splitDone && inside == 0u) {
         splitDone = true;
@@ -1091,7 +1107,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       // weigh the two (power heuristic).
       var w = 1.0;
       if (lampChance > 0.0 && inside == 0u && all(ro == diffuseOrigin) && lastDiffusePdf > 0.0) {
-        let lp = lampChance * lampPdf(h.id, floor(hp - h.n * 0.5 - P.gridOrigin.xyz), ro, diffuseNormal, h.n, rd, h.t);
+        var lp = 0.0;
+        if (SHAPE == 0u) { lp = lampChance * lampPdf(h.id, floor(hp - h.n * 0.5 - P.gridOrigin.xyz), ro, diffuseNormal, h.n, rd, h.t); }
+        else { lp = lampChance * lampPdfShaped(h.id, shapeCell(hp, h.n), ro, diffuseNormal, rd); }
         w = lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + lp * lp);
       }
       // Light from a lamp reaching a surface is direct light there, like the sun's: the energy
@@ -1111,17 +1129,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     // Pixelated: light each voxel face once, at its centre (on the ground, per ground cell).
     if (flag(FLAG_PIXELATED)) {
       if (h.id == GROUND_ID) { p = vec3f(floor(hp.xy) + 0.5, hp.z) + h.n * EPS; }
-      else {
+      else if (SHAPE == 0u) { // (a shaped voxel has no flat face to light at once)
         let cell = floor(hp - P.gridOrigin.xyz - h.n * 0.5);
         p = P.gridOrigin.xyz + cell + vec3f(0.5) + h.n * (0.5 + EPS);
       }
-      if (sn.x != h.n.x || sn.y != h.n.y || sn.z != h.n.z) { p -= h.n * (2.0 * EPS); }
+      if ((sn.x != h.n.x || sn.y != h.n.y || sn.z != h.n.z) && (SHAPE == 0u || h.id == GROUND_ID)) { p -= h.n * (2.0 * EPS); }
     }
 
     // Blend materials have a glossy coat whose strength follows Fresnel and _sp.
     let coat = select(0.0, fresnel(-dot(rd, h.n), 1.0 / m.b.x) * clamp(m.b.z, 0.0, 1.0), mtype == 4.0 && !skin && !blendWall);
     let isMetal = (mtype == 1.0 || mtype == 4.0) && !skin && !blendWall && rand() < m.a.z;
-    if (isMetal || rand() < coat) {
+    var mirrors = isMetal || rand() < coat;
+    // Out of reflections: in the wells between shaped metal voxels that is common, and a matt
+    // surface looks better there than a black hole.
+    if (SHAPE != 0u && specLeft == 0u) { mirrors = false; }
+    if (mirrors) {
       if (specLeft == 0u) { done = true; continue; }
       specLeft--;
       // Glossy reflection: directions spread evenly in a cone around the mirror direction,
@@ -1190,7 +1212,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
           let mis = select(lp * lp / (lp * lp + bsdfPdf * bsdfPdf), 1.0, done);
           neeValue = throughput * albedo * (1.0 / PI) * ls.radiance * ndl / lp * mis;
           neeOrigin = p; neeDir = ls.dir; neeInside = inside; neePending = true;
-          neeLamp = true; neeMax = ls.dist - 2.0 * EPS;
+          neeLamp = true; neeMax = ls.dist - 2.0 * EPS; neeCell = ls.cell;
         }
       } else if (pickSun && useGlow) {
         // Open fog in direction l glows with sun x phase(l, sun): aim by that phase function,

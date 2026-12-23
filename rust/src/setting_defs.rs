@@ -71,6 +71,8 @@ pub static DEFS: &[Def] = &[
     d("fog.color", Vec3, "[1,1,1]"),
     d("fog.g", Num, "0"),
     d("ground.horizon", Num, "1"),
+    d("shape.mode", Text, "\"cube\""),
+    d("shape.round", Num, "0.5"),
     d("rt.diffuse", Num, "2"),
     d("rt.specular", Num, "5"),
     d("rt.scatter", Num, "5"),

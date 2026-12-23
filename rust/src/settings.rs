@@ -75,6 +75,33 @@ pub struct Frame {
     pub lighting: Lighting,
     pub max_bounces: u32,
     pub sampling: Sampling,
+    pub shape: Shape,
+}
+
+/// The shapes voxels can be rendered as (`shape.mode`), in the order of SHAPE in shapes.wgsl.
+pub const SHAPES: [&str; 7] = ["cube", "round", "sphere", "cylinder", "lego", "marching", "clay"];
+
+/// The shapes made from a voxel and its neighbours, which need near.wgsl's pass first.
+pub const NEAR_SHAPES: [&str; 2] = ["marching", "clay"];
+
+/// What the voxels are rendered as.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Shape {
+    /// Index into SHAPES; 0 is cubes.
+    pub mode: usize,
+    /// Round: the radius of the edges in voxels, up to 0.5 (a sphere).
+    pub radius: f64,
+}
+
+fn shape(s: &Snapshot) -> Shape {
+    let name = s.string("shape.mode", "cube");
+    let mode = SHAPES.iter().position(|n| *n == name).unwrap_or(0);
+    let radius = s.num("shape.round", 0.5).clamp(0.0, 1.0) * 0.5;
+    // Too little rounding to see: plain cubes.
+    if SHAPES[mode] == "round" && radius < 0.005 {
+        return Shape::default();
+    }
+    Shape { mode, radius }
 }
 
 pub struct Post {
@@ -199,6 +226,7 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
             ground_height,
             display: { let p = post(s); (p.exposure, p.tonemap) },
         },
+        shape: shape(s),
         max_bounces: (s.num("rt.diffuse", 2.0) + s.num("rt.specular", 5.0) + s.num("rt.scatter", 5.0) + 2.0) as u32,
         sampling: Sampling {
             diffuse: s.num("rt.diffuse", 2.0),

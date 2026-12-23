@@ -154,6 +154,12 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
                         out.insert(slot.setting.into(), json!(what));
                     }
                 }
+                // A name this version doesn't know reads as unset.
+                Codec::Name(names) => {
+                    if names.contains(&text.as_str()) {
+                        out.insert(slot.setting.into(), json!(text));
+                    }
+                }
                 _ => num(&mut out, slot.setting, Some(text), &id),
             }
         }
@@ -222,6 +228,8 @@ enum Codec {
     /// A number that is only there when it matters: no setting, no key (and the other way
     /// round). Its text is "" when unset; saving "" takes the key out.
     Opt,
+    /// One of a list of names, as it is.
+    Name(&'static [&'static str]),
 }
 
 struct Slot {
@@ -291,6 +299,8 @@ static SLOTS: &[Slot] = &[
     slot("rt.shadow", KEYS_ROBJ, "_shadow", Codec::Flag),
     slot("rt.antiAliasing", KEYS_ROBJ, "_aa", Codec::Flag),
     slot("rt.pixelated", KEYS_ROBJ, "_pixelated", Codec::Flag),
+    slot("shape.mode", KEYS_ROBJ, "_shape", Codec::Name(&crate::settings::SHAPES)),
+    slot("shape.round", KEYS_ROBJ, "_shape_round", Codec::Num(1.0)),
     // The ground's height when it isn't the scene's lowest voxel (settings::GROUND_HEIGHT).
     slot(crate::settings::GROUND_HEIGHT, KEYS_ROBJ, "_ground_z", Codec::Opt),
 ];
@@ -329,6 +339,7 @@ fn slot_text(slot: &Slot, s: &crate::settings::Snapshot) -> String {
         Codec::Flag => flag(s.boolean(slot.setting, def.as_bool().unwrap_or(false))),
         Codec::Is(what) => flag(text() == what),
         Codec::Opt => s.0.get(slot.setting).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).map(num_text).unwrap_or_default(),
+        Codec::Name(_) => text(),
         Codec::Sky => match text().as_str() {
             "uniform" => "0".into(),
             "hdr" => "2".into(),
@@ -701,6 +712,7 @@ mod tests {
             Flag => json!(!s.boolean(slot.setting, false)),
             Opt => json!(s.num(slot.setting, 0.0).round() - 7.0),
             Is(what) => json!(if s.string(slot.setting, "") == what { "none" } else { what }),
+            Name(names) => json!(names.iter().find(|n| **n != s.string(slot.setting, names[0])).unwrap()),
             Sky => json!(match s.string(slot.setting, "").as_str() {
                 "uniform" => "atmosphere",
                 "atmosphere" => "hdr",

@@ -20,6 +20,7 @@ const COVERED: &[(&str, &str)] = &[
     ("renderer.rs", "the GPU passes, buffers, uniforms and pixel readback"),
     ("scene.rs", "bakes the voxel grid and animates it per frame"),
     ("settings.rs", "settings maths: camera, frame, post, output size, camera keys"),
+    ("shape_table.rs", "the table the shaped voxels' surfaces are read from"),
     ("vox.rs", "parses the .vox scene the worker is sent"),
 ];
 
