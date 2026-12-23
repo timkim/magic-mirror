@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.26.0 (Magic Prism 0.6.0)
+
+Stylised looks and film finishing. All off by default; existing scenes render exactly as before.
+
+- **Style** (a new section in the render settings):
+  - **Grid lines** painted on voxel faces, round every voxel or every Nth (cube shape only).
+  - **Outlines:** ink lines between objects, at depth jumps and, optionally, at creases, with width and colour.
+  - **Toon shading:** lighting stepped into 2 to 8 bands. With Outlines it gives the cel look.
+  - **Pixel art:** the picture in blocks, snapped to a palette with ordered dithering: the scene's own colours, PICO-8, Resurrect 64, Sweetie 16, mulfok32 or an imported palette.
+- **Image** gains **Temperature** and **Tint** (white balance), **Distortion** and **Colour fringes** (lens), **Film grain**, and **Colour grade (LUT)**: load a 3D `.cube` file, which is kept inside the scene so the farm needs no extra file.
+- Outlines, the lens effects, grain and the LUT update without restarting the render.
+- Command line: `prism render --lut grade.cube`, `--set pixel.palette=pico-8`, and `--set` for the rest.
+- Sizes given in pixels are of the full-size output; the preview scales them with Preview %.
+- Known limits: outlines and toon go by the first thing the camera hits, so nothing behind glass gets lines; "between objects" means top-level objects; a LUT adds up to about 216 KB to the `.vox`.
+- **The renderer changed, so every farm PC needs this build.**
+
 ## 0.25.0 (Magic Prism 0.5.0)
 
 For compositing. All off by default; existing scenes render exactly as before.

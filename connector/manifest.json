@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "magic-mirror",
   "display_name": "Magic Mirror",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "description": "Let Claude see and change the scene open in Magic Mirror, the voxel editor and renderer.",
   "long_description": "Connects Claude desktop to the Magic Mirror app running on this computer. Claude can read the open scene, build and edit voxel models, arrange and animate objects, set materials, lights and render settings, open and import .vox files, and render a preview to check its work. Everything Claude changes shows in Magic Mirror's History panel and can be undone there. Magic Mirror must be open, with \"Claude apps\" ticked in its History panel.",
   "author": {
