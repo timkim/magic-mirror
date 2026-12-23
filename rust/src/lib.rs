@@ -7,6 +7,7 @@ pub mod hdr;
 pub mod inspect;
 pub mod lights;
 pub mod materials;
+pub mod passes;
 pub mod renderer;
 pub mod scene;
 pub mod scenes;
@@ -27,6 +28,13 @@ pub struct Session {
     pub renderer: Renderer,
     pub baker: SceneBaker,
     pub settings: Snapshot,
+    /// The frames of the whole job, first and last: the depth pass's range is one for all of them.
+    /// The frame it started with until `set_job`.
+    pub job: (i32, i32),
+    /// The render passes of the last frame rendered (`out.passes`), as (pass, PNG).
+    pub passes: Vec<(&'static str, Vec<u8>)>,
+    /// The depth pass's range for the job, once worked out.
+    depth_range: Option<(f64, f64)>,
 }
 
 impl Session {
@@ -41,18 +49,32 @@ impl Session {
         r.set_lights(&baker.grid, lights::pack(&settings, first_frame as f64));
         let (w, h) = settings::output_size(&settings);
         r.resize(w, h);
-        Ok(Session { renderer: r, baker, settings })
+        Ok(Session { renderer: r, baker, settings, job: (first_frame, first_frame), passes: vec![], depth_range: None })
+    }
+
+    /// The frames of the job this frame is part of (see `job`).
+    pub fn set_job(&mut self, first: i32, last: i32) {
+        self.job = (first, last.max(first));
+        self.depth_range = None;
+    }
+
+    /// The `<name>.passes.json` that goes with the job's render passes, None without any.
+    pub fn passes_doc(&self) -> Option<String> {
+        passes::doc(&self.baker.file, &self.settings, self.job)
     }
 
     /// Render one frame to PNG bytes, reporting samples done; `progress` returning false cancels
     /// (and the result is Ok(None)). With motion blur on (`mb.enabled`) the samples are shared
-    /// out over the time the shutter is open (settings::slices), all into the one picture.
+    /// out over the time the shutter is open (settings::slices), all into the one picture. The
+    /// render passes asked for are left in `passes`.
     pub fn render_frame_with(&mut self, frame: i32, samples: u32, progress: &mut dyn FnMut(u32) -> bool) -> Result<Option<Vec<u8>>, String> {
         settings::apply_camera_keys(&mut self.settings, frame as f64);
         let mut f = settings::frame(&self.settings, self.baker.grid.origin[2] as f64);
         let slices = settings::slices(&self.settings, frame as f64, samples)
             .unwrap_or_else(|| vec![settings::Slice { time: frame as f64, camera: f.camera.clone(), camera_close: None, samples }]);
         let mut done = 0;
+        self.passes.clear();
+        let mut taken = passes::Taken::new(&self.settings, self.renderer.width, self.renderer.height, samples);
         for slice in slices {
             // (Only what moved since the last slice is baked and uploaded: with nothing moving
             // the slices cost nothing.)
@@ -64,6 +86,9 @@ impl Session {
             f.camera = slice.camera;
             f.camera_close = slice.camera_close;
             let end = done + slice.samples;
+            if let Some(t) = &mut taken {
+                t.take(&mut self.renderer, &self.baker, &f, done, slice.samples);
+            }
             while done < end {
                 let n = (end - done).min(8);
                 self.renderer.trace(&f, n);
@@ -73,6 +98,10 @@ impl Session {
                     return Ok(None);
                 }
             }
+        }
+        if let Some(t) = taken {
+            let range = *self.depth_range.get_or_insert_with(|| passes::depth_range(&self.baker.file, &self.settings, self.job));
+            self.passes = t.finish(&self.renderer, range)?;
         }
         let px = self.renderer.read_pixels(&settings::post(&self.settings));
         encode_png(self.renderer.width, self.renderer.height, &px).map(Some)

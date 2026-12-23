@@ -17,6 +17,7 @@ const COVERED: &[(&str, &str)] = &[
     ("lib.rs", "Session: loads the scene and renders each frame (order of camera keys, lights, post)"),
     ("lights.rs", "packs the lights the shader reads"),
     ("materials.rs", "builds the material table the shader reads"),
+    ("passes.rs", "the render passes a farm frame can have beside it"),
     ("renderer.rs", "the GPU passes, buffers, uniforms and pixel readback"),
     ("scene.rs", "bakes the voxel grid and animates it per frame"),
     ("settings.rs", "settings maths: camera, frame, post, output size, camera keys"),

@@ -53,7 +53,7 @@ pub fn defs() -> Value {
               "radius": { "type": "number" }, "height": { "type": "integer" }, "color": int("Palette index 1-255 (ignored for erase)"), "mode": { "type": "string", "enum": ["set", "add", "paint", "erase"] }, "hollow": { "type": "boolean" } }, "required": ["shape"] } } }, "required": ["model_id", "shapes"] } },
         { "name": "add_model", "description": "Add an empty model and an object placing it. position is the world position of the CENTRE of the model's box (not its base): the box fills z from position z - floor(size z / 2) to that plus size z - 1, and likewise in x and y. To stand it on the ground use position z = ground_height (from get_scene) + floor(size z / 2), e.g. size z 10 on ground 0: z = 5. Returns model_id, object_id, the box's world_bounds [[min], [max]], its bottom_z and the ground_height. It goes on the current layer (the layer row the user last clicked on the timeline or in the Outliner) when there is one, and the result then gives that layer (with a note if it is hidden or locked); otherwise on layer 0.", "inputSchema": { "type": "object", "properties": { "name": { "type": "string" }, "size": vec3("Size in voxels (1-256 each)"), "position": vec3("World position of the centre of the model's box; for a model standing on the ground z = ground_height + floor(size z / 2)") }, "required": ["name", "size", "position"] } },
         { "name": "move_object", "description": "Place an object at a position (relative to its parent; usually world). Removes its animation keyframes. rotation_z: 0, 90, 180 or 270 degrees.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id from get_scene"), "position": vec3("Position"), "rotation_z": { "type": "number" } }, "required": ["object_id", "position"] } },
-        { "name": "set_object", "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15).", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "move_by": vec3("Voxels to move by"), "rotate": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" }, "layer": { "type": "integer" } }, "required": ["object_id"] } },
+        { "name": "set_object", "description": "Change an object or a whole group: move_by [dx,dy,dz] (keeps its keyframes, shifting them all), rotate (quarter turns about Z, positive = counter-clockwise from above, in place), name, hidden, layer (0-15), hidden_from_camera (true: renders don't show it, but it still casts shadows, appears in reflections and gives light), no_shadow (true: it is shown but keeps no light from anything). The Model view shows objects with either as usual.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object id"), "move_by": vec3("Voxels to move by"), "rotate": { "type": "integer" }, "name": { "type": "string" }, "hidden": { "type": "boolean" }, "layer": { "type": "integer" }, "hidden_from_camera": { "type": "boolean" }, "no_shadow": { "type": "boolean" } }, "required": ["object_id"] } },
         { "name": "list_assets", "description": "The asset library open in the app's Library panel: the user's own folder of reusable .vox pieces, or the starter set when they have chosen it (SimCity-style pieces on a 16-voxel tile grid: terrain and road tiles 16×16, buildings on 16/32 lots, props such as trees, cars, street lights). Optional category or search text. Place pieces from it only when the user asks for them.", "inputSchema": { "type": "object", "properties": { "category": { "type": "string" }, "search": { "type": "string" } } } },
         { "name": "place_asset", "description": "Put a library asset in the scene, centred at position [x, y] with its base on the ground, or at [x, y, z] with its base at height z (e.g. on a rooftop). rotate: quarter turns about Z. Its colours are added to free palette slots if they differ. It goes on the current layer (the layer row the user last clicked) when there is one. Returns the new object_id.", "inputSchema": { "type": "object", "properties": { "asset_id": { "type": "string" }, "position": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 }, "rotate": { "type": "integer" } }, "required": ["asset_id", "position"] } },
         { "name": "save_asset", "description": "Save an object or group from the scene into the user's library folder so it can be placed again, in this or other scenes. category defaults to My assets.", "inputSchema": { "type": "object", "properties": { "object_id": int("Object or group id"), "name": { "type": "string" }, "category": { "type": "string" } }, "required": ["object_id", "name"] } },
@@ -508,6 +508,7 @@ impl MirrorApp {
                             schema::Kind::Bool => json!("true/false"),
                             schema::Kind::Color => json!("[r, g, b] 0-1"),
                             schema::Kind::Vec3 { .. } => json!("[x, y, z]"),
+                            schema::Kind::Set(o) => json!({ "any_of": o.iter().map(|x| x.0).collect::<Vec<_>>(), "as": "text, with commas between" }),
                             schema::Kind::Size(o) => json!({ "presets": o.iter().map(|x| x.0).collect::<Vec<_>>(), "custom": format!("any \"WIDTHxHEIGHT\", {} to {} pixels a side", crate::units::MIN_SIDE, crate::units::max_side()) }),
                         };
                         // In the user's terms (exposure as MagicaVoxel's multiplier).
@@ -687,6 +688,11 @@ impl MirrorApp {
         }
         if objects::is_hidden(file, node) {
             v["hidden"] = json!(true);
+        }
+        for (name, flag) in RENDER_FLAGS {
+            if objects::has_render_flag(file, node, flag) {
+                v[name] = json!(true);
+            }
         }
         v
     }
@@ -893,11 +899,15 @@ pub fn preview_pixels(renderer: &mut magic_prism::renderer::Renderer, f: &magic_
         renderer.wait();
         done += n;
     }
-    let px = renderer.read_pixels(post);
+    // (A transparent background as the checkerboard the Render view shows.)
+    let px = renderer.read_shown(post);
     // Back to the Render view's size (it starts over).
     renderer.resize(view.0, view.1);
     (pw, ph, px)
 }
+
+/// set_object's names for the objects' render flags.
+const RENDER_FLAGS: [(&str, u8); 2] = [("hidden_from_camera", magic_prism::scene::NO_CAMERA), ("no_shadow", magic_prism::scene::NO_SHADOW)];
 
 /// What a scene tool changed, for the app to show (`MirrorApp::apply_effects`).
 #[derive(Default)]
@@ -1064,6 +1074,11 @@ impl SceneTools<'_> {
                             }
                             if let Some(h) = a["hidden"].as_bool() {
                                 objects::set_hidden(f, id, h);
+                            }
+                            for (name, flag) in RENDER_FLAGS {
+                                if let Some(on) = a[name].as_bool() {
+                                    objects::set_render_flag(f, id, flag, on);
+                                }
                             }
                             if let Some(l) = a["layer"].as_i64() {
                                 objects::set_layer(f, id, l as i32);
@@ -2045,17 +2060,22 @@ mod tests {
         b.ok("set_object", json!({ "object_id": 2, "move_by": [1, 0, 0], "name": "moved", "hidden": true }));
         assert_eq!(crate::edit::name_of(&b.baker.file, 2), "moved");
         assert!(objects::is_hidden(&b.baker.file, 2));
+        b.ok("set_object", json!({ "object_id": 2, "hidden_from_camera": true, "no_shadow": true }));
+        b.ok("set_object", json!({ "object_id": 2, "no_shadow": false }));
+        assert!(objects::has_render_flag(&b.baker.file, 2, magic_prism::scene::NO_CAMERA) && !objects::has_render_flag(&b.baker.file, 2, magic_prism::scene::NO_SHADOW));
         let copy = b.ok("duplicate_object", json!({ "object_id": 2 }))["object_id"].as_i64().unwrap() as i32;
         assert_ne!(copy, 2);
+        assert!(objects::has_render_flag(&b.baker.file, copy, magic_prism::scene::NO_CAMERA), "a copy is hidden from the camera too");
         assert_eq!(b.baker.file.models.len(), 2);
         assert_eq!(b.editor.selected, Some(copy));
         b.ok("delete_object", json!({ "object_id": copy }));
         assert!(path_of(&b.baker.file, copy).is_err());
         assert_eq!(b.editor.selected, None);
-        assert_eq!(b.editor.undo_len(), 4);
-        for _ in 0..4 {
+        assert_eq!(b.editor.undo_len(), 6);
+        for _ in 0..6 {
             b.undo();
         }
+        assert!(!objects::has_render_flag(&b.baker.file, 2, magic_prism::scene::NO_CAMERA) && b.baker.grid.flags.is_none());
         let Some(Node::Transform { frames, .. }) = b.baker.file.nodes.get(&2) else { panic!() };
         assert_eq!(frames[0].translation, [0, 0, 0]);
         assert_eq!(crate::edit::name_of(&b.baker.file, 2), "seed");

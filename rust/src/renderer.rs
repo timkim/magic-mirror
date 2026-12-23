@@ -18,6 +18,10 @@ const PREVIEW_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sh
 const SHAPES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/shapes.wgsl"));
 /// Which parts of the grid are near a voxel, for two of the shapes.
 const NEAR: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/near.wgsl"));
+/// The present pass with a transparent background.
+const PRESENT_ALPHA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/present_alpha.wgsl"));
+/// The render passes' entry point: the rest of the path tracer's shader, for them.
+const PASSES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/passes.wgsl"));
 /// Where the path tracer's shared part (header, bindings, voxel traversal) ends.
 const PREVIEW_MARK: &str = "// ---------- materials ----------";
 
@@ -34,22 +38,31 @@ fn pathtrace_wgsl() -> String {
     format!("{PATHTRACE}{SHAPES}")
 }
 
-/// A path tracer for one voxel shape (an index into `settings::SHAPES`). Each shape has its own
-/// pipeline, so the GPU's compiler drops everything the others need: cubes cost what they did
-/// before there were shapes.
-fn shape_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, shape: usize) -> wgpu::ComputePipeline {
+/// The render passes' shader: the path tracer's, with passes.wgsl's entry point.
+fn passes_wgsl() -> String {
+    format!("{PATHTRACE}{SHAPES}{PASSES}")
+}
+
+/// Which path tracer: the voxel shape (an index into `settings::SHAPES`), MATTE (0 an ordinary
+/// background, 1 transparent, 2 with the shadow catcher) and whether any object has a render flag.
+type Variant = (usize, u32, bool);
+
+/// The path tracer for one variant. Each has its own pipeline, so the GPU's compiler drops
+/// everything the others need: cubes cost what they did before there were shapes, and nothing is
+/// paid for transparency or object flags while they aren't used.
+fn trace_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, (shape, matte, flags): Variant) -> wgpu::ComputePipeline {
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("pathtrace"),
         layout: None,
         module,
         entry_point: Some("main"),
-        compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SHAPE", shape as f64)], ..Default::default() },
+        compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SHAPE", shape as f64), ("MATTE", matte as f64), ("OBJECT_FLAGS", flags as u32 as f64)], ..Default::default() },
         cache: None,
     })
 }
 
 /// Every shader exactly as it is handed to the GPU, by name.
-pub fn shader_sources() -> [(&'static str, String); 6] {
+pub fn shader_sources() -> [(&'static str, String); 8] {
     [
         ("pathtrace", pathtrace_wgsl()),
         ("near", NEAR.to_string()),
@@ -57,6 +70,8 @@ pub fn shader_sources() -> [(&'static str, String); 6] {
         ("bloom", BLOOM.to_string()),
         ("denoise", DENOISE.to_string()),
         ("preview", preview_wgsl()),
+        ("present alpha", PRESENT_ALPHA.to_string()),
+        ("passes", passes_wgsl()),
     ]
 }
 
@@ -67,9 +82,9 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_name: String,
-    /// The path tracer by voxel shape (`settings::SHAPES`): cubes from the start, the others the
-    /// first time they are used.
-    trace: [Option<wgpu::ComputePipeline>; crate::settings::SHAPES.len()],
+    /// The path tracer by variant: plain cubes from the start, the others the first time they are
+    /// used.
+    trace: std::collections::HashMap<Variant, wgpu::ComputePipeline>,
     trace_module: wgpu::ShaderModule,
     /// What the shaped voxels' surfaces are read from (shape_table.rs), for the material table.
     shape_table: wgpu::Buffer,
@@ -90,6 +105,10 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     /// Voxel bricks and the brick map pointing into them (see scene::Grid).
     pool: Option<wgpu::Buffer>,
+    /// Bytes of `pool` the bricks may use. While `flagged` (some object has a render flag), a
+    /// quarter as much again follows: the voxels' flags (Grid::flags).
+    pool_room: u64,
+    flagged: bool,
     brick_tex: Option<wgpu::Texture>,
     env_tex: wgpu::Texture,
     env_table: wgpu::Buffer,
@@ -141,7 +160,31 @@ pub struct Renderer {
     pub samples: u32,
     grid_origin: [i32; 3],
     grid_dims: [usize; 3],
+    /// MATTE of what is being traced (see `Variant`).
+    matte: u32,
+    /// What only a transparent background needs, made the first time there is one.
+    alpha: Option<AlphaPasses>,
+    /// The shadow catcher's image, denoised in a pair of buffers of its own; the first is what is
+    /// presented.
+    shadow: Option<[wgpu::Buffer; 2]>,
+    /// The render passes: their pipelines by shape and flags, and their buffers (see `trace_pass`).
+    pass_module: Option<wgpu::ShaderModule>,
+    pass_pipelines: std::collections::HashMap<(usize, bool), wgpu::ComputePipeline>,
+    pass_buffers: Option<[wgpu::Buffer; 2]>,
 }
+
+/// The pipelines for a transparent background.
+struct AlphaPasses {
+    present: wgpu::RenderPipeline,
+    post: wgpu::Buffer,
+    /// The denoiser for the picture (MATTE 1) and for the shadow catcher's (MATTE 2): its first
+    /// pass, the one that is repeated, and its last.
+    denoise: [[wgpu::ComputePipeline; 3]; 2],
+}
+
+/// What `Renderer::read_passes` gives: per pixel [albedo, samples that met something], [normal,
+/// depth], each summed over those samples.
+pub type PassSums = Vec<[f32; 4]>;
 
 fn shader(device: &wgpu::Device, label: &str, code: &str) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(code.into()) })
@@ -171,7 +214,7 @@ impl Renderer {
     pub fn with_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
 
         let pt = shader(&device, "pathtrace", &pathtrace_wgsl());
-        let trace = shape_pipeline(&device, &pt, 0);
+        let trace = trace_pipeline(&device, &pt, (0, 0, false));
         let pr = shader(&device, "present", PRESENT);
         let present = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("present"),
@@ -296,7 +339,7 @@ impl Renderer {
             device,
             queue,
             adapter_name,
-            trace: [Some(trace), None, None, None, None, None, None],
+            trace: [((0, 0, false), trace)].into(),
             trace_module: pt,
             present,
             bloom_prep,
@@ -308,6 +351,8 @@ impl Renderer {
             materials,
             sampler,
             pool: None,
+            pool_room: 0,
+            flagged: false,
             brick_tex: None,
             env_sample: [0, 0],
             accum: None,
@@ -340,6 +385,12 @@ impl Renderer {
             samples: 0,
             grid_origin: [0; 3],
             grid_dims: [1; 3],
+            matte: 0,
+            alpha: None,
+            shadow: None,
+            pass_module: None,
+            pass_pipelines: Default::default(),
+            pass_buffers: None,
         };
         r.samples = 0;
         r
@@ -430,16 +481,24 @@ impl Renderer {
         );
     }
 
+    /// Whether the GPU's pool can hold the grid as it is: room for its bricks, and for their
+    /// flags just when it has any.
+    fn pool_fits(&self, grid: &Grid) -> bool {
+        self.pool.is_some() && self.pool_room >= (grid.slots() * 512) as u64 && self.flagged == grid.flags.is_some()
+    }
+
     /// Make the GPU brick pool big enough for the grid (reallocating with room to grow) and
     /// upload either everything or just the given slots.
     fn upload_pool(&mut self, grid: &Grid, all: bool, slots: &[usize]) {
         let need = (grid.slots().max(1) * 512) as u64;
         let mut all = all;
-        if self.pool.as_ref().is_none_or(|p| p.size() < need) {
-            let size = (need * 3 / 2).max(1 << 20).div_ceil(4) * 4;
+        if !self.pool_fits(grid) || self.pool_room < need {
+            let size = (need * 3 / 2).max(1 << 20).div_ceil(512) * 512;
+            self.flagged = grid.flags.is_some();
+            self.pool_room = size;
             self.pool = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("voxel bricks"),
-                size,
+                size: if self.flagged { size + size / 4 } else { size },
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
@@ -449,11 +508,17 @@ impl Renderer {
         if all {
             if !grid.pool.is_empty() {
                 self.queue.write_buffer(pool, 0, &grid.pool);
+                if let Some(f) = &grid.flags {
+                    self.queue.write_buffer(pool, self.pool_room, bytemuck::cast_slice(f));
+                }
             }
             return;
         }
         for &slot in slots {
             self.queue.write_buffer(pool, (slot * 512) as u64, &grid.pool[slot * 512..(slot + 1) * 512]);
+            if let Some(f) = &grid.flags {
+                self.queue.write_buffer(pool, self.pool_room + (slot * 128) as u64, bytemuck::cast_slice(&f[slot * 32..(slot + 1) * 32]));
+            }
         }
     }
 
@@ -545,7 +610,7 @@ impl Renderer {
         if self.brick_tex.is_none() || boxes.is_empty() {
             return;
         }
-        let grew = self.pool.as_ref().is_none_or(|p| p.size() < (grid.slots() * 512) as u64);
+        let grew = !self.pool_fits(grid);
         if grew {
             self.upload_pool(grid, true, &[]);
         }
@@ -673,7 +738,8 @@ impl Renderer {
         u(&mut bytes, 40, [d[0] as u32, d[1] as u32, d[2] as u32, self.samples]);
         u(&mut bytes, 44, [size[0], size[1], f.max_bounces, 1]);
         u(&mut bytes, 64, [self.env_sample[0], self.env_sample[1], if self.env_sample[0] > 0 { 1 } else { 0 }, 0]);
-        u(&mut bytes, 76, [sm.flags, cut, 0, 0]);
+        let flags_at = if self.flagged { (self.pool_room / 4) as u32 } else { 0 };
+        u(&mut bytes, 76, [sm.flags, cut, flags_at, 0]);
         bytes
     }
 
@@ -707,13 +773,15 @@ impl Renderer {
             self.samples = 0;
         }
         let shape = frame.shape.mode;
-        if self.trace[shape].is_none() {
-            self.trace[shape] = Some(shape_pipeline(&self.device, &self.trace_module, shape));
+        self.set_matte(if frame.matte.alpha { 1 + frame.matte.shadow_catcher as u32 } else { 0 });
+        let variant = (shape, self.matte, self.flagged);
+        if !self.trace.contains_key(&variant) {
+            self.trace.insert(variant, trace_pipeline(&self.device, &self.trace_module, variant));
         }
         if crate::settings::NEAR_SHAPES.contains(&crate::settings::SHAPES[shape]) {
             self.update_near();
         }
-        let pipeline = self.trace[shape].as_ref().unwrap();
+        let pipeline = &self.trace[&variant];
         let group = self.trace_group(pipeline);
         for _ in 0..count {
             self.queue.write_buffer(&self.params, 0, &self.params_bytes(frame, [self.width, self.height], cut));
@@ -729,17 +797,86 @@ impl Renderer {
         }
     }
 
+    /// The kind of background being traced: the guides' buffer has the shadow catcher's sums
+    /// after them, as big again.
+    fn set_matte(&mut self, matte: u32) {
+        let px = self.width as u64 * self.height as u64;
+        let limits = self.device.limits();
+        // A picture so big that this GPU has no room for the catcher's sums keeps its ground.
+        let room = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        let matte = if matte == 2 && px * 64 > room { 1 } else { matte };
+        if matte != self.matte {
+            self.matte = matte;
+            self.samples = 0;
+        }
+        let storage = |label: &str, size: u64| self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+        let guides = px * if matte == 2 { 64 } else { 32 };
+        if self.feat.as_ref().is_some_and(|f| f.size() != guides) {
+            self.feat = Some(storage("denoise guides", guides));
+            self.samples = 0;
+        }
+        if matte == 0 {
+            self.shadow = None;
+            return;
+        }
+        let size = if matte == 2 { px * 16 } else { 16 };
+        if self.shadow.as_ref().is_none_or(|s| s[0].size() != size) {
+            self.shadow = Some([storage("shadow a", size), storage("shadow b", size)]);
+        }
+        if self.alpha.is_none() {
+            self.alpha = Some(self.alpha_passes());
+        }
+    }
+
+    fn alpha_passes(&self) -> AlphaPasses {
+        let device = &self.device;
+        let module = shader(device, "present alpha", PRESENT_ALPHA);
+        let present = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("present alpha"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())] }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let dn = shader(device, "denoise", DENOISE);
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("denoise"), bind_group_layouts: &[Some(&self.dn_layout)], ..Default::default() });
+        let pipe = |entry: &str, matte: u32| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module: &dn,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("MATTE", matte as f64)], ..Default::default() },
+                cache: None,
+            })
+        };
+        let post = device.create_buffer(&wgpu::BufferDescriptor { label: Some("post alpha"), size: 48, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        AlphaPasses { present, post, denoise: [("prep", 1), ("shadowPrep", 2)].map(|(first, m)| [pipe(first, m), pipe("atrous", m), pipe("finish", m)]) }
+    }
+
     /// Denoise the current average into ping_a (same passes as renderer.ts).
     fn encode_denoise(&self, enc: &mut wgpu::CommandEncoder, strength: f64) {
-        let n = DENOISE_PASSES;
-        for u in 0..n + 2 {
-            let step = if u >= 1 && u <= n { (1u32 << (u - 1)) as f32 } else { 1.0 };
+        let (a, b) = (self.ping_a.as_ref().unwrap(), self.ping_b.as_ref().unwrap());
+        match (&self.alpha, self.matte) {
+            (Some(p), 1 | 2) => self.encode_denoise_with(enc, strength, &p.denoise[0], DENOISE_PASSES, a, b),
+            _ => self.encode_denoise_with(enc, strength, &[&self.dn_prep, &self.dn_atrous, &self.dn_finish], DENOISE_PASSES, a, b),
+        }
+    }
+
+    /// The denoiser's passes with the given pipelines, `n` (odd) of them the repeated one, into `a`
+    /// (`b` is for in between). With `n` 0 the first and last alone, from `b` into `a`.
+    fn encode_denoise_with<P: std::borrow::Borrow<wgpu::ComputePipeline>>(&self, enc: &mut wgpu::CommandEncoder, strength: f64, pipes: &[P; 3], n: usize, a: &wgpu::Buffer, b: &wgpu::Buffer) {
+        for u in 0..DENOISE_PASSES + 2 {
+            let step = if u >= 1 && u <= DENOISE_PASSES { (1u32 << (u - 1)) as f32 } else { 1.0 };
             let mut buf = [0u8; 32];
             buf[0..8].copy_from_slice(bytemuck::cast_slice(&[self.width, self.height]));
             buf[8..20].copy_from_slice(bytemuck::cast_slice(&[self.samples.max(1) as f32, step, strength as f32]));
             self.queue.write_buffer(&self.dn_uniforms[u], 0, &buf);
         }
-        let (a, b) = (self.ping_a.as_ref().unwrap(), self.ping_b.as_ref().unwrap());
         let group = |u: usize, src: &wgpu::Buffer, dst: &wgpu::Buffer| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("denoise"),
@@ -753,25 +890,25 @@ impl Renderer {
                 ],
             })
         };
-        let mut groups = vec![group(0, b, a)];
-        let (mut from, mut to) = (a, b);
+        let (mut from, mut to) = if n == 0 { (b, a) } else { (a, b) };
+        let mut groups = vec![group(0, to, from)];
         for k in 0..n {
             groups.push(group(k + 1, from, to));
             std::mem::swap(&mut from, &mut to);
         }
         groups.push(group(n + 1, from, to));
-        assert!(std::ptr::eq(to, a), "denoised result must land in ping_a");
+        assert!(std::ptr::eq(to, a), "denoised result must land in a");
         let wg = (self.width.div_ceil(8), self.height.div_ceil(8));
         let mut pass = enc.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.dn_prep);
+        pass.set_pipeline(pipes[0].borrow());
         pass.set_bind_group(0, &groups[0], &[]);
         pass.dispatch_workgroups(wg.0, wg.1, 1);
-        pass.set_pipeline(&self.dn_atrous);
+        pass.set_pipeline(pipes[1].borrow());
         for g in &groups[1..=n] {
             pass.set_bind_group(0, g, &[]);
             pass.dispatch_workgroups(wg.0, wg.1, 1);
         }
-        pass.set_pipeline(&self.dn_finish);
+        pass.set_pipeline(pipes[2].borrow());
         pass.set_bind_group(0, &groups[n + 1], &[]);
         pass.dispatch_workgroups(wg.0, wg.1, 1);
     }
@@ -857,14 +994,15 @@ impl Renderer {
         }
     }
 
-    /// Tone-map the current average into the output texture (see `output_view`).
+    /// Tone-map the current average into the output texture (see `output_view`). A transparent
+    /// background is drawn as a checkerboard.
     pub fn present(&self, p: &Post) {
         let mut enc = self.device.create_command_encoder(&Default::default());
-        self.encode_present(&mut enc, p);
+        self.encode_present(&mut enc, p, true);
         self.queue.submit([enc.finish()]);
     }
 
-    fn encode_present(&self, enc: &mut wgpu::CommandEncoder, p: &Post) {
+    fn encode_present(&self, enc: &mut wgpu::CommandEncoder, p: &Post, on_screen: bool) {
         let target = self.target.as_ref().unwrap();
         let denoise = p.denoise > 0.0 && self.samples > 0;
         if denoise {
@@ -880,17 +1018,26 @@ impl Renderer {
         buf[8..16].copy_from_slice(bytemuck::cast_slice(&[samples, p.exposure as f32]));
         buf[16..20].copy_from_slice(bytemuck::bytes_of(&p.tonemap));
         buf[20..32].copy_from_slice(bytemuck::cast_slice(&[p.gamma as f32, p.vignette as f32, p.bloom_mix as f32]));
-        self.queue.write_buffer(&self.post, 0, &buf);
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("present"),
-            layout: &self.present.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.post.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: source.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.bloom_d.as_ref().unwrap().create_view(&Default::default())) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-            ],
-        });
+        let alpha = self.alpha.as_ref().filter(|_| self.matte > 0).zip(self.shadow.as_ref());
+        let (pipeline, uniform) = alpha.map_or((&self.present, &self.post), |(a, _)| (&a.present, &a.post));
+        self.queue.write_buffer(uniform, 0, &buf);
+        let bloom = self.bloom_d.as_ref().unwrap().create_view(&Default::default());
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: source.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&bloom) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+        ];
+        if let Some((a, shadow)) = alpha {
+            if self.matte == 2 {
+                // The shadow catcher's image is worked out from its sums, denoised or not.
+                self.encode_denoise_with(enc, p.denoise.max(0.0), &a.denoise[1], if denoise { DENOISE_PASSES } else { 0 }, &shadow[0], &shadow[1]);
+            }
+            let checker = if on_screen { (self.width.min(self.height) as f32 / 40.0).round().max(4.0) } else { 0.0 };
+            self.queue.write_buffer(uniform, 32, bytemuck::cast_slice(&[checker.to_bits(), (self.matte == 2) as u32, 0, 0]));
+            entries.push(wgpu::BindGroupEntry { binding: 4, resource: shadow[0].as_entire_binding() });
+        }
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("present"), layout: &pipeline.get_bind_group_layout(0), entries: &entries });
         let view = target.create_view(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -903,18 +1050,26 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.present);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
     }
 
-    /// Tone-map the current average and read it back as RGBA8 rows.
+    /// Tone-map the current average and read it back as RGBA8 rows. With a transparent background
+    /// the alpha is straight (the colour isn't multiplied by it); otherwise it is 255.
     pub fn read_pixels(&self, p: &Post) -> Vec<u8> {
         let target = self.target.as_ref().unwrap();
         let mut enc = self.device.create_command_encoder(&Default::default());
-        self.encode_present(&mut enc, p);
+        self.encode_present(&mut enc, p, false);
         self.read_texture(enc, target, self.width, self.height)
+    }
+
+    /// `read_pixels` as the Render view shows it: a transparent background is a checkerboard.
+    pub fn read_shown(&self, p: &Post) -> Vec<u8> {
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.encode_present(&mut enc, p, true);
+        self.read_texture(enc, self.target.as_ref().unwrap(), self.width, self.height)
     }
 
     /// The Model view as last drawn, as (width, height, RGBA8 rows), fully opaque.
@@ -926,6 +1081,95 @@ impl Renderer {
             *a = 255;
         }
         Some((self.model_width, self.model_height, px))
+    }
+
+    /// One more sample per pixel of the render passes (passes.wgsl), the picture's sample number
+    /// `sample`; `first` starts the sums over. `found` gets the pixels whose ray met something:
+    /// the pixel, the grid cell and its palette index (256: the ground).
+    pub fn trace_pass(&mut self, frame: &Frame, sample: u32, first: bool, found: Option<&mut dyn FnMut(usize, [u32; 3], u32)>) {
+        let px = self.width as u64 * self.height as u64;
+        if self.pass_buffers.as_ref().is_none_or(|b| b[1].size() != px * 8) {
+            self.pass_buffers = Some([32, 8].map(|n| {
+                self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("passes"), size: px * n, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
+            }));
+        }
+        let shape = frame.shape.mode;
+        if crate::settings::NEAR_SHAPES.contains(&crate::settings::SHAPES[shape]) {
+            self.update_near();
+        }
+        let key = (shape, self.flagged);
+        if !self.pass_pipelines.contains_key(&key) {
+            let module = self.pass_module.get_or_insert_with(|| shader(&self.device, "passes", &passes_wgsl()));
+            let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("passes"),
+                layout: None,
+                module,
+                entry_point: Some("passes"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SHAPE", shape as f64), ("OBJECT_FLAGS", self.flagged as u32 as f64)], ..Default::default() },
+                cache: None,
+            });
+            self.pass_pipelines.insert(key, pipeline);
+        }
+        let pipeline = &self.pass_pipelines[&key];
+        let cut = ground_cut(&frame.lighting, self.grid_origin[2], self.grid_dims[2]);
+        let mut bytes = self.params_bytes(frame, [self.width, self.height], cut);
+        bytes[43 * 4..44 * 4].copy_from_slice(&sample.to_ne_bytes());
+        bytes[79 * 4..80 * 4].copy_from_slice(&(first as u32 | ((frame.matte.shadow_catcher as u32) << 1)).to_ne_bytes());
+        self.queue.write_buffer(&self.params, 0, &bytes);
+        let [sums, hits] = self.pass_buffers.as_ref().unwrap();
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("passes"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.pool.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.brick_tex.as_ref().unwrap().create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.materials.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: self.shape_table.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 12, resource: self.near.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 13, resource: sums.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 14, resource: hits.as_entire_binding() },
+            ],
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(self.width.div_ceil(8), self.height.div_ceil(8), 1);
+        }
+        let Some(found) = found else {
+            self.queue.submit([enc.finish()]);
+            return self.wait();
+        };
+        self.read_buffer(enc, hits, |words| {
+            for (i, h) in words.chunks_exact(8).enumerate() {
+                let [a, b] = [0, 4].map(|k| u32::from_ne_bytes(h[k..k + 4].try_into().unwrap()));
+                if b >> 16 != 0xFFFF {
+                    found(i, [a & 0xFFFF, a >> 16, b & 0xFFFF], b >> 16);
+                }
+            }
+        });
+    }
+
+    /// The render passes' sums so far, two per pixel (see PassSums).
+    pub fn read_passes(&self) -> PassSums {
+        let mut out = vec![];
+        if let Some([sums, _]) = &self.pass_buffers {
+            self.read_buffer(self.device.create_command_encoder(&Default::default()), sums, |b| out = bytemuck::pod_collect_to_vec(b));
+        }
+        out
+    }
+
+    /// Run `enc`, then hand over the contents of `buffer`.
+    fn read_buffer(&self, mut enc: wgpu::CommandEncoder, buffer: &wgpu::Buffer, take: impl FnOnce(&[u8])) {
+        let size = buffer.size();
+        let read = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        enc.copy_buffer_to_buffer(buffer, 0, &read, 0, size);
+        self.queue.submit([enc.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("GPU poll");
+        take(&read.slice(..).get_mapped_range().expect("map readback"));
     }
 
     /// Run `enc`, then copy `texture` (RGBA8, width × height) back as tightly packed rows.
@@ -1119,13 +1363,18 @@ fn output_texture(device: &wgpu::Device, label: &str, width: u32, height: u32) -
 }
 
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    encode_png_as(width, height, rgba, png::ColorType::Rgba, png::BitDepth::Eight)
+}
+
+/// A PNG of any kind of pixel (16-bit ones high byte first).
+pub fn encode_png_as(width: u32, height: u32, data: &[u8], colour: png::ColorType, depth: png::BitDepth) -> Result<Vec<u8>, String> {
     let mut out = vec![];
     {
         let mut enc = png::Encoder::new(&mut out, width, height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
+        enc.set_color(colour);
+        enc.set_depth(depth);
         let mut w = enc.write_header().map_err(|e| e.to_string())?;
-        w.write_image_data(rgba).map_err(|e| e.to_string())?;
+        w.write_image_data(data).map_err(|e| e.to_string())?;
     }
     Ok(out)
 }

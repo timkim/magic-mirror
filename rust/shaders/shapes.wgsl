@@ -44,6 +44,31 @@ const LEGO_H = 0.2;
 // The voxel a shaped surface point belongs to, for lamps: just under the surface.
 fn shapeCell(hp: vec3f, n: vec3f) -> vec3f { return floor(hp - n * 5e-3 - P.gridOrigin.xyz); }
 
+// ---------- objects' flags ----------
+// Objects hidden from the camera, or that cast no shadow (scene.rs NO_CAMERA, NO_SHADOW). Fixed
+// per pipeline: on only while a voxel of the scene has one. Two bits per voxel then follow the
+// bricks in pool, from word P.flags.z on, in the bricks' own order.
+override OBJECT_FLAGS: bool = false;
+const RULE_CAMERA = 1u; // the camera's own rays, through glass too: past what is hidden from it
+const RULE_LIGHT = 2u;  // rays to the sun and lamps: past what casts no shadow
+// Rays gathering light off a matt surface or in a medium: the same, but glowing voxels still
+// count, as that light is theirs.
+const RULE_GATHER = 6u;
+var<private> rayRule: u32;  // the rule for the path's next ray
+var<private> skipRule: u32; // the rule while a ray is traced (0 between rays)
+var<private> skipAs: u32;
+// The palette index `id` of pool voxel i as the ray being traced sees it: a voxel it goes past
+// is more of what the ray is travelling through.
+fn seenVoxel(id: u32, i: u32) -> u32 {
+  if (!OBJECT_FLAGS || skipRule == 0u || id == 0u) { return id; }
+  let f = (pool[P.flags.z + (i >> 4u)] >> ((i & 15u) * 2u)) & 3u;
+  if ((f & skipRule) == 0u) { return id; }
+  if ((skipRule & 4u) != 0u && mats[id].a.x == 3.0) { return id; }
+  return skipAs;
+}
+// Whether voxels must be read one at a time for that.
+fn skipping() -> bool { return OBJECT_FLAGS && skipRule != 0u; }
+
 // ---------- voxels ----------
 var<private> slotBrick: vec3i;
 var<private> slotValue: u32;
@@ -73,6 +98,7 @@ fn shapeVoxel(c0: vec3i) -> u32 {
 // (y: 0 no, 1 yes, 2 yes and it's empty).
 fn wholeBrick(c: vec3i, after: i32) -> vec2u {
   let l = c & vec3i(7);
+  if (skipping()) { return vec2u(0u); }
   if (any(l < vec3i(1)) || any(l > vec3i(7 - after)) || any(c < vec3i(1)) || c.z <= groundCut()) { return vec2u(0u); }
   let slot = slotAt(c >> vec3u(3u));
   if (slot == 0u) { return vec2u(0u, 2u); }
@@ -88,7 +114,7 @@ fn poolRow(i: u32) -> u32 {
 // Three voxels in a row along x (c.x - 1 .. c.x + 1), one byte each.
 fn shapeRow(c: vec3i) -> u32 {
   let lx = c.x & 7;
-  if (lx >= 1 && lx <= 6 && c.x + 1 < i32(P.dims.x) && c.x > 0 && c.z >= groundCut()) {
+  if (!skipping() && lx >= 1 && lx <= 6 && c.x + 1 < i32(P.dims.x) && c.x > 0 && c.z >= groundCut()) {
     if (any(c.yz < vec2i(0)) || any(c.yz >= vec2i(P.dims.yz))) { return 0u; }
     let slot = slotAt(c >> vec3u(3u));
     if (slot == 0u) { return 0u; }
@@ -692,6 +718,7 @@ fn traceShaped(ro0: vec3f, rd: vec3f, inside: u32) -> Hit {
 
 // The scene as it is rendered: traceScene for cubes, the shaped surfaces otherwise.
 fn traceWorld(ro: vec3f, rd: vec3f, inside: u32) -> Hit {
+  if (OBJECT_FLAGS) { skipAs = inside; }
   if (SHAPE == 0u) { return traceScene(ro, rd, inside); }
   var h = traceShaped(ro - P.gridOrigin.xyz, rd, inside);
   // Normals always face the ray (a tangent one can round to the other side).
@@ -711,9 +738,12 @@ fn traceWorld(ro: vec3f, rd: vec3f, inside: u32) -> Hit {
 // Whether a ray towards the lamp voxel in `cell` meets its surface first (the light of a shaped
 // lamp: sampleLamp aims at the voxel's cube, and only the rays that meet the shape count).
 fn lampSeen(o: vec3f, l: vec3f, cell: vec3f) -> vec3f {
+  if (OBJECT_FLAGS) { skipRule = RULE_GATHER; }
   let h = traceWorld(o, l, 0u);
   if (!h.hit || h.id == GROUND_ID || h.id == 0u) { return vec3f(0.0); }
+  if (MATTE == 2u) { shadowBlocker = h.id; }
   if (mats[h.id].a.x != 3.0 || any(shapeCell(o + l * h.t, h.n) != cell)) { return vec3f(0.0); }
+  if (MATTE == 2u) { shadowBlocker = 0u; }
   return vec3f(fogTransmittance(o, l, h.t));
 }
 // lampPdf for a shaped lamp: the chance that sampleLamp(p, sn) aims along l at the voxel in

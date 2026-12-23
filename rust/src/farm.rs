@@ -230,7 +230,9 @@ pub fn work_with(base: &str, name: &str, once: bool, stop: &AtomicBool, log: &dy
                     Some((_, s)) => s.renderer,
                     None => renderer.take().ok_or("GPU renderer unavailable")?,
                 };
-                let s = Session::new(r, &scene, snap, hdr.as_deref(), frame)?;
+                let mut s = Session::new(r, &scene, snap, hdr.as_deref(), frame)?;
+                let ends = |k: &str| job[k].as_i64().map_or(frame, |v| v as i32);
+                s.set_job(ends("firstFrame"), ends("lastFrame"));
                 log(format!(
                     "[worker {name}] job {}: {}×{}, {} voxels, loaded in {:.1}s",
                     job["name"].as_str().unwrap_or("?"), s.renderer.width, s.renderer.height, s.baker.grid.voxel_count, t.elapsed().as_secs_f64()
@@ -241,6 +243,16 @@ pub fn work_with(base: &str, name: &str, once: bool, stop: &AtomicBool, log: &dy
             let t = Instant::now();
             // Lights can be animated, so they are set again for each frame (render_frame_with).
             let png = s.render_frame_with(frame, samples, &mut |_| true)?.ok_or("render stopped")?;
+            // The render passes first: the frame itself says it is done.
+            let doc = if s.passes.is_empty() { None } else { s.passes_doc() };
+            let beside = s.passes.iter().map(|(pass, png)| (format!("frames/{frame}/{pass}"), "image/png", png.as_slice()));
+            for (at, kind, body) in beside.chain(doc.iter().map(|d| ("passes".to_string(), "application/json", d.as_bytes()))) {
+                agent
+                    .put(&format!("{base}/api/jobs/{job_id}/{at}?worker={id}"))
+                    .set("Content-Type", kind)
+                    .send_bytes(body)
+                    .map_err(|e| format!("upload of the render passes failed: {e}"))?;
+            }
             let r = agent
                 .put(&format!("{base}/api/jobs/{job_id}/frames/{frame}?worker={id}"))
                 .set("Content-Type", "image/png")

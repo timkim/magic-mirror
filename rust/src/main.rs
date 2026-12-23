@@ -9,13 +9,17 @@
 //!       --allow-unversioned, workers that don't say their version (older ones, web app) do too.
 //!
 //!   prism render scene.vox out.png [--settings snapshot.json] [--frame N | --frames A-B]
-//!             [--samples N] [--hdr sky.hdr] [--set key=value ...] [--dump-settings out.json]
+//!             [--samples N] [--hdr sky.hdr] [--set key=value ...] [--passes depth,normal,...]
+//!             [--dump-settings out.json]
 //!       Render frames locally. Without --settings the file's own render settings and camera
 //!       are used; `snapshot.json` is the app's settings (Magic Prism farm panel → "Save
 //!       settings") or a file written by --dump-settings. With --frames, `####` in the output
 //!       name becomes the frame number. --set takes any setting by name (cam.yaw=-90,
 //!       cam.target=-4,1,20, out.resolution=540x960, dn.enabled=false; cam.slot=3 loads the
 //!       file's camera slot 3, cam.slot=auto frames the whole scene); an unknown name is an error.
+//!       --passes saves depth, normal, albedo, material and object pictures beside out.png, as
+//!       out.depth.png and so on (or `--passes none`), and what they mean in out.passes.json;
+//!       --set out.alpha=true leaves the background transparent.
 //!
 //!   prism inspect scene.vox
 //!       Print what's in a .vox file: models, layers, materials, render settings, cameras, bounds.
@@ -28,7 +32,7 @@ use magic_prism::{farm, setting_defs, Session};
 use serde_json::Value;
 use std::time::Instant;
 
-const RENDER_USAGE: &str = "usage: prism render <scene.vox> <out.png> [--settings snapshot.json] [--frame N | --frames A-B] [--samples N] [--hdr sky.hdr] [--set key=value] [--dump-settings out.json]";
+const RENDER_USAGE: &str = "usage: prism render <scene.vox> <out.png> [--settings snapshot.json] [--frame N | --frames A-B] [--samples N] [--hdr sky.hdr] [--set key=value] [--passes depth,normal,albedo,material,object] [--dump-settings out.json]";
 
 /// frames/city_####.png → frames/city_0007.png; without #### the number goes before .png.
 fn frame_name(pattern: &str, f: i32) -> String {
@@ -38,6 +42,15 @@ fn frame_name(pattern: &str, f: i32) -> String {
     }
     let stem = if pattern.to_ascii_lowercase().ends_with(".png") { &pattern[..pattern.len() - 4] } else { pattern };
     format!("{stem}_{n}.png")
+}
+
+/// `--passes depth,normal` as the setting it stands for.
+fn passes_set(list: &str) -> Result<String, String> {
+    let names: Vec<&str> = list.split(',').map(str::trim).filter(|n| !n.is_empty() && *n != "none").collect();
+    match names.iter().find(|n| !magic_prism::settings::PASSES.contains(n)) {
+        Some(n) => Err(format!("--passes: there is no {n} pass; there are {}", magic_prism::settings::PASSES.join(", "))),
+        None => Ok(format!("out.passes={}", names.join(","))),
+    }
 }
 
 fn render_cmd(args: &[String]) -> Result<(), String> {
@@ -64,6 +77,7 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
             "--dump-settings" => dump_path = Some(next()?),
             "--hdr" => hdr_path = Some(next()?),
             "--set" => sets.push(next()?),
+            "--passes" => sets.push(passes_set(&next()?)?),
             _ if a.starts_with("--") => return Err(format!("unknown option {a}\n{RENDER_USAGE}")),
             _ => pos.push(a.clone()),
         }
@@ -97,6 +111,7 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
     eprintln!("GPU: {}", renderer.adapter_name);
     let mut session = Session::new(renderer, &vox_bytes, snap, hdr_bytes.as_deref(), first)?;
     eprintln!("loaded in {:.2}s: {}×{}, {} voxels", t0.elapsed().as_secs_f64(), session.renderer.width, session.renderer.height, session.baker.grid.voxel_count);
+    session.set_job(first, last);
     for f in first..=last {
         let t = Instant::now();
         let png = session.render_frame_with(f, samples, &mut |_| true)?.ok_or("render stopped")?;
@@ -107,7 +122,15 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
             }
         }
         std::fs::write(&out, png).map_err(|e| format!("{out}: {e}"))?;
+        magic_prism::passes::write_beside(std::path::Path::new(&out), &session.passes)?;
         println!("{out}: {} samples in {:.2}s", samples, t.elapsed().as_secs_f64());
+    }
+    if let Some(doc) = session.passes_doc() {
+        // One for all the frames, by the name without the number.
+        let stem = pos[1].strip_suffix(".png").or(pos[1].strip_suffix(".PNG")).unwrap_or(&pos[1]).replacen("####", "", 1);
+        let out = format!("{}.passes.json", stem.trim_end_matches(['_', '-', '.']));
+        std::fs::write(&out, doc).map_err(|e| format!("{out}: {e}"))?;
+        println!("{out}: what the passes mean");
     }
     Ok(())
 }

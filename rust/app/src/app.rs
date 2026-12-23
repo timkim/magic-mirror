@@ -1076,7 +1076,7 @@ impl MirrorApp {
             if self.renderer.width == 0 {
                 return None;
             }
-            (self.renderer.width, self.renderer.height, self.renderer.read_pixels(&settings::post(&self.settings)))
+            (self.renderer.width, self.renderer.height, self.renderer.read_shown(&settings::post(&self.settings)))
         };
         magic_prism::renderer::encode_png(w, h, &px).ok()
     }

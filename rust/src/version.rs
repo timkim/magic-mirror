@@ -125,7 +125,7 @@ mod tests {
     fn fingerprint_covers_rust_and_frame_shaders_only() {
         let shaders = frame_shaders();
         let names: Vec<&str> = shaders.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, ["pathtrace", "near", "present", "bloom", "denoise"]);
+        assert_eq!(names, ["pathtrace", "near", "present", "bloom", "denoise", "present alpha", "passes"]);
         let shader_only = fingerprint(shaders.iter().map(|(n, s)| (*n, s.as_str())));
         assert_ne!(render(), shader_only);
         // A different Rust hash gives a different fingerprint.

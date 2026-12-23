@@ -291,6 +291,33 @@ impl MirrorApp {
         });
     }
 
+    /// Set or clear a render flag of the selected objects. One undo step.
+    pub fn set_render_flag(&mut self, flag: u8, on: bool) {
+        if self.editor.selected.is_none() {
+            return;
+        }
+        let what = self.picked_name();
+        let objs = self.editor.objects();
+        self.with_selected(false, |f, path| {
+            objects::set_render_flag(f, *path.last()?, flag, on);
+            None
+        });
+        let camera = flag == magic_prism::scene::NO_CAMERA;
+        self.editor.name(match (camera, on) {
+            (true, true) => format!("Hide {what} from the camera"),
+            (true, false) => format!("Show {what} to the camera"),
+            (false, true) => format!("No shadow for {what}"),
+            (false, false) => format!("A shadow for {what}"),
+        });
+        self.log.add("edit", format!("Objects {objs:?}: {} {on}", if camera { "hidden from camera" } else { "no shadow" }));
+        self.say(match (camera, on) {
+            (true, true) => format!("Renders won't show {what}; its shadow, reflections and light stay"),
+            (true, false) => format!("Renders show {what} again"),
+            (false, true) => format!("{what} casts no shadow in renders"),
+            (false, false) => format!("{what} casts a shadow again"),
+        });
+    }
+
     /// The Selection panel.
     pub fn selection_panel(&mut self, ui: &mut egui::Ui) {
         if self.scene.is_none() {
@@ -350,6 +377,10 @@ impl MirrorApp {
         let model = editing.map(|e| e.1).or_else(|| objects::voxel_model_at(file, node, time)).filter(|&m| m < file.models.len() && !several);
         let model_size = model.map(|m| file.models[m].size);
         let voxels = editing.map(|e| file.models[e.1].voxels.len());
+        use magic_prism::scene::{NO_CAMERA, NO_SHADOW};
+        let flags = [NO_CAMERA, NO_SHADOW].map(|f| objects::has_render_flag(file, node, f));
+        let above = path[..path.len() - 1].iter().fold(0, |all, n| all | file.nodes.get(n).map_or(0, |n| magic_prism::scene::node_flags(n.attrs())));
+        let mut set_flag = None;
 
         let was_typing = typed.is_some();
         let mut text = typed.unwrap_or_else(|| current.clone());
@@ -398,6 +429,27 @@ impl MirrorApp {
                 });
                 ui.end_row();
             }
+            if editing.is_none() {
+                // (A group's holds for everything in it: shown as on, and can't be taken off here.)
+                ui.label(theme::dim("Render")).on_hover_text("How renders treat it. The Model view always shows it as usual");
+                ui.vertical(|ui| {
+                    for (i, (flag, label, tip)) in [
+                        (NO_CAMERA, "Hidden from camera", "Renders don't show it, but it still casts shadows, appears in reflections and gives light"),
+                        (NO_SHADOW, "No shadow", "Renders show it, but it keeps no light from anything: no shadow, no darkening where it touches"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let from_group = above & flag != 0;
+                        let mut on = flags[i] || from_group;
+                        let r = ui.add_enabled(!from_group, egui::Checkbox::new(&mut on, label)).on_hover_text(tip).on_disabled_hover_text(format!("{tip}. Set on the group it is in"));
+                        if r.changed() {
+                            set_flag = Some((flag, on));
+                        }
+                    }
+                });
+                ui.end_row();
+            }
             if let Some((lo, hi)) = bounds {
                 ui.label(theme::dim("Size"));
                 ui.label(format!("{} × {} × {}", hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1));
@@ -435,6 +487,9 @@ impl MirrorApp {
         }
         if turn != 0 {
             self.rotate_selected(turn);
+        }
+        if let Some((flag, on)) = set_flag {
+            self.set_render_flag(flag, on);
         }
 
         // Resizing a model (selected, or being edited).

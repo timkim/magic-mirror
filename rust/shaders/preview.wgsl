@@ -22,6 +22,9 @@ fn inSet(base: u32, w: vec3i) -> bool {
 }
 fn selected(w: vec3i) -> bool { return inSet(0u, w); }
 
+// The Model view shows every object, whatever its render flags (see seenVoxel in shapes.wgsl).
+fn seenVoxel(id: u32, i: u32) -> u32 { return id; }
+
 // Palette index at a grid cell (0 = empty or outside the grid).
 fn voxelAt(c: vec3i) -> u32 {
   if (any(c < vec3i(0)) || any(c >= vec3i(P.dims.xyz))) { return 0u; }

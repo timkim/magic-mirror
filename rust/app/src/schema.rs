@@ -15,6 +15,9 @@ pub enum Kind {
     Vec3 { step: f64 },
     /// An output size, "WxH": the presets as quick picks, or any width and height (units.rs).
     Size(&'static [(&'static str, &'static str)]),
+    /// Any of these, each with its own checkbox: the text holds the names that are on, with
+    /// commas between.
+    Set(&'static [(&'static str, &'static str)]),
 }
 
 pub struct Field {
@@ -78,6 +81,9 @@ fn bg_colour(s: &Snapshot) -> bool {
 }
 fn round_shape(s: &Snapshot) -> bool {
     s.string("shape.mode", "cube") == "round"
+}
+fn can_catch_shadows(s: &Snapshot) -> bool {
+    s.boolean("out.alpha", false) && s.boolean("ground.enabled", true)
 }
 fn bloom_on(s: &Snapshot) -> bool {
     s.num("bloom.mix", 0.0) > 0.0
@@ -220,6 +226,17 @@ pub static OUTPUT: Group = Group {
         Field { key: "out.previewScale", label: "Preview", kind: Kind::Select(&[("0.25", "25%"), ("0.5", "50%"), ("1", "100%")]), default: || json!(0.5), help: "Render at a fraction of the size while working", resets: true, when: None },
         Field { key: "rt.maxSamples", label: "Stop at", kind: Kind::Num { min: 1.0, max: 65536.0, step: 1.0 }, default: || json!(1024), help: "Samples per pixel in the Render view", resets: false, when: None },
         Field { key: "anim.exportSamples", label: "Export samples", kind: Kind::Num { min: 1.0, max: 65536.0, step: 1.0 }, default: || json!(256), help: "Samples per pixel for saved images and animations", resets: false, when: None },
+        flag("out.alpha", "Transparent", || json!(false), "Saved pictures are transparent where the camera sees only the sky or the background, to lay over other footage. The Render view shows a checkerboard there. A video can't be transparent: it gets the background colour, or black"),
+        when(flag("ground.shadowCatcher", "Shadow catcher", || json!(false), "The ground becomes transparent too, but for the shadows on it"), can_catch_shadows),
+        Field {
+            key: "out.passes",
+            label: "Passes",
+            kind: Kind::Set(&[("depth", "Depth"), ("normal", "Normals"), ("albedo", "Albedo"), ("material", "Materials"), ("object", "Objects")]),
+            default: || json!(""),
+            help: "Extra pictures saved beside each one (Save image, Render animation and the farm), as name.depth.png and so on: how far things are, which way they face, their colours without light, and a flat colour for each palette colour and each object to select by. name.passes.json says which is which",
+            resets: false,
+            when: None,
+        },
     ],
 };
 
@@ -396,6 +413,27 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
             }
             if changed {
                 s.set(f.key, json!(v));
+            }
+            changed
+        }
+        Kind::Set(options) => {
+            let now = s.string(f.key, "");
+            let on = |name: &str| now.split(',').any(|n| n == name);
+            let mut picked: Vec<bool> = options.iter().map(|o| on(o.0)).collect();
+            let mut changed = false;
+            // (Three to a row, so the panel stays its width.)
+            ui.vertical(|ui| {
+                for row in (0..options.len()).collect::<Vec<_>>().chunks(3) {
+                    ui.horizontal(|ui| {
+                        for &i in row {
+                            changed |= ui.checkbox(&mut picked[i], options[i].1).on_hover_text(f.help).changed();
+                        }
+                    });
+                }
+            });
+            if changed {
+                let names: Vec<&str> = options.iter().zip(&picked).filter(|(_, on)| **on).map(|(o, _)| o.0).collect();
+                s.set(f.key, json!(names.join(",")));
             }
             changed
         }
@@ -685,6 +723,21 @@ mod output_tests {
         assert!(find(&texts, "×").is_some(), "no width × height fields");
         assert!(p.ctx.memory(|m| m.focused()).is_some(), "the width field isn't focused");
         assert!(find(&texts, "Custom 1080 × 1920").is_some());
+    }
+
+    #[test]
+    fn passes_are_ticked_on_and_off() {
+        let mut p = Panel::new();
+        p.frame(vec![]);
+        for (label, want) in [("Objects", "object"), ("Depth", "depth,object"), ("Albedo", "depth,albedo,object"), ("Depth", "albedo,object")] {
+            let texts = p.frame(vec![]);
+            let at = find(&texts, label).unwrap().1.center();
+            p.click(at);
+            assert_eq!(p.s.string("out.passes", ""), want, "{label}");
+        }
+        assert!(find(&p.frame(vec![]), "Shadow catcher").is_none());
+        p.s.set("out.alpha", json!(true));
+        assert!(find(&p.frame(vec![]), "Shadow catcher").is_some());
     }
 
     #[test]

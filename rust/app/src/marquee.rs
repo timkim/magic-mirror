@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn a_row_of_four_seen_from_above() {
         let (f, cells, row) = row_model(false);
-        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0] };
+        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0], flags: 0 };
         let view = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
         for yaw in [0.0, 90.0, -90.0, 180.0] {
             row_cases(&f, &cells, &row, &p, view, yaw);
@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn a_row_on_a_slab_leaves_the_voxels_under_it() {
         let (f, cells, row) = row_model(true);
-        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0] };
+        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0], flags: 0 };
         let view = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
         for yaw in [0.0, 90.0] {
             row_cases(&f, &cells, &row, &p, view, yaw);
@@ -538,7 +538,7 @@ mod tests {
         // The row on the slab, from above: a rectangle over the row takes the row and the slab
         // voxels under it; over the whole model, every voxel.
         let (f, cells, row) = row_model(true);
-        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0] };
+        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0], flags: 0 };
         let view = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
         for (ortho, pitch) in VIEWS {
             let l = lens(view, world_centre(&f, &p, [4.0, 3.5, 2.0]), 0.0, pitch, ortho);
@@ -574,7 +574,7 @@ mod tests {
             Rect::from_min_max(Pos2::new(260.0, 64.0), Pos2::new(1536.0 - 300.0, 864.0 - 180.0)),
         ];
         for rot in turns {
-            let p = Placed { model: 0, rotation: rot, translation: [17, -9, 5] };
+            let p = Placed { model: 0, rotation: rot, translation: [17, -9, 5], flags: 0 };
             for view in views {
                 for yaw in [0.0, 90.0] {
                     row_cases(&f, &cells, &row, &p, view, yaw);
@@ -603,7 +603,7 @@ mod tests {
         }
         let f = file([10, 10, 6], &v);
         let cells: Cells = v.iter().copied().collect();
-        let p = Placed { model: 0, rotation: [0, -1, 0, 1, 0, 0, 0, 0, 1], translation: [3, 4, -2] };
+        let p = Placed { model: 0, rotation: [0, -1, 0, 1, 0, 0, 0, 0, 1], translation: [3, 4, -2], flags: 0 };
         let sp = Space::placed(&f, &p);
         let view = Rect::from_min_size(Pos2::new(40.0, 30.0), vec2(900.0, 600.0));
         for (ortho, yaw, pitch) in [(true, -135.0, 30.0), (false, -120.0, 40.0), (false, 20.0, 60.0)] {
@@ -639,10 +639,10 @@ mod tests {
         // above), plus an empty model's box.
         let mut f = file([2, 2, 2], &[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]]);
         f.models.push(Model { size: [4, 4, 4], voxels: vec![] });
-        let a = Placed { model: 0, rotation: IDENTITY, translation: [1, 1, 3] };
-        let b = Placed { model: 0, rotation: IDENTITY, translation: [11, 1, 3] };
-        let under = Placed { model: 0, rotation: IDENTITY, translation: [1, 1, 1] };
-        let empty = Placed { model: 1, rotation: IDENTITY, translation: [22, 2, 2] };
+        let a = Placed { model: 0, rotation: IDENTITY, translation: [1, 1, 3], flags: 0 };
+        let b = Placed { model: 0, rotation: IDENTITY, translation: [11, 1, 3], flags: 0 };
+        let under = Placed { model: 0, rotation: IDENTITY, translation: [1, 1, 1], flags: 0 };
+        let empty = Placed { model: 1, rotation: IDENTITY, translation: [22, 2, 2], flags: 0 };
         let mut solid = Cells::new();
         for p in [&a, &b, &under] {
             for v in &f.models[0].voxels {
@@ -692,7 +692,7 @@ mod tests {
             }
         }
         let f = file([n as i32; 3], &v);
-        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0] };
+        let p = Placed { model: 0, rotation: IDENTITY, translation: [0, 0, 0], flags: 0 };
         let view = Rect::from_min_size(Pos2::ZERO, vec2(1536.0, 864.0));
         let mut s = Snapshot(Default::default());
         s.set("cam.target", json!([0.0, 0.0, 0.0]));

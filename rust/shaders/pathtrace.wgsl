@@ -19,7 +19,7 @@ struct Params {
   envSample: vec4u,   // x,y size of the sky sampling table; z 1 = importance sampling on
   fog: vec4f,         // rgb fog colour (scattering albedo); w extinction per voxel (0 = off)
   samp: vec4f,        // MagicaVoxel's Bounce settings: x diffuse, y specular, z scatter, w energy (0 = no limit)
-  flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below); y: groundCut()
+  flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below); y: groundCut(); z: where the objects' flags start in pool (seenVoxel)
   display: vec4f,     // how the present pass shows radiance: x exposure, y tone curve (0 none, 1 ACES, 2 Reinhard)
   shape: vec4f,       // the voxels' shape (shapes.wgsl): x which (as SHAPE there), y radius of Round's edges
   lens: vec4f,        // x the aperture's sides (0 round), y its rotation (rad), z 1 = panorama; w most luminance of a sample's indirect light (0 = no limit)
@@ -189,10 +189,11 @@ fn safeInv(d: vec3f) -> vec3f {
 }
 
 // Palette index of a voxel in a brick slot (slot 0 = empty brick); l is the voxel within the brick.
+// (seenVoxel: in shapes.wgsl for the path tracer, and in preview.wgsl.)
 fn brickVoxel(slot: u32, l: vec3i) -> u32 {
   if (slot == 0u) { return 0u; }
   let i = (slot - 1u) * 512u + u32(l.x | (l.y << 3u) | (l.z << 6u));
-  return (pool[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu;
+  return seenVoxel((pool[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu, i);
 }
 
 // Palette index of the voxel at a grid cell.
@@ -296,6 +297,12 @@ fn traceScene(ro: vec3f, rd: vec3f, inside: u32) -> Hit {
 }
 
 // ---------- materials ----------
+// Transparent background (out.alpha), fixed per pipeline: 0 off, 1 on, 2 with the shadow catcher.
+// accum then holds the light of the samples whose camera ray hit something, and in w how many
+// those are; the guides likewise. With the shadow catcher the ground doesn't count as hit: what
+// its samples received is summed after the guides (addMatte).
+override MATTE: u32 = 0u;
+fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn isClear(m: Material) -> bool {
   return m.b.w > 0.0 && (m.a.x == 2.0 || m.a.x == 4.0 || m.a.x == 5.0);
 }
@@ -538,6 +545,8 @@ fn backgroundRadiance(rd: vec3f) -> vec3f {
   return c;
 }
 
+// The shadow catcher: the material of what stopped the last shadow ray (0: nothing did).
+var<private> shadowBlocker: u32;
 // Fraction of light reaching p along l from up to tMax away: solid voxels block it, clear ones
 // tint it. Light from lamps (opaque = true) is blocked by any voxel; light that reaches a surface
 // through glass or clouds is found by the bounce rays instead.
@@ -563,7 +572,7 @@ fn shadowTransmittance(p: vec3f, l: vec3f, startInside: u32, tMax: f32, opaque: 
     }
     if (inside == 0u) { T *= fogTransmittance(o, l, reach); }
     if (!h.hit) { return T; }
-    if (h.id == GROUND_ID || !through) { return vec3f(0.0); }
+    if (h.id == GROUND_ID || !through) { if (MATTE == 2u) { shadowBlocker = h.id; } return vec3f(0.0); }
     if (inside != 0u) { T *= exp(-shadowExtinction(mats[inside]) * h.t); }
     if (h.id == 0u) {
       inside = 0u;
@@ -831,6 +840,27 @@ fn cameraRay(px: vec2f, ro: ptr<function, vec3f>, rd: ptr<function, vec3f>) {
   *ro = origin; *rd = dir;
 }
 
+// Adds a sample to the sums with a transparent background. cover: how much of it counts as hit
+// (the far ground fades out). ground: the same for the shadow catcher; lit is the light the
+// ground there would get with nothing around, got what it did.
+fn addMatte(pixel: u32, radiance: vec3f, cover: f32, albedo: vec3f, normal: vec3f, depth: f32, ground: f32, caught: bool, lit: f32, got: f32, groundDepth: f32) {
+  let first = P.dims.w == 0u;
+  let colour = select(vec3f(0.0), radiance, cover > 0.0);
+  accum[pixel] = select(accum[pixel], vec4f(0.0), first) + vec4f(colour, cover);
+  let il = luminance(colour / max(albedo, vec3f(0.02))) / max(cover, 1e-6);
+  feat[2u * pixel] = select(feat[2u * pixel], vec4f(0.0), first) + vec4f(albedo, depth) * cover;
+  feat[2u * pixel + 1u] = select(feat[2u * pixel + 1u], vec4f(0.0), first) + vec4f(normal, min(il * il, 1e6)) * cover;
+  if (MATTE == 2u) {
+    // [how much ground, sum of lit - got, sum of lit, samples], [the squares of those two sums'
+    // terms and their product, depth]: denoise.wgsl makes the shadow of them.
+    let i = 2u * (P.misc.x * P.misc.y + pixel);
+    let k = select(0.0, 1.0, caught);
+    let lost = lit - got;
+    feat[i] = select(feat[i], vec4f(0.0), first) + vec4f(ground, vec3f(lost, lit, 1.0) * k);
+    feat[i + 1u] = select(feat[i + 1u], vec4f(0.0), first) + vec4f(lost * lost, lost * lit, lit * lit, groundDepth) * k;
+  }
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let w = P.misc.x; let hgt = P.misc.y;
@@ -906,14 +936,30 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var fAlbedo = vec3f(1.0);
   var fNormal = vec3f(0.0);
   var fDepth = 1e4;
+  // Transparent background (addMatte): cover is -1 until the camera ray has met something or nothing.
+  var cover = -1.0;
+  var ground = 0.0;
+  var onGround = false;     // what it met first is the ground
+  var caught = false;       // this sample is the shadow catcher's
+  var lit = 0.0;
+  var groundDepth = 0.0;
+  if (OBJECT_FLAGS) { rayRule = RULE_CAMERA; }
 
   loop {
     if (neePending) {
       // Lamps always cast shadows (Shadow only switches off the sun's).
-      fogGlowRay = neeFogGlow;
+      fogGlowRay = neeFogGlow || (MATTE == 2u && caught);
+      if (OBJECT_FLAGS) { skipRule = RULE_LIGHT; }
+      if (MATTE == 2u) { shadowBlocker = 0u; }
       var vis = vec3f(1.0);
       if (SHAPE != 0u && neeLamp && neeCell.x >= 0.0) { vis = lampSeen(neeOrigin, neeDir, neeCell); }
       else if (flag(FLAG_SHADOW) || neeLamp) { vis = shadowTransmittance(neeOrigin, neeDir, neeInside, neeMax, neeLamp); }
+      if (OBJECT_FLAGS) { skipRule = 0u; }
+      if (MATTE == 2u && caught && bounce == 1u) {
+        // A lamp voxel behind another one (the far side of a glowing block) isn't in shadow: its
+        // light never comes this way.
+        if (!(neeLamp && shadowBlocker > 0u && shadowBlocker < GROUND_ID && mats[shadowBlocker].a.x == 3.0)) { lit += luminance(neeValue); }
+      }
       neeCell = vec3f(-1.0);
       fogGlowRay = false;
       neeFogGlow = false;
@@ -933,6 +979,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       diffLeft = splitLeft.x; specLeft = splitLeft.y; scatLeft = splitLeft.z;
       inside = 0u;
       cameraPath = false;
+      if (OBJECT_FLAGS) { rayRule = 0u; }
       lastDiffusePdf = 0.0; lastPhasePdf = 0.0; lastReflect = false; lampChance = 0.0;
       fSet = true;
       fogLeft = P.fog.w > 0.0; glowChance = 0.0; segmentKept = false;
@@ -943,7 +990,21 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       segmentKept = false;
     } else {
       bounce++;
+      if (OBJECT_FLAGS) { skipRule = rayRule; }
       h = traceWorld(ro, rd, inside);
+      if (OBJECT_FLAGS) { skipRule = 0u; }
+      if (MATTE != 0u && cover < 0.0) {
+        cover = select(0.0, 1.0, h.hit);
+        onGround = h.hit && h.id == GROUND_ID;
+        // The shadow catcher is seen through clear air: fog would only wash its shadows out.
+        if (MATTE == 2u && onGround) { ground = 1.0; cover = 0.0; fogLeft = false; }
+      }
+      if (MATTE == 2u && caught && bounce == 2u) {
+        // The sky the bounce off the ground was sent to, whatever is in the way.
+        var open = skyRadiance(rd);
+        if (lastDiffusePdf > 0.0 && envSampling()) { let e = envPdf(rd); open *= lastDiffusePdf * lastDiffusePdf / (lastDiffusePdf * lastDiffusePdf + e * e); }
+        lit += luminance(limitEnergy(throughput * open, bounce, energy));
+      }
       // The fog's glow along this ray, up to what the ray meets: the sun's light scattered
       // towards us at a point picked by how likely the ray is to scatter there. Every ray
       // gets it (rather than only the few that happen to scatter), which keeps the haze smooth.
@@ -1023,6 +1084,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       lastPhasePdf = select(phaseHG(dot(prevDir, rd), scatterG), 0.0, inFog);
       lastReflect = false;
       cameraPath = false;
+      if (OBJECT_FLAGS) { rayRule = RULE_GATHER; }
       lastDiffusePdf = 0.0;
       continue;
     }
@@ -1094,13 +1156,23 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (h.id == GROUND_ID && cameraPath && P.extra.y > 0.0 && P.fog.w <= 0.0 && P.camUp.w < 0.5) {
       // Blended rather than picked at random per sample, so the far ground isn't speckled.
       let fade = 1.0 - exp(-h.t * P.extra.y / 20000.0);
-      radiance += throughput * backgroundRadiance(rd) * fade;
+      if (MATTE == 2u && onGround) { ground = 1.0 - fade; }
+      else if (MATTE != 0u && onGround) { cover = 1.0 - fade; }
+      else { radiance += throughput * backgroundRadiance(rd) * fade; }
       throughput *= 1.0 - fade;
     }
 
     var m: Material;
     if (h.id == GROUND_ID) {
       m.color = vec4f(P.ground.rgb, 1.0); m.a = vec4f(0.0, 1.0, 0.0, 0.0); m.b = vec4f(1.5, 0.0, 0.0, 0.0); m.c = vec4f(0.0);
+      if (MATTE == 2u && onGround && cameraPath) {
+        // The shadow catcher: from here on radiance is only what this point of the ground gets.
+        caught = true;
+        groundDepth = distance(hp, eye);
+        m.color = vec4f(1.0);
+        throughput = vec3f(1.0);
+        radiance = vec3f(0.0);
+      }
     } else {
       m = mats[select(h.id, inside, sssOut || blendWall)];
     }
@@ -1139,7 +1211,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
       let r = dielectric(rd, h.n, 1.0 / m.b.x, m.a.y);
-      if (r.w > 0.5) { inside = h.id; ro = hp - h.n * EPS; } else { ro = hp + h.n * EPS; cameraPath = false; lastDiffusePdf = 0.0; }
+      if (r.w > 0.5) { inside = h.id; ro = hp - h.n * EPS; } else { ro = hp + h.n * EPS; cameraPath = false; lastDiffusePdf = 0.0; if (OBJECT_FLAGS && rayRule == RULE_CAMERA) { rayRule = 0u; } }
       rd = r.xyz;
       continue;
     }
@@ -1174,6 +1246,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       // MagicaVoxel's bloom works on what is shown, so these glow only as much as they show.
       if (cameraPath && m.c.w > 0.0) { e = mix(e, shownAs(m.color.rgb), clamp(m.c.w, 0.0, 1.0)); }
       if (cameraPath) { seen += throughput * e * w; } else { radiance = addLight(radiance, limitEnergy(throughput * e * w, bounce - 1u, energy), true); }
+      if (MATTE == 2u && caught && bounce == 2u) { lit += luminance(limitEnergy(throughput * e * w, bounce - 1u, energy)); }
     }
     if (bounce > maxBounces) { done = true; continue; }
     cameraPath = false;
@@ -1223,6 +1296,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       lastDiffusePdf = 0.0;
       lastReflect = true;
       lastLobePdf = lobePdf;
+      if (OBJECT_FLAGS) { rayRule = 0u; }
     } else {
       if (diffLeft == 0u) {
         // Out of diffuse bounces: still take the sun here, then stop.
@@ -1301,6 +1375,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
       throughput *= albedo;
+      if (OBJECT_FLAGS) { rayRule = RULE_GATHER; }
       ro = p; rd = cosineHemisphere(sn);
       diffuseOrigin = p;
       diffuseNormal = sn;
@@ -1317,7 +1392,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   if (P.lens.w > 0.0) { radiance += limitIndirect(); }
   // Clamp rare fireflies so progressive frames settle quickly. Lights the camera sees directly
   // aren't fireflies: they keep their full strength and colour, which is what bloom spreads.
+  let got = luminance(radiance);
   radiance = min(radiance, vec3f(64.0)) + seen;
+  if (MATTE != 0u) {
+    addMatte(pixel, radiance, cover, fAlbedo, fNormal, fDepth, ground, caught, min(lit, 64.0), min(got, 64.0), groundDepth);
+    return;
+  }
   let first = P.dims.w == 0u;
   let prev = select(accum[pixel], vec4f(0.0), first);
   accum[pixel] = prev + vec4f(radiance, 1.0);

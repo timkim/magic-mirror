@@ -695,15 +695,49 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// H.264 in yuv420p needs even sizes: an odd side gets one black pixel added (a no-op for even
 /// sizes), so any output size makes a video. The PNG frames stay exact.
-const EVEN_SIZE: [&str; 2] = ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"];
+pub const EVEN_SIZE: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
+
+/// What the video shows behind frames with a transparent background (H.264 has no transparency):
+/// the scene's background colour, or black when it shows the sky. As ffmpeg writes a colour. None:
+/// the frames aren't transparent.
+pub fn video_background(s: &crate::settings::Snapshot) -> Option<String> {
+    if !crate::settings::matte(s).alpha {
+        return None;
+    }
+    let c = if s.string("bg.mode", "sky") == "color" { crate::settings::background_shown(s) } else { [0; 3] };
+    Some(format!("0x{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
+}
+
+/// Lay a picture with a transparent background (RGBA rows, straight alpha) over the colour of
+/// `video_background`, as ffmpeg does.
+pub fn flatten(px: &mut [u8], s: &crate::settings::Snapshot) {
+    let back = if s.string("bg.mode", "sky") == "color" { crate::settings::background_shown(s) } else { [0; 3] };
+    for p in px.chunks_exact_mut(4) {
+        for k in 0..3 {
+            p[k] = ((p[k] as u32 * p[3] as u32 + back[k] as u32 * (255 - p[3] as u32) + 127) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+}
+
+/// ffmpeg's filters that lay transparent frames over a colour.
+pub fn over_colour(colour: &str) -> String {
+    format!("format=rgba,split[frame][back];[back]drawbox=color={colour}@1:t=fill:replace=1[back];[back][frame]overlay=format=rgb")
+}
+
+/// The whole filter for a video of frames in front of `background` (see `video_background`).
+fn video_filter(background: Option<&str>) -> String {
+    background.map_or(EVEN_SIZE.to_string(), |c| format!("{},{EVEN_SIZE}", over_colour(c)))
+}
 
 fn has_ffmpeg() -> bool {
     quiet_command("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// Stitch `dir/name_####.png` (from frame `first`) into `dir/name.mp4` with ffmpeg, when it's
-/// installed. Returns the video's path.
-pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32) -> Result<PathBuf, String> {
+/// installed, over `background` when they are transparent (see `video_background`). Returns the
+/// video's path.
+pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32, background: Option<&str>) -> Result<PathBuf, String> {
     if !has_ffmpeg() {
         return Err("ffmpeg isn't installed (or isn't on PATH)".into());
     }
@@ -711,7 +745,7 @@ pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32) -> Result<Pat
     let ok = quiet_command("ffmpeg")
         .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
         .arg(dir.join(format!("{name}_%04d.png")))
-        .args(EVEN_SIZE)
+        .args(["-vf", &video_filter(background)])
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])
         .arg(&video)
         .status()
@@ -721,11 +755,12 @@ pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32) -> Result<Pat
 
 /// Make the job's video, if ffmpeg is installed.
 fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
-    let (dir, name, fps, first, label) = {
+    let (dir, name, fps, first, label, background) = {
         let q = queue.lock().unwrap();
         let Some(j) = q.jobs.iter().find(|j| j.id == id) else { return };
         let fps = j.settings.get("anim.fps").and_then(|v| v.as_f64()).filter(|&f| f > 0.0).unwrap_or(30.0);
-        (j.dir.clone(), safe_name(&j.name), fps, j.first, j.name.clone())
+        let settings = crate::settings::Snapshot(j.settings.as_object().cloned().unwrap_or_default());
+        (j.dir.clone(), safe_name(&j.name), fps, j.first, j.name.clone(), video_background(&settings))
     };
     if !has_ffmpeg() {
         log(format!("[prism] {label}: done (install ffmpeg to get an .mp4 automatically)"));
@@ -735,7 +770,7 @@ fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
     let ok = quiet_command("ffmpeg")
         .args(["-y", "-loglevel", "error", "-framerate", &fps.to_string(), "-start_number", &first.to_string(), "-i"])
         .arg(dir.join(format!("{name}_%04d.png")))
-        .args(EVEN_SIZE)
+        .args(["-vf", &video_filter(background.as_deref())])
         .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "veryfast"])
         .arg(dir.join(&video))
         .status()
@@ -761,6 +796,20 @@ fn turned_away_line(q: &Queue, worker: &str, fit: Fit) -> String {
     };
     let hint = if fit == Fit::Unknown { "; `prism coordinator --allow-unversioned` lets such workers render" } else { "; it needs the same build as the controller" };
     format!("[prism] worker {name} gets no frames: it has {theirs}, the controller has prism {} (render {}){hint}", q.prism, q.render)
+}
+
+/// Save what a worker sent as `<job's name><end>` in the job's folder.
+fn save_beside(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, id: &str, end: &str) {
+    let b = match body(&mut req, 256 << 20) {
+        Ok(b) => b,
+        Err(e) => return json_reply(req, 413, json!({ "error": e })),
+    };
+    let to = queue.lock().unwrap().job(id).map(|j| j.dir.join(format!("{}{end}", safe_name(&j.name))));
+    match to.map(|p| std::fs::write(&p, b).map_err(|e| format!("{}: {e}", p.display()))) {
+        Some(Ok(())) => respond(req, 204, vec![], "text/plain"),
+        Some(Err(e)) => json_reply(req, 500, json!({ "error": e })),
+        None => json_reply(req, 404, json!({ "error": "No such job" })),
+    }
 }
 
 fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, log: &Log) {
@@ -936,6 +985,13 @@ fn handle(mut req: tiny_http::Request, queue: &Arc<Mutex<Queue>>, out: &Path, lo
                         stitch(queue, &id, log);
                     }
                 }
+                // A frame's render passes, beside it, and what they mean, once for the job.
+                ("PUT", ["frames", n, pass]) if crate::settings::PASSES.contains(pass) => {
+                    let Ok(frame) = n.parse::<i32>() else { return json_reply(req, 400, json!({ "error": "bad frame" })) };
+                    let name = format!("_{frame:04}.{pass}.png");
+                    save_beside(req, queue, &id, &name)
+                }
+                ("PUT", ["passes"]) => save_beside(req, queue, &id, ".passes.json"),
                 ("POST", ["frames", n, "fail"]) => {
                     if let Ok(frame) = n.parse::<i32>() {
                         queue.lock().unwrap().fail(&id, frame, &worker_param);
@@ -986,8 +1042,42 @@ mod tests {
             let px: Vec<u8> = (0..17 * 9).flat_map(|i| [f * 80, (i % 255) as u8, 40, 255]).collect();
             std::fs::write(dir.join(format!("odd_{f:04}.png")), crate::renderer::encode_png(17, 9, &px).unwrap()).unwrap();
         }
-        let video = stitch_frames(&dir, "odd", 30.0, 0).unwrap();
+        let video = stitch_frames(&dir, "odd", 30.0, 0, None).unwrap();
         assert!(std::fs::metadata(&video).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Transparent frames become a video over the background colour, or over black.
+    #[test]
+    fn transparent_frames_get_a_background_in_the_video() {
+        let settings = |pairs: Value| crate::settings::Snapshot(pairs.as_object().unwrap().clone());
+        assert_eq!(video_background(&settings(json!({}))), None);
+        assert_eq!(video_background(&settings(json!({ "out.alpha": true }))).as_deref(), Some("0x000000"));
+        let s = settings(json!({ "out.alpha": true, "bg.mode": "color", "bg.color": [0.0, 0.2, 0.9], "post.tonemap": "none" }));
+        let back = crate::settings::background_shown(&s);
+        assert_eq!(back, [0, 123, 243]);
+        // Half red, clear and solid green, side by side.
+        let row = |c: [u8; 4]| std::iter::repeat_n(c, 16).flatten();
+        let px: Vec<u8> = (0..16).flat_map(|_| row([255, 0, 0, 128]).chain(row([255, 255, 255, 0])).chain(row([0, 255, 0, 255]))).collect();
+        let mut flat = px.clone();
+        flatten(&mut flat, &s);
+        assert_eq!(([&flat[..4], &flat[64..68], &flat[128..132]]), [&[128, 61, 121, 255], &[0, 123, 243, 255], &[0, 255, 0, 255]]);
+        if !has_ffmpeg() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("prism-stitch-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in 0..2 {
+            std::fs::write(dir.join(format!("a_{f:04}.png")), crate::renderer::encode_png(48, 16, &px).unwrap()).unwrap();
+        }
+        let video = stitch_frames(&dir, "a", 30.0, 0, video_background(&s).as_deref()).unwrap();
+        let raw = quiet_command("ffmpeg").args(["-loglevel", "error", "-i"]).arg(&video).args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        assert_eq!(raw.len(), 48 * 16 * 3);
+        for (x, want) in [(8, &flat[..3]), (24, &flat[64..67]), (40, &flat[128..131])] {
+            let got = &raw[(8 * 48 + x) * 3..][..3];
+            assert!((0..3).all(|k| got[k].abs_diff(want[k]) < 8), "at {x}: {got:?}, not {want:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

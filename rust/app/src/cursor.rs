@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn unrotated_top_face() {
         let f = file_with([4, 4, 4]);
-        let p = Placed { model: 0, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [10, 20, 30] };
+        let p = Placed { model: 0, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [10, 20, 30], flags: 0 };
         // Cell (1, 2, 3) of a 4-cube: world cell (9, 20, 31); its top at z = 32.
         assert_eq!(transform_voxel(&f, &p, 1, 2, 3), [9, 20, 31]);
         let q = face_quad(&p, [4, 4, 4], [1, 2, 3], [0, 0, 1]);
@@ -86,7 +86,7 @@ mod tests {
         // Pointing at the floor gives the cell below it with an upward normal: the mark lies on
         // the model box's floor, where the new voxel would sit.
         let f = file_with([3, 3, 2]);
-        let p = Placed { model: 0, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [0, 0, 0] };
+        let p = Placed { model: 0, rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], translation: [0, 0, 0], flags: 0 };
         let q = face_quad(&p, [3, 3, 2], [2, 0, -1], [0, 0, 1]);
         let floor = transform_voxel(&f, &p, 2, 0, 0).map(|v| v as f64);
         assert!(q.iter().all(|c| c[2] == floor[2]));
@@ -102,7 +102,7 @@ mod tests {
             let f = file_with(size);
             for r in rotations() {
                 for t in [[0, 0, 0], [7, -3, 12]] {
-                    let p = Placed { model: 0, rotation: r, translation: t };
+                    let p = Placed { model: 0, rotation: r, translation: t, flags: 0 };
                     for hit in [[0, 0, 0], [size[0] - 1, size[1] / 2, size[2] - 1]] {
                         for n in NORMALS {
                             let q = face_quad(&p, size, hit, n);
@@ -125,7 +125,7 @@ mod tests {
     fn a_quarter_turn_moves_the_face_with_the_model() {
         // 90 degrees about z (x -> y, y -> -x): the local +x face of a cell faces world +y.
         let size = [4, 4, 4];
-        let p = Placed { model: 0, rotation: [0, -1, 0, 1, 0, 0, 0, 0, 1], translation: [0, 0, 0] };
+        let p = Placed { model: 0, rotation: [0, -1, 0, 1, 0, 0, 0, 0, 1], translation: [0, 0, 0], flags: 0 };
         let q = face_quad(&p, size, [3, 1, 0], [1, 0, 0]);
         let y = q[0][1];
         assert!(q.iter().all(|c| c[1] == y));

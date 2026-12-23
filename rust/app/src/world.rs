@@ -113,7 +113,7 @@ pub fn model_placement(file: &VoxFile, path: &[i32], time: i32) -> Option<Placed
         rot = mul_rot(&rot, &r);
     }
     let model = crate::objects::voxel_model_at(file, node, time)?;
-    (model < file.models.len()).then_some(Placed { model, rotation: rot, translation: tr })
+    (model < file.models.len()).then_some(Placed { model, rotation: rot, translation: tr, flags: 0 })
 }
 
 /// One edge of an object's box: its two world ends, and for the three edges from the box's first

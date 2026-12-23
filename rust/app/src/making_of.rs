@@ -437,12 +437,15 @@ fn has_ffmpeg() -> bool {
 /// Make the video: the intro's `intro` frames, then (`anim`: first frame and count) the
 /// animation's `<name>_####.png` frames, into `<name>.mp4`; the intro alone into
 /// `<name>_intro.mp4`. Only the frames of this render are used (older, longer renders' frames in
-/// the folder are left out).
-pub fn stitch(dir: &Path, name: &str, fps: f64, intro: usize, anim: Option<(i32, usize)>) -> Result<PathBuf, String> {
+/// the folder are left out). `background` goes behind transparent frames
+/// (coordinator::video_background).
+pub fn stitch(dir: &Path, name: &str, fps: f64, intro: usize, anim: Option<(i32, usize)>, background: Option<&str>) -> Result<PathBuf, String> {
     if !has_ffmpeg() {
         return Err("ffmpeg isn't installed (or isn't on PATH)".into());
     }
     let fps = fps.to_string();
+    let over = background.map_or(String::new(), |c| format!(",{}", magic_prism::coordinator::over_colour(c)));
+    let even = magic_prism::coordinator::EVEN_SIZE;
     let mut cmd = magic_prism::coordinator::quiet_command("ffmpeg");
     cmd.args(["-y", "-loglevel", "error", "-framerate", &fps, "-start_number", "0", "-i"]).arg(dir.join(format!("{name}_intro_%04d.png")));
     let video = match anim {
@@ -450,14 +453,14 @@ pub fn stitch(dir: &Path, name: &str, fps: f64, intro: usize, anim: Option<(i32,
             cmd.args(["-framerate", &fps, "-start_number", &first.to_string(), "-i"]).arg(dir.join(format!("{name}_%04d.png")));
             cmd.args([
                 "-filter_complex",
-                &format!("[0:v]trim=end_frame={intro},setpts=PTS-STARTPTS[a];[1:v]trim=end_frame={count},setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1:a=0,pad=ceil(iw/2)*2:ceil(ih/2)*2[v]"),
+                &format!("[0:v]trim=end_frame={intro},setpts=PTS-STARTPTS[a];[1:v]trim=end_frame={count},setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1:a=0{over},{even}[v]"),
                 "-map",
                 "[v]",
             ]);
             dir.join(format!("{name}.mp4"))
         }
         None => {
-            cmd.args(["-frames:v", &intro.to_string(), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
+            cmd.args(["-frames:v", &intro.to_string(), "-vf", &format!("null{over},{even}")]);
             dir.join(format!("{name}_intro.mp4"))
         }
     };
@@ -699,6 +702,7 @@ mod tests {
 
     /// Three tiny saves in a temp folder, a 1-second intro before a 2-frame animation, and a
     /// contact sheet of 8 of its frames (with ffmpeg) at /tmp/mm-making-of/contact.png.
+    /// With MAKING_OF_CLEAR set, the frames have a transparent background.
     /// Needs a GPU (or a software one): cargo test -p magic-mirror making_of_gpu -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -738,6 +742,11 @@ mod tests {
         let mut s = crate::schema::defaults();
         s.set("out.resolution", json!("108x192"));
         s.set("anim.fps", json!(24));
+        if std::env::var("MAKING_OF_CLEAR").is_ok() {
+            for (k, v) in [("out.alpha", json!(true)), ("ground.enabled", json!(false)), ("bg.mode", json!("color")), ("bg.color", json!([0.1, 0.3, 0.8]))] {
+                s.set(k, v);
+            }
+        }
         crate::camera::frame_box(&mut s, [0.0, 0.0, 0.0], [40.0, 40.0, 30.0], 108.0 / 192.0);
         let ground = magic_prism::scene::SceneBaker::new(magic_prism::vox::parse(&open).unwrap(), 0).unwrap().grid.origin[2] as f64;
         let job = Job::new(&scenes.join("tiny v3.vox"), &saves, 1.0, ground);

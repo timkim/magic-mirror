@@ -661,6 +661,23 @@ pub fn set_hidden(file: &mut VoxFile, node: i32, hidden: bool) {
     }
 }
 
+/// A render flag of an object or group (magic_prism::scene NO_CAMERA, NO_SHADOW), its own: what
+/// the groups above it have counts for it as well.
+pub fn has_render_flag(file: &VoxFile, node: i32, flag: u8) -> bool {
+    file.nodes.get(&node).is_some_and(|n| magic_prism::scene::node_flags(n.attrs()) & flag != 0)
+}
+
+pub fn set_render_flag(file: &mut VoxFile, node: i32, flag: u8, on: bool) {
+    let Some(n) = file.nodes.get_mut(&node) else { return };
+    for (_, key) in magic_prism::scene::FLAG_KEYS.iter().filter(|k| k.0 & flag != 0) {
+        if on {
+            n.attrs_mut().insert((*key).into(), "1".into());
+        } else {
+            n.attrs_mut().remove(*key);
+        }
+    }
+}
+
 /// MagicaVoxel always has 16 layers (0-15). The ones in use: a top-level object is on it, or it
 /// has a name.
 pub fn layers_in_use(file: &VoxFile) -> Vec<i32> {
@@ -741,6 +758,32 @@ mod tests {
         let back = magic_prism::vox::parse(&std::fs::read("/tmp/voxel_keys_demo.vox").unwrap()).unwrap();
         assert_eq!(voxel_keys(&back, node), vec![0, 10, 20]);
         println!("node {node}, models {:?}", (0..3).map(|i| back.models[voxel_model_at(&back, node, i * 10).unwrap()].voxels.len()).collect::<Vec<_>>());
+    }
+
+    /// The render flags go where the object goes: into copies, groups and out again, and saved
+    /// files.
+    #[test]
+    fn render_flags_go_with_the_object() {
+        use magic_prism::scene::{NO_CAMERA, NO_SHADOW};
+        let bytes = std::fs::read("../../test-scenes/03-rotations.vox").unwrap();
+        let mut f = magic_prism::vox::parse(&bytes).unwrap();
+        let nodes = children_at(&f, &[]);
+        set_render_flag(&mut f, nodes[0], NO_SHADOW, true);
+        set_render_flag(&mut f, nodes[1], NO_CAMERA | NO_SHADOW, true);
+        set_render_flag(&mut f, nodes[1], NO_SHADOW, false);
+        let of = |f: &VoxFile, n: i32| [NO_CAMERA, NO_SHADOW].map(|flag| has_render_flag(f, n, flag));
+        assert_eq!((of(&f, nodes[0]), of(&f, nodes[1]), of(&f, nodes[2])), ([false, true], [true, false], [false; 2]));
+        let copy = duplicate(&mut f, &[nodes[0]]).unwrap();
+        assert_eq!(of(&f, copy), [false, true]);
+        let pasted = { let frag = extract(&f, &nodes[..2]); insert(&mut f, &[], &frag) };
+        assert_eq!(pasted.iter().map(|&n| of(&f, n)).collect::<Vec<_>>(), [[false, true], [true, false]]);
+        let back = magic_prism::vox::parse(&magic_prism::vox_write::save(&bytes, &f, &magic_prism::vox_write::Changes { graph: true, ..Default::default() })).unwrap();
+        // (Saving numbers the nodes again; the order stays.)
+        let flags = |f: &VoxFile| magic_prism::scene::place_models(f, 0).iter().map(|p| p.flags).collect::<Vec<_>>();
+        assert!(flags(&f).iter().filter(|v| **v != 0).count() >= 5 && flags(&back) == flags(&f));
+        // Taken off, nothing of it is left in the file.
+        set_render_flag(&mut f, nodes[0], NO_SHADOW, false);
+        assert!(!f.nodes[&nodes[0]].attrs().keys().any(|k| k.starts_with("_mm")));
     }
 
     /// Voxel keys: the first key makes the model frame 0 and copies it at the new frame; edits

@@ -84,6 +84,9 @@ impl Export {
                 let mut intro_frames = 0;
                 let _ = tx.send(Msg::Progress(draw_part / whole, "Loading the scene on the GPU…".into()));
                 let mut s = Session::new(Renderer::new()?, &vox, Snapshot(settings.0.clone()), hdr.as_deref(), first)?;
+                s.set_job(first, last);
+                // What goes behind transparent frames in the video.
+                let back = magic_prism::coordinator::video_background(&settings);
                 let (w, h) = (s.renderer.width, s.renderer.height);
                 for (k, frame) in (first..=last).enumerate() {
                     let label = if first == last { format!("{w}×{h}") } else { format!("Frame {frame} of {first}-{last}, {w}×{h}") };
@@ -94,7 +97,12 @@ impl Export {
                     let Some(png) = png else { return Ok(None) };
                     // The intro ends on this frame, rendered once for both.
                     if let (Some(d), Target::Animation { dir, name, .. } | Target::Intro { dir, name, .. }) = (drawn.take(), &target) {
-                        let px = s.renderer.read_pixels(&magic_prism::settings::post(&s.settings));
+                        let mut px = s.renderer.read_pixels(&magic_prism::settings::post(&s.settings));
+                        if back.is_some() {
+                            // The intro's drawings aren't transparent: they dissolve into the
+                            // frame as the video shows it.
+                            magic_prism::coordinator::flatten(&mut px, &settings);
+                        }
                         let base = draw_part + 1.0;
                         let (mut progress, mut note) = (|f: f32, l: String| drop(tx.send(Msg::Progress((base + f * write_part) / whole, l))), |l: String| drop(tx.send(Msg::Note(l))));
                         let mut hooks = crate::making_of::Hooks { progress: &mut progress, note: &mut note, cancelled: &|| c.load(Ordering::Relaxed) };
@@ -109,13 +117,23 @@ impl Export {
                         Target::Intro { .. } => continue,
                     };
                     std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+                    magic_prism::passes::write_beside(&path, &s.passes)?;
+                }
+                // What the passes' colours mean, once for all the frames.
+                let doc_at = match &target {
+                    Target::Image(p) => Some(magic_prism::passes::beside(p, ".passes.json")),
+                    Target::Animation { dir, name, .. } => Some(dir.join(format!("{name}.passes.json"))),
+                    Target::Intro { .. } => None,
+                };
+                if let Some((at, doc)) = doc_at.zip(s.passes_doc()) {
+                    std::fs::write(&at, doc).map_err(|e| format!("{}: {e}", at.display()))?;
                 }
                 Ok(Some(match &target {
                     Target::Image(p) => (format!("Saved {}", p.display()), p.clone()),
                     Target::Intro { dir, name, .. } => {
                         let fps = settings.num("anim.fps", 30.0).max(1.0);
                         let _ = tx.send(Msg::Progress(1.0, "Making the video…".into()));
-                        match crate::making_of::stitch(dir, name, fps, intro_frames, None) {
+                        match crate::making_of::stitch(dir, name, fps, intro_frames, None, back.as_deref()) {
                             Ok(v) => (format!("Rendered the making-of intro ({intro_frames} frames) and {}", v.display()), dir.clone()),
                             Err(e) => (format!("Rendered the making-of intro ({intro_frames} frames) to {} (no video: {e})", dir.display()), dir.clone()),
                         }
@@ -123,7 +141,7 @@ impl Export {
                     Target::Animation { dir, name, first, last } if intro_frames > 0 => {
                         let fps = settings.num("anim.fps", 30.0).max(1.0);
                         let _ = tx.send(Msg::Progress(1.0, "Making the video…".into()));
-                        match crate::making_of::stitch(dir, name, fps, intro_frames, Some((*first, (*last - *first + 1) as usize))) {
+                        match crate::making_of::stitch(dir, name, fps, intro_frames, Some((*first, (*last - *first + 1) as usize)), back.as_deref()) {
                             Ok(v) => (format!("Rendered the making-of intro ({intro_frames} frames), frames {first}-{last} and {}", v.display()), dir.clone()),
                             Err(e) => (format!("Rendered the making-of intro ({intro_frames} frames) and frames {first}-{last} to {} (no video: {e})", dir.display()), dir.clone()),
                         }
@@ -131,7 +149,7 @@ impl Export {
                     Target::Animation { dir, name, first, last } => {
                         let fps = settings.num("anim.fps", 30.0).max(1.0);
                         let _ = tx.send(Msg::Progress(1.0, "Making the video…".into()));
-                        match magic_prism::coordinator::stitch_frames(dir, name, fps, *first) {
+                        match magic_prism::coordinator::stitch_frames(dir, name, fps, *first, back.as_deref()) {
                             Ok(v) => (format!("Rendered frames {first}-{last} and {}", v.display()), dir.clone()),
                             Err(e) => (format!("Rendered frames {first}-{last} to {} (no video: {e})", dir.display()), dir.clone()),
                         }

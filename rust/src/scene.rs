@@ -8,6 +8,26 @@ pub struct Placed {
     pub model: usize,
     pub rotation: Rot3,
     pub translation: [i32; 3],
+    /// Its render flags (NO_CAMERA, NO_SHADOW), its groups' included.
+    pub flags: u8,
+}
+
+/// Render flags of an object or group, and of a voxel (two bits of `Grid::flags`): the camera
+/// doesn't see it (it still casts shadows, shows in reflections and gives light)...
+pub const NO_CAMERA: u8 = 1;
+/// ...and it doesn't keep light from anything else (it is still visible).
+pub const NO_SHADOW: u8 = 2;
+/// The keys each is stored under ("1" when on) in the object's nTRN dictionary, next to
+/// MagicaVoxel's `_name` and `_hidden`, so they go wherever the object goes: copies, groups, undo,
+/// saved files, farm jobs. MagicaVoxel doesn't know them.
+pub const FLAG_KEYS: [(u8, &str); 2] = [(NO_CAMERA, "_mm_no_camera"), (NO_SHADOW, "_mm_no_shadow")];
+
+/// A node's own render flags.
+pub fn node_flags(attrs: &crate::vox::Dict) -> u8 {
+    if attrs.is_empty() {
+        return 0;
+    }
+    FLAG_KEYS.iter().fold(0, |f, (bit, key)| if attrs.get(*key).is_some_and(|v| v == "1") { f | bit } else { f })
 }
 
 /// A sparse voxel grid, the same layout as src/vox/grid.ts: `map` has one entry per 8×8×8
@@ -19,6 +39,9 @@ pub struct Grid {
     pub map: Vec<u32>,
     pub pool: Vec<u8>,
     pub voxel_count: usize,
+    /// The voxels' render flags, two bits each in the pool's order (32 words per slot). None while
+    /// no object in the scene has any.
+    pub flags: Option<Vec<u32>>,
     counts: Vec<u16>,
     free: Vec<u32>,
 }
@@ -30,7 +53,7 @@ impl Grid {
         if n > 128 << 20 {
             return Err(format!("scene bounds {}×{}×{} are too large", dims[0], dims[1], dims[2]));
         }
-        Ok(Grid { origin, dims, bdims, map: vec![0; n], pool: vec![], voxel_count: 0, counts: vec![], free: vec![] })
+        Ok(Grid { origin, dims, bdims, map: vec![0; n], pool: vec![], voxel_count: 0, flags: None, counts: vec![], free: vec![] })
     }
 
     /// The lamp list for the path tracer (`lamps` in pathtrace.wgsl.ts): glowing voxels with at
@@ -116,6 +139,11 @@ impl Grid {
     }
 
     pub fn set(&mut self, x: usize, y: usize, z: usize, c: u8) {
+        self.put(x, y, z, c, 0);
+    }
+
+    /// `set`, with the voxel's render flags (kept only while `flags` is there).
+    fn put(&mut self, x: usize, y: usize, z: usize, c: u8, flags: u8) {
         if x >= self.dims[0] || y >= self.dims[1] || z >= self.dims[2] {
             return;
         }
@@ -130,6 +158,9 @@ impl Grid {
                 None => {
                     self.counts.push(0);
                     self.pool.resize(self.counts.len() * 512, 0);
+                    if let Some(f) = &mut self.flags {
+                        f.resize(self.counts.len() * 32, 0);
+                    }
                     (self.counts.len() - 1) as u32
                 }
             };
@@ -138,6 +169,10 @@ impl Grid {
         }
         let slot = (m - 1) as usize;
         let i = slot * 512 + ((x & 7) | ((y & 7) << 3) | ((z & 7) << 6));
+        if let Some(f) = &mut self.flags {
+            let bits = if c == 0 { 0 } else { flags as u32 & 3 };
+            f[i >> 4] = f[i >> 4] & !(3 << ((i & 15) * 2)) | bits << ((i & 15) * 2);
+        }
         let old = self.pool[i];
         if old == c {
             return;
@@ -171,6 +206,9 @@ impl Grid {
                         self.voxel_count -= self.counts[slot] as usize;
                         self.counts[slot] = 0;
                         self.pool[slot * 512..(slot + 1) * 512].fill(0);
+                        if let Some(f) = &mut self.flags {
+                            f[slot * 32..(slot + 1) * 32].fill(0);
+                        }
                         self.map[bi] = 0;
                         self.free.push(slot as u32);
                         continue;
@@ -330,11 +368,12 @@ pub fn place_models_between(file: &VoxFile, time: f64) -> Vec<Placed> {
     let mut out = vec![];
     if file.nodes.is_empty() {
         for i in 0..file.models.len() {
-            out.push(Placed { model: i, rotation: IDENTITY, translation: [0; 3] });
+            out.push(Placed { model: i, rotation: IDENTITY, translation: [0; 3], flags: 0 });
         }
         return out;
     }
-    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], depth: u32, time: f64, out: &mut Vec<Placed>) {
+    #[allow(clippy::too_many_arguments)]
+    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], flags: u8, depth: u32, time: f64, out: &mut Vec<Placed>) {
         let Some(node) = file.nodes.get(&id) else { return };
         if depth > 256 || node.attrs().get("_hidden").map(|v| v == "1").unwrap_or(false) {
             return;
@@ -346,23 +385,23 @@ pub fn place_models_between(file: &VoxFile, time: f64) -> Vec<Placed> {
                 }
                 let (r, t) = pose_between(frames, time);
                 let tt = apply(&rot, t);
-                visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], depth + 1, time, out);
+                visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], flags | node_flags(node.attrs()), depth + 1, time, out);
             }
             Node::Group { children, .. } => {
                 for c in children {
-                    visit(file, *c, rot, tr, depth + 1, time, out);
+                    visit(file, *c, rot, tr, flags, depth + 1, time, out);
                 }
             }
             Node::Shape { attrs, models, .. } => {
                 if let Some(m) = shape_model_at(attrs, models, time.floor() as i32) {
                     if (m as usize) < file.models.len() && m >= 0 {
-                        out.push(Placed { model: m as usize, rotation: rot, translation: tr });
+                        out.push(Placed { model: m as usize, rotation: rot, translation: tr, flags });
                     }
                 }
             }
         }
     }
-    visit(file, 0, IDENTITY, [0; 3], 0, time, &mut out);
+    visit(file, 0, IDENTITY, [0; 3], 0, 0, time, &mut out);
     out
 }
 
@@ -395,7 +434,7 @@ pub fn node_bounds(file: &VoxFile, time: i32) -> std::collections::HashMap<i32, 
             Node::Group { children, .. } => children.iter().fold(None, |acc, c| join(acc, visit(file, *c, rot, tr, depth + 1, time, out))),
             Node::Shape { attrs, models, .. } => shape_model_at(attrs, models, time)
                 .filter(|&m| m >= 0 && (m as usize) < file.models.len())
-                .map(|m| bounds(file, &Placed { model: m as usize, rotation: rot, translation: tr })),
+                .map(|m| bounds(file, &Placed { model: m as usize, rotation: rot, translation: tr, flags: 0 })),
         };
         if let Some(b) = b {
             out.insert(id, b);
@@ -410,15 +449,21 @@ pub fn node_bounds(file: &VoxFile, time: i32) -> std::collections::HashMap<i32, 
 /// Every visible model at `time` with the transform nodes leading to it (outermost first), for
 /// picking: the path says which group or model a click lands in at each level.
 pub fn placements(file: &VoxFile, time: i32) -> Vec<(Vec<i32>, Placed)> {
+    placements_between(file, time as f64)
+}
+
+/// `placements` a moment between two frames as well (motion blur): the same models in the same
+/// order as `place_models_between`.
+pub fn placements_between(file: &VoxFile, time: f64) -> Vec<(Vec<i32>, Placed)> {
     let mut out = vec![];
     if file.nodes.is_empty() {
         for i in 0..file.models.len() {
-            out.push((vec![-1 - i as i32], Placed { model: i, rotation: IDENTITY, translation: [0; 3] }));
+            out.push((vec![-1 - i as i32], Placed { model: i, rotation: IDENTITY, translation: [0; 3], flags: 0 }));
         }
         return out;
     }
     #[allow(clippy::too_many_arguments)]
-    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], depth: u32, time: i32, path: &mut Vec<i32>, out: &mut Vec<(Vec<i32>, Placed)>) {
+    fn visit(file: &VoxFile, id: i32, rot: Rot3, tr: [i32; 3], flags: u8, depth: u32, time: f64, path: &mut Vec<i32>, out: &mut Vec<(Vec<i32>, Placed)>) {
         let Some(node) = file.nodes.get(&id) else { return };
         if depth > 256 || node.attrs().get("_hidden").map(|v| v == "1").unwrap_or(false) {
             return;
@@ -428,31 +473,31 @@ pub fn placements(file: &VoxFile, time: i32) -> Vec<(Vec<i32>, Placed)> {
                 if file.hidden_layers.contains(layer) {
                     return;
                 }
-                let (r, t) = pose_at(frames, time);
+                let (r, t) = pose_between(frames, time);
                 let tt = apply(&rot, t);
                 if id != 0 {
                     path.push(id);
                 }
-                visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], depth + 1, time, path, out);
+                visit(file, *child, mul_rot(&rot, &r), [tr[0] + tt[0], tr[1] + tt[1], tr[2] + tt[2]], flags | node_flags(node.attrs()), depth + 1, time, path, out);
                 if id != 0 {
                     path.pop();
                 }
             }
             Node::Group { children, .. } => {
                 for c in children {
-                    visit(file, *c, rot, tr, depth + 1, time, path, out);
+                    visit(file, *c, rot, tr, flags, depth + 1, time, path, out);
                 }
             }
             Node::Shape { attrs, models, .. } => {
-                if let Some(m) = shape_model_at(attrs, models, time) {
+                if let Some(m) = shape_model_at(attrs, models, time.floor() as i32) {
                     if m >= 0 && (m as usize) < file.models.len() {
-                        out.push((path.clone(), Placed { model: m as usize, rotation: rot, translation: tr }));
+                        out.push((path.clone(), Placed { model: m as usize, rotation: rot, translation: tr, flags }));
                     }
                 }
             }
         }
     }
-    visit(file, 0, IDENTITY, [0; 3], 0, time, &mut vec![], &mut out);
+    visit(file, 0, IDENTITY, [0; 3], 0, 0, time, &mut vec![], &mut out);
     out
 }
 
@@ -624,18 +669,18 @@ impl SceneBaker {
         };
         let mut boxes = vec![];
         // Compare as multisets: anything placed before or after that isn't in both changed.
-        let mut before: HashMap<(usize, Rot3, [i32; 3]), i32> = HashMap::new();
+        let mut before: HashMap<(usize, Rot3, [i32; 3], u8), i32> = HashMap::new();
         for p in &self.placed {
-            *before.entry((p.model, p.rotation, p.translation)).or_default() += 1;
+            *before.entry((p.model, p.rotation, p.translation, p.flags)).or_default() += 1;
         }
         for p in &next {
-            match before.get_mut(&(p.model, p.rotation, p.translation)) {
+            match before.get_mut(&(p.model, p.rotation, p.translation, p.flags)) {
                 Some(n) if *n > 0 => *n -= 1,
                 _ => boxes.push(to_grid(bounds(&self.file, p))),
             }
         }
         for (p, b) in self.placed.iter().zip(&self.placed_bounds) {
-            if let Some(n) = before.get_mut(&(p.model, p.rotation, p.translation)) {
+            if let Some(n) = before.get_mut(&(p.model, p.rotation, p.translation, p.flags)) {
                 if *n > 0 {
                     *n -= 1;
                     boxes.push(to_grid(*b));
@@ -654,6 +699,11 @@ impl SceneBaker {
     pub fn rebuild_all(self) -> Result<SceneBaker, String> {
         let t = self.time;
         SceneBaker::new(self.file, t)
+    }
+
+    /// The moment the grid shows (see `set_moment`).
+    pub fn moment(&self) -> f64 {
+        self.moment
     }
 
     pub fn placed(&self) -> &[Placed] {
@@ -729,6 +779,11 @@ impl SceneBaker {
         }
         // Clear whole bricks (boxes are widened to bricks so neighbours stay consistent).
         let g = &mut self.grid;
+        match (self.placed.iter().any(|p| p.flags != 0), g.flags.is_some()) {
+            (true, false) => g.flags = Some(vec![0; g.counts.len() * 32]),
+            (false, true) => g.flags = None,
+            _ => {}
+        }
         for &i in &list {
             let m = g.map[i];
             if m != 0 {
@@ -736,6 +791,9 @@ impl SceneBaker {
                 g.voxel_count -= g.counts[slot] as usize;
                 g.counts[slot] = 0;
                 g.pool[slot * 512..(slot + 1) * 512].fill(0);
+                if let Some(f) = &mut g.flags {
+                    f[slot * 32..(slot + 1) * 32].fill(0);
+                }
                 g.map[i] = 0;
                 g.free.push(slot as u32);
             }
@@ -768,7 +826,7 @@ impl SceneBaker {
                 }
                 let (x, y, z) = (x as usize, y as usize, z as usize);
                 if is_dirty(&dirty, (x >> 3) + bd[0] * ((y >> 3) + bd[1] * (z >> 3))) {
-                    self.grid.set(x, y, z, v[3]);
+                    self.grid.put(x, y, z, v[3], p.flags);
                 }
             }
         }

@@ -101,6 +101,31 @@ pub struct Frame {
     /// Motion blur: where the camera has got to when the shutter closes (`camera` is where it is
     /// when it opens). Each sample takes a moment in between. None: the camera stands still.
     pub camera_close: Option<Camera>,
+    pub matte: Matte,
+}
+
+/// What stands behind the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Matte {
+    /// Transparent where the camera sees only the sky or the background (`out.alpha`).
+    pub alpha: bool,
+    /// The ground is transparent too, but for the shadows on it (`ground.shadowCatcher`, with the
+    /// ground and `alpha` on).
+    pub shadow_catcher: bool,
+}
+
+pub fn matte(s: &Snapshot) -> Matte {
+    let alpha = s.boolean("out.alpha", false);
+    Matte { alpha, shadow_catcher: alpha && s.boolean("ground.enabled", true) && s.boolean("ground.shadowCatcher", false) }
+}
+
+/// The render passes (`out.passes`: their names, with commas between), in the order they are shown.
+pub const PASSES: [&str; 5] = ["depth", "normal", "albedo", "material", "object"];
+
+/// The passes asked for, each once, in the order of PASSES; names that aren't one are left out.
+pub fn passes(s: &Snapshot) -> Vec<&'static str> {
+    let text = s.string("out.passes", "");
+    PASSES.into_iter().filter(|p| text.split(',').any(|t| t.trim() == *p)).collect()
 }
 
 /// The shapes voxels can be rendered as (`shape.mode`), in the order of SHAPE in shapes.wgsl.
@@ -279,6 +304,7 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
         },
         shape: shape(s),
         camera_close: None,
+        matte: matte(s),
         max_bounces: (s.num("rt.diffuse", 2.0) + s.num("rt.specular", 5.0) + s.num("rt.scatter", 5.0) + 2.0) as u32,
         sampling: Sampling {
             diffuse: s.num("rt.diffuse", 2.0),
@@ -319,6 +345,20 @@ pub fn post(s: &Snapshot) -> Post {
         bloom_threshold: s.num("bloom.threshold", 0.0),
         denoise: if s.boolean("dn.enabled", true) { s.num("dn.strength", 1.0) } else { 0.0 },
     }
+}
+
+/// The background colour (`bg.color`) as the picture shows it, 0-255: what backgroundRadiance in
+/// pathtrace.wgsl and the present pass make of it.
+pub fn background_shown(s: &Snapshot) -> [u8; 3] {
+    let p = post(s);
+    s.vec("bg.color", [0.5; 3]).map(|c| {
+        let v = match p.tonemap {
+            1 => { let x = c * 0.6; (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14) }
+            2 => c / (1.0 + c),
+            _ => c,
+        };
+        (v.clamp(0.0, 1.0).powf(1.0 / p.gamma) * 255.0).round() as u8
+    })
 }
 
 /// Output size for the resolution preset (the "viewport" preset falls back to 1920×1080).

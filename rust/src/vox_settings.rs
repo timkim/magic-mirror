@@ -160,6 +160,9 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
                         out.insert(slot.setting.into(), json!(text));
                     }
                 }
+                Codec::Names(names) => {
+                    out.insert(slot.setting.into(), json!(some_of(names, text)));
+                }
                 _ => num(&mut out, slot.setting, Some(text), &id),
             }
         }
@@ -230,6 +233,13 @@ enum Codec {
     Opt,
     /// One of a list of names, as it is.
     Name(&'static [&'static str]),
+    /// Some of a list of names, with commas between; none, no key.
+    Names(&'static [&'static str]),
+}
+
+/// The names in `text` (with commas between) that are in the list, in its order.
+fn some_of(names: &[&str], text: &str) -> String {
+    names.iter().filter(|n| text.split(',').any(|t| t.trim() == **n)).copied().collect::<Vec<_>>().join(",")
 }
 
 struct Slot {
@@ -309,6 +319,9 @@ static SLOTS: &[Slot] = &[
     slot("mb.enabled", KEYS_ROBJ, "_mb", Codec::Flag),
     slot("mb.shutter", KEYS_ROBJ, "_mb_shutter", Codec::Num(1.0)),
     slot("mb.steps", KEYS_ROBJ, "_mb_steps", Codec::Num(1.0)),
+    slot("out.alpha", KEYS_ROBJ, "_alpha", Codec::Flag),
+    slot("ground.shadowCatcher", KEYS_ROBJ, "_shadow_catcher", Codec::Flag),
+    slot("out.passes", KEYS_ROBJ, "_passes", Codec::Names(&crate::settings::PASSES)),
     // The ground's height when it isn't the scene's lowest voxel (settings::GROUND_HEIGHT).
     slot(crate::settings::GROUND_HEIGHT, KEYS_ROBJ, "_ground_z", Codec::Opt),
 ];
@@ -348,6 +361,7 @@ fn slot_text(slot: &Slot, s: &crate::settings::Snapshot) -> String {
         Codec::Is(what) => flag(text() == what),
         Codec::Opt => s.0.get(slot.setting).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).map(num_text).unwrap_or_default(),
         Codec::Name(_) => text(),
+        Codec::Names(names) => some_of(names, &text()),
         Codec::Sky => match text().as_str() {
             "uniform" => "0".into(),
             "hdr" => "2".into(),
@@ -405,7 +419,7 @@ fn put(d: &mut Dict, slot: &Slot, text: String) {
             parts[i] = text;
             d.insert(slot.key.into(), parts.join(" "));
         }
-        Codec::Opt if text.is_empty() => {
+        Codec::Opt | Codec::Names(_) if text.is_empty() => {
             d.remove(slot.key);
         }
         _ => {
@@ -730,6 +744,7 @@ mod tests {
             Flag => json!(!s.boolean(slot.setting, false)),
             Opt => json!(s.num(slot.setting, 0.0).round() - 7.0),
             Is(what) => json!(if s.string(slot.setting, "") == what { "none" } else { what }),
+            Names(names) => json!(if s.string(slot.setting, "").is_empty() { names[1..3].join(",") } else { String::new() }),
             Name(names) => json!(names.iter().find(|n| **n != s.string(slot.setting, names[0])).unwrap()),
             Sky => json!(match s.string(slot.setting, "").as_str() {
                 "uniform" => "atmosphere",
