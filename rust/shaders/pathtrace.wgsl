@@ -21,13 +21,14 @@ struct Params {
   samp: vec4f,        // MagicaVoxel's Bounce settings: x diffuse, y specular, z scatter, w energy (0 = no limit)
   flags: vec4u,       // x: MagicaVoxel's Sample switches (FLAG_* below); y: groundCut(); z: where the objects' flags start in pool (seenVoxel)
   display: vec4f,     // how the present pass shows radiance: x exposure, y tone curve (0 none, 1 ACES, 2 Reinhard)
-  shape: vec4f,       // the voxels' shape (shapes.wgsl): x which (as SHAPE there), y radius of Round's edges
+  shape: vec4f,       // the voxels' shape (shapes.wgsl): x which (as SHAPE there), y radius of Round's edges; z width of the grid lines (voxels)
   lens: vec4f,        // x the aperture's sides (0 round), y its rotation (rad), z 1 = panorama; w most luminance of a sample's indirect light (0 = no limit)
   // Motion blur: camPos to camUp again, at the end of the time the samples are spread over.
   endPos: vec4f,
   endFwd: vec4f,
   endRight: vec4f,
   endUp: vec4f,       // w: 1 = the camera moves (0: these four are unused)
+  grid: vec4f,        // grid lines (GRID): rgb their colour, w voxels from one to the next
 };
 
 struct Material {
@@ -303,6 +304,30 @@ fn traceScene(ro: vec3f, rd: vec3f, inside: u32) -> Hit {
 // its samples received is summed after the guides (addMatte).
 override MATTE: u32 = 0u;
 fn luminance(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+
+// Grid lines painted on cubes (grid.enabled), fixed per pipeline.
+override GRID: bool = false;
+// What one pixel spans at distance 1 (everywhere, orthographic: at any distance), in voxels.
+fn pixelSpan() -> f32 {
+  if (P.lens.z > 0.5) { return PI / f32(P.misc.y); }
+  return 2.0 * P.camRight.w / f32(P.misc.y);
+}
+// How much paint there is at a point of a cube's face: 1 on a line, 0 off it. Lines run where the
+// world's voxel boundaries (every P.grid.w of them) cross the face, half their width on each side.
+// The samples of a pixel average a line narrower than it into a tint. Far away, where a line is a
+// small part of a pixel or the lines are only a few pixels apart, that tint would turn to moiré:
+// they fade out before.
+fn gridPaint(hp: vec3f, n: vec3f, rd: vec3f) -> f32 {
+  let span = pixelSpan() * select(distance(hp, eye), 1.0, P.camUp.w > 0.5);
+  let across = min(abs(rd / max(abs(dot(rd, n)), 1e-3)), vec3f(1e3));
+  // How far apart two neighbouring pixels can be along each axis of the face.
+  let foot = span * sqrt(vec3f(1.0) + across * across);
+  let d = abs(hp - round(hp / P.grid.w) * P.grid.w);
+  let on = select(vec3f(0.0), vec3f(1.0), d < vec3f(P.shape.z * 0.5)) * select(vec3f(0.0), vec3f(1.0), abs(n) < vec3f(0.5));
+  let fade = smoothstep(vec3f(0.12), vec3f(0.4), P.shape.z / foot) * smoothstep(vec3f(2.0), vec3f(5.0), P.grid.w / foot);
+  let v = on * fade;
+  return max(v.x, max(v.y, v.z));
+}
 fn isClear(m: Material) -> bool {
   return m.b.w > 0.0 && (m.a.x == 2.0 || m.a.x == 4.0 || m.a.x == 5.0);
 }
@@ -1175,6 +1200,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       }
     } else {
       m = mats[select(h.id, inside, sssOut || blendWall)];
+      if (GRID && inside == 0u && (!isCloud(m) || isSss(m))) {
+        // Paint: matt and opaque whatever the voxel is made of.
+        let paint = gridPaint(hp, h.n, rd);
+        if (paint > 0.0 && rand() < paint) {
+          m.color = vec4f(P.grid.rgb, 1.0); m.a = vec4f(0.0, 1.0, 0.0, 0.0); m.b = vec4f(1.5, 0.0, 0.0, 0.0); m.c = vec4f(0.0);
+        }
+      }
     }
     // Blend (and Glass): _trans is the share of the face that is skin; the rest is its ordinary surface.
     let sssFace = h.id != GROUND_ID && h.id != inside && h.id != 0u && isSss(m);

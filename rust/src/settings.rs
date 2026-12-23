@@ -63,6 +63,7 @@ impl Camera {
     }
 }
 
+#[derive(Clone)]
 pub struct Lighting {
     pub sun_direction: Vec3,
     pub sun_cos_radius: f64,
@@ -102,6 +103,26 @@ pub struct Frame {
     /// when it opens). Each sample takes a moment in between. None: the camera stands still.
     pub camera_close: Option<Camera>,
     pub matte: Matte,
+    /// Lines painted on the voxels' faces (`grid.*`); None when off, or with a shape other than cubes.
+    pub grid: Option<GridLines>,
+}
+
+/// MagicaVoxel's Grid: lines on the faces where the world's voxel boundaries cross them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridLines {
+    /// Voxels from line to line, counted from the world's origin.
+    pub spacing: u32,
+    /// How wide a line is, in voxels.
+    pub width: f64,
+    pub color: Vec3,
+}
+
+fn grid_lines(s: &Snapshot) -> Option<GridLines> {
+    (s.boolean("grid.enabled", false) && shape(s).mode == 0).then(|| GridLines {
+        spacing: s.num("grid.spacing", 1.0).round().clamp(1.0, 256.0) as u32,
+        width: s.num("grid.width", 0.06).clamp(0.02, 0.5),
+        color: s.vec("grid.color", [0.03; 3]),
+    })
 }
 
 /// What stands behind the picture.
@@ -154,6 +175,7 @@ fn shape(s: &Snapshot) -> Shape {
     Shape { mode, radius }
 }
 
+#[derive(Clone)]
 pub struct Post {
     pub exposure: f64,
     pub tonemap: u32,
@@ -165,6 +187,89 @@ pub struct Post {
     pub bloom_threshold: f64,
     /// Denoiser strength; 0 = off.
     pub denoise: f64,
+    pub look: Look,
+}
+
+/// The stylised looks and finishing touches, all applied after tracing (look.rs has their order).
+/// None, or 0, is off. Sizes are in pixels of the full-size output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Pixels being rendered per pixel of the output (`out.previewScale`), which the sizes go by.
+    pub scale: f64,
+    /// The frame being rendered: the film grain's seed.
+    pub frame: i32,
+    pub toon: Option<Toon>,
+    /// White balance: what each channel of the light is multiplied by.
+    pub balance: Option<Vec3>,
+    /// -0.5 (barrel) to 0.5 (pincushion).
+    pub distortion: f64,
+    /// How far red and blue are apart from green at the picture's corners.
+    pub chromatic: f64,
+    pub outline: Option<Outline>,
+    pub lut: Option<(std::sync::Arc<crate::lut::Lut>, f64)>,
+    pub pixel: Option<PixelArt>,
+    /// Film grain: how strong, 0-1, and how big.
+    pub grain: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Toon {
+    pub bands: u32,
+    pub softness: f64,
+}
+
+/// Ink lines: which edges get one, how wide, and in what (linear) colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub width: f64,
+    pub color: Vec3,
+    pub objects: bool,
+    pub depth: bool,
+    pub creases: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PixelArt {
+    pub size: f64,
+    pub dither: f64,
+    /// The colours to snap to; none leaves the blocks their average.
+    pub colours: Vec<[u8; 3]>,
+}
+
+fn look(s: &Snapshot) -> Look {
+    let unit = |v: f64| v.clamp(0.0, 1.0);
+    let outline = Outline {
+        width: s.num("outline.width", 1.5).clamp(0.5, 8.0),
+        color: s.vec("outline.color", [0.0; 3]),
+        objects: s.boolean("outline.objects", true),
+        depth: s.boolean("outline.depth", true),
+        creases: s.boolean("outline.creases", false),
+    };
+    let grain = unit(s.num("post.grain", 0.0));
+    let strength = unit(s.num("post.lutStrength", 1.0));
+    Look {
+        scale: s.num("out.previewScale", 0.5).max(1e-3),
+        frame: s.num("anim.frame", 0.0) as i32,
+        toon: s.boolean("toon.enabled", false).then(|| Toon { bands: s.num("toon.bands", 3.0).round().clamp(2.0, 8.0) as u32, softness: unit(s.num("toon.softness", 0.1)) }),
+        balance: white_balance(s.num("post.temperature", 0.0).clamp(-1.0, 1.0), s.num("post.tint", 0.0).clamp(-1.0, 1.0)),
+        distortion: s.num("post.distortion", 0.0).clamp(-0.5, 0.5),
+        chromatic: s.num("post.chromatic", 0.0).clamp(0.0, 8.0),
+        outline: (s.boolean("outline.enabled", false) && (outline.objects || outline.depth || outline.creases)).then_some(outline),
+        lut: if strength > 0.0 { crate::lut::cached(&s.string("post.lut", "")).map(|l| (l, strength)) } else { None },
+        pixel: s.boolean("pixel.enabled", false).then(|| PixelArt { size: s.num("pixel.size", 4.0).round().clamp(1.0, 32.0), dither: unit(s.num("pixel.dither", 0.5)), colours: crate::palettes::chosen(s) }),
+        grain: (grain > 0.0).then(|| (grain, s.num("post.grainSize", 1.0).clamp(1.0, 4.0))),
+    }
+}
+
+/// What each channel is multiplied by for a temperature (-1 cooler to 1 warmer) and a tint (-1
+/// greener to 1 more magenta): grey keeps its luminance.
+fn white_balance(temperature: f64, tint: f64) -> Option<Vec3> {
+    if temperature == 0.0 && tint == 0.0 {
+        return None;
+    }
+    let g = [0.45 * temperature + 0.2 * tint, 0.05 * temperature - 0.3 * tint, -0.7 * temperature + 0.2 * tint].map(f64::exp2);
+    let l = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
+    Some(g.map(|v| v / l))
 }
 
 fn rad(d: f64) -> f64 {
@@ -305,6 +410,7 @@ pub fn frame(s: &Snapshot, lowest: f64) -> Frame {
         shape: shape(s),
         camera_close: None,
         matte: matte(s),
+        grid: grid_lines(s),
         max_bounces: (s.num("rt.diffuse", 2.0) + s.num("rt.specular", 5.0) + s.num("rt.scatter", 5.0) + 2.0) as u32,
         sampling: Sampling {
             diffuse: s.num("rt.diffuse", 2.0),
@@ -344,6 +450,7 @@ pub fn post(s: &Snapshot) -> Post {
         bloom_aspect: s.num("bloom.aspect", 0.5),
         bloom_threshold: s.num("bloom.threshold", 0.0),
         denoise: if s.boolean("dn.enabled", true) { s.num("dn.strength", 1.0) } else { 0.0 },
+        look: look(s),
     }
 }
 

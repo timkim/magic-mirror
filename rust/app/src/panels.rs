@@ -386,6 +386,42 @@ impl MirrorApp {
         crate::palette_fit::editor_area(ui, &fit, |ui| self.material_editor(ui));
     }
 
+    /// The Image section's colour grade: the loaded table's name, with Load and Clear. True if it
+    /// changed.
+    fn grade_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let name = magic_prism::lut::Lut::name_in(&self.settings.string("post.lut", ""));
+        let mut changed = false;
+        ui.label(theme::dim("Colour grade (LUT)")).on_hover_text("Changes all the colours by a table from a 3D .cube file, as colour grading programs export. Kept in the scene, so the farm has it too");
+        ui.horizontal(|ui| {
+            if ui.button("Load…").on_hover_text("Open a .cube file").clicked() {
+                changed = self.load_grade();
+            }
+            if ui.add_enabled(name.is_some(), egui::Button::new("Clear")).clicked() {
+                self.settings.set("post.lut", json!(""));
+                changed = true;
+            }
+            ui.add(egui::Label::new(theme::dim(name.as_deref().unwrap_or("none"))).truncate());
+        });
+        changed
+    }
+
+    /// Ask for a .cube file and put its table in the scene's settings.
+    fn load_grade(&mut self) -> bool {
+        let Some(path) = self.prefs.dialog("lut").add_filter("Colour grade", &["cube"]).pick_file() else { return false };
+        self.prefs.used("lut", &path);
+        match magic_prism::lut::read_cube(&path) {
+            Ok((lut, note)) => {
+                self.settings.set("post.lut", json!(lut.to_setting()));
+                self.say(format!("Colour grade: {}{}", lut.name, note.map(|n| format!(" ({n})")).unwrap_or_default()));
+                true
+            }
+            Err(e) => {
+                self.say(format!("Couldn't load {}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
+                false
+            }
+        }
+    }
+
     /// Light and sampling settings (the second column, in the Render view).
     fn settings_sections(&mut self, ui: &mut egui::Ui) {
         let mut c = Changed::default();
@@ -404,13 +440,22 @@ impl MirrorApp {
         });
         section(ui, "Ground and fog", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::GROUND));
         section(ui, "Shape", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::SHAPE));
+        section(ui, "Style", false, |ui| {
+            for g in [&schema::GRID, &schema::OUTLINE, &schema::TOON, &schema::PIXEL] {
+                c |= schema::show(ui, &mut self.settings, g);
+            }
+        });
         section(ui, "Sampling", false, |ui| {
             ui.label(theme::dim("Bounce"));
             c |= schema::show(ui, &mut self.settings, &schema::BOUNCE);
             ui.label(theme::dim("Sample"));
             c |= schema::show(ui, &mut self.settings, &schema::SAMPLE);
         });
-        section(ui, "Image", false, |ui| c |= schema::show(ui, &mut self.settings, &schema::POST));
+        section(ui, "Image", false, |ui| {
+            c |= schema::show(ui, &mut self.settings, &schema::POST);
+            c.image |= self.grade_row(ui);
+            c |= schema::show(ui, &mut self.settings, &schema::GRADE);
+        });
         self.apply(c);
         let last_frame = self.timeline_end();
         section(ui, "Render farm", false, |ui| {

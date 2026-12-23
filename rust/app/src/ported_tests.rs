@@ -605,10 +605,15 @@ fn same(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 
 /// Settings the renderer crate reads that the app's schema has no field for, so the renderer's
 /// fallback is what the app renders with. Add a key here only after checking that is intended.
-const RENDERER_ONLY: [&str; 2] = [
+const RENDERER_ONLY: [&str; 5] = [
     // The lights live in their own panel and the scene's sidecar, not in a schema field.
     "lights",
     "lights.on",
+    // Set by the Palette field with `pixel.palette`, and by the Image section's Colour grade row.
+    "pixel.colors",
+    "post.lut",
+    // The frame, for film grain: the app's is its timeline's (`time`), put in for exports.
+    "anim.frame",
 ];
 
 /// The app writes every schema default into the settings it renders and sends to the farm with,

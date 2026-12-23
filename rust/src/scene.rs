@@ -701,6 +701,34 @@ impl SceneBaker {
         SceneBaker::new(self.file, t)
     }
 
+    /// Which object each voxel of the grid is of, in the pool's order (512 a slot): 1 and up for the
+    /// outermost objects in scene order (what a click selects with no group open), 0 for none. It
+    /// takes as long as placing every voxel, so only outlines ask for it.
+    pub fn object_ids(&self) -> Vec<u16> {
+        let g = &self.grid;
+        let mut out = vec![0u16; g.slots() * 512];
+        let mut numbers: HashMap<i32, u16> = HashMap::new();
+        for (path, p) in placements_between(&self.file, self.moment) {
+            // (Past 65533 objects the numbers are used again: two that touch would have to be
+            // exactly that far apart in the scene for the line between them to be missing.)
+            let next = (numbers.len() % 65533) as u16 + 1;
+            let id = *numbers.entry(path.first().copied().unwrap_or(0)).or_insert(next);
+            for v in &self.file.models[p.model].voxels {
+                let w = transform_voxel(&self.file, &p, v[0] as i32, v[1] as i32, v[2] as i32);
+                let c = [0, 1, 2].map(|i| w[i] - g.origin[i]);
+                if (0..3).any(|i| c[i] < 0 || c[i] as usize >= g.dims[i]) {
+                    continue;
+                }
+                let c = c.map(|v| v as usize);
+                let slot = g.map[(c[0] >> 3) + g.bdims[0] * ((c[1] >> 3) + g.bdims[1] * (c[2] >> 3))] as usize;
+                if slot > 0 {
+                    out[(slot - 1) * 512 + (c[0] & 7) + (c[1] & 7) * 8 + (c[2] & 7) * 64] = id;
+                }
+            }
+        }
+        out
+    }
+
     /// The moment the grid shows (see `set_moment`).
     pub fn moment(&self) -> f64 {
         self.moment

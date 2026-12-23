@@ -78,6 +78,10 @@ pub static DEFS: &[Def] = &[
     d("ground.horizon", Num, "1"),
     d("shape.mode", Text, "\"cube\""),
     d("shape.round", Num, "0.5"),
+    d("grid.enabled", Bool, "false"),
+    d("grid.spacing", Num, "1"),
+    d("grid.width", Num, "0.06"),
+    d("grid.color", Vec3, "[0.03,0.03,0.03]"),
     d("rt.diffuse", Num, "2"),
     d("rt.specular", Num, "5"),
     d("rt.scatter", Num, "5"),
@@ -113,6 +117,28 @@ pub static DEFS: &[Def] = &[
     d("bloom.scale", Num, "0.4"),
     d("bloom.aspect", Num, "0.5"),
     d("bloom.threshold", Num, "0"),
+    d("outline.enabled", Bool, "false"),
+    d("outline.width", Num, "1.5"),
+    d("outline.color", Vec3, "[0,0,0]"),
+    d("outline.objects", Bool, "true"),
+    d("outline.depth", Bool, "true"),
+    d("outline.creases", Bool, "false"),
+    d("toon.enabled", Bool, "false"),
+    d("toon.bands", Num, "3"),
+    d("toon.softness", Num, "0.1"),
+    d("post.temperature", Num, "0"),
+    d("post.tint", Num, "0"),
+    d("post.distortion", Num, "0"),
+    d("post.chromatic", Num, "0"),
+    d("post.lut", Text, "\"\""),
+    d("post.lutStrength", Num, "1"),
+    d("pixel.enabled", Bool, "false"),
+    d("pixel.size", Num, "4"),
+    d("pixel.palette", Text, "\"scene\""),
+    d("pixel.colors", Text, "\"\""),
+    d("pixel.dither", Num, "0.5"),
+    d("post.grain", Num, "0"),
+    d("post.grainSize", Num, "1"),
     d("lights", Text, "\"[]\""),
     d("lights.on", Bool, "true"),
 ];
@@ -206,6 +232,14 @@ pub fn resolve(file: &VoxFile, snapshot: Option<Map<String, Value>>, sets: &[Str
                 }
                 snap.0.extend(cam);
             }
+        }
+        if def.key == "pixel.palette" {
+            // Its colours go with it (a palette of the scene's own, by its name, has them already).
+            let name = value.as_str().unwrap_or("").to_string();
+            if name != snap.string("pixel.palette", "scene") || snap.string("pixel.colors", "").is_empty() {
+                crate::palettes::choose(&mut snap, &name).map_err(|e| format!("--set {s}: {e}"))?;
+            }
+            continue;
         }
         snap.set(def.key, value);
     }

@@ -18,6 +18,9 @@ pub enum Kind {
     /// Any of these, each with its own checkbox: the text holds the names that are on, with
     /// commas between.
     Set(&'static [(&'static str, &'static str)]),
+    /// Pixel art's palette: the scene's own colours, a built-in palette or an imported one. The
+    /// colours go into `pixel.colors` beside the name, for the farm.
+    Palette,
 }
 
 pub struct Field {
@@ -88,6 +91,24 @@ fn can_catch_shadows(s: &Snapshot) -> bool {
 fn bloom_on(s: &Snapshot) -> bool {
     s.num("bloom.mix", 0.0) > 0.0
 }
+fn grid_on(s: &Snapshot) -> bool {
+    s.boolean("grid.enabled", false)
+}
+fn outline_on(s: &Snapshot) -> bool {
+    s.boolean("outline.enabled", false)
+}
+fn toon_on(s: &Snapshot) -> bool {
+    s.boolean("toon.enabled", false)
+}
+fn pixel_on(s: &Snapshot) -> bool {
+    s.boolean("pixel.enabled", false)
+}
+fn grain_on(s: &Snapshot) -> bool {
+    s.num("post.grain", 0.0) > 0.0
+}
+fn graded(s: &Snapshot) -> bool {
+    !s.string("post.lut", "").is_empty()
+}
 
 pub static SUN: Group = Group {
     title: "Sun",
@@ -146,6 +167,48 @@ pub static SHAPE: Group = Group {
             when: None,
         },
         when(num("shape.round", "Round amount", || json!(0.5), 0.0, 1.0, 0.01, "0 = cube, 1 = sphere"), round_shape),
+    ],
+};
+
+// The Style section: each group is its switch, and its settings once it is on.
+pub static GRID: Group = Group {
+    title: "Grid lines",
+    fields: &[
+        flag("grid.enabled", "Grid lines", || json!(false), "Lines painted along the voxels' edges, like MagicaVoxel's Grid. Lit and shadowed like the rest. Cubes only: other shapes (Shape) don't show them"),
+        when(num("grid.spacing", "Every", || json!(1.0), 1.0, 256.0, 1.0, "Voxels from one line to the next: 1 = round every voxel"), grid_on),
+        when(num("grid.width", "Line width", || json!(0.06), 0.02, 0.5, 0.01, "In voxels"), grid_on),
+        when(Field { key: "grid.color", label: "Line colour", kind: Kind::Color, default: || json!([0.03, 0.03, 0.03]), help: "", resets: true, when: None }, grid_on),
+    ],
+};
+
+pub static OUTLINE: Group = Group {
+    title: "Outlines",
+    fields: &[
+        post(flag("outline.enabled", "Outlines", || json!(false), "Ink lines round things, as in a drawing. With Toon shading: the cel look")),
+        post(when(num("outline.width", "Ink width", || json!(1.5), 0.5, 8.0, 0.1, "In pixels of the full-size picture"), outline_on)),
+        post(when(Field { key: "outline.color", label: "Ink colour", kind: Kind::Color, default: || json!([0.0, 0.0, 0.0]), help: "", resets: true, when: None }, outline_on)),
+        post(when(flag("outline.objects", "Between objects", || json!(true), "A line where one object (or group) meets another or the ground, touching or not"), outline_on)),
+        post(when(flag("outline.depth", "At depth jumps", || json!(true), "A line where something stands two voxels or more in front of what is behind it"), outline_on)),
+        post(when(flag("outline.creases", "At corners", || json!(false), "A line along every edge where a surface turns sharply"), outline_on)),
+    ],
+};
+
+pub static TOON: Group = Group {
+    title: "Toon shading",
+    fields: &[
+        post(flag("toon.enabled", "Toon shading", || json!(false), "Light in a few flat steps instead of smoothly. Metal, glass and glowing voxels stay as they are")),
+        post(when(num("toon.bands", "Steps", || json!(3.0), 2.0, 8.0, 1.0, "How many brightnesses there are from dark to fully lit. Exposure moves things from one to the next"), toon_on)),
+        post(when(num("toon.softness", "Softness", || json!(0.1), 0.0, 1.0, 0.01, "How gradually one step goes over into the next: 0 = a hard edge"), toon_on)),
+    ],
+};
+
+pub static PIXEL: Group = Group {
+    title: "Pixel art",
+    fields: &[
+        post(flag("pixel.enabled", "Pixel art", || json!(false), "The picture in big square pixels of a few colours")),
+        post(when(num("pixel.size", "Block size", || json!(4.0), 1.0, 32.0, 1.0, "Pixels of the full-size picture to a block"), pixel_on)),
+        post(when(Field { key: "pixel.palette", label: "Palette", kind: Kind::Palette, default: || json!("scene"), help: "The only colours the picture may have. Scene colours: those the scene's voxels use (the 64 most different at most)", resets: true, when: None }, pixel_on)),
+        post(when(num("pixel.dither", "Dither", || json!(0.5), 0.0, 1.0, 0.01, "Mixes two colours in a chequered pattern where the picture's is between them: 0 = never"), pixel_on)),
     ],
 };
 
@@ -257,7 +320,19 @@ pub static POST: Group = Group {
         post(when(num("bloom.scale", "Bloom size", || json!(0.4), 0.0, 1.0, 0.01, ""), bloom_on)),
         post(when(num("bloom.aspect", "Bloom stretch", || json!(0.5), 0.0, 1.0, 0.01, "0.5 = round"), bloom_on)),
         post(when(num("bloom.threshold", "Bloom threshold", || json!(0.0), 0.0, 4.0, 0.01, ""), bloom_on)),
+        post(num("post.temperature", "Temperature", || json!(0.0), -1.0, 1.0, 0.01, "White balance: below 0 cooler (bluer), above 0 warmer (more orange)")),
+        post(num("post.tint", "Tint", || json!(0.0), -1.0, 1.0, 0.01, "White balance: below 0 greener, above 0 more magenta")),
+        post(num("post.distortion", "Distortion", || json!(0.0), -0.5, 0.5, 0.01, "Bends the picture like a lens: below 0 bulges out (barrel), above 0 pinches in (pincushion)")),
+        post(num("post.chromatic", "Colour fringes", || json!(0.0), 0.0, 8.0, 0.1, "Red and blue edges towards the corners, as from a cheap lens: how many pixels apart at the very corner")),
+        post(num("post.grain", "Film grain", || json!(0.0), 0.0, 1.0, 0.01, "Fine moving specks, strongest in the mid-tones; 0 = none")),
+        post(when(num("post.grainSize", "Grain size", || json!(1.0), 1.0, 4.0, 0.1, "In pixels of the full-size picture"), grain_on)),
     ],
+};
+
+/// Under the Image section's "Colour grade (LUT)" row (panels.rs), which loads and clears it.
+pub static GRADE: Group = Group {
+    title: "Colour grade",
+    fields: &[post(when(num("post.lutStrength", "Grade strength", || json!(1.0), 0.0, 1.0, 0.01, "How much of the colour grade shows: 0 = none, 1 = all of it"), graded))],
 };
 
 pub static ANIMATION: Group = Group {
@@ -269,7 +344,7 @@ pub static ANIMATION: Group = Group {
     ],
 };
 
-pub static ALL: [&Group; 11] = [&SUN, &SKY, &GROUND, &SHAPE, &BOUNCE, &SAMPLE, &CAMERA, &MOTION, &OUTPUT, &POST, &ANIMATION];
+pub static ALL: [&Group; 16] = [&SUN, &SKY, &GROUND, &SHAPE, &GRID, &OUTLINE, &TOON, &PIXEL, &BOUNCE, &SAMPLE, &CAMERA, &MOTION, &OUTPUT, &POST, &GRADE, &ANIMATION];
 
 /// Every setting at its default.
 pub fn defaults() -> Snapshot {
@@ -437,6 +512,7 @@ pub fn field(ui: &mut egui::Ui, s: &mut Snapshot, f: &Field) -> bool {
             }
             changed
         }
+        Kind::Palette => palette_field(ui, s, f.key),
         Kind::Size(options) => size_field(ui, s, f.key, options, default.as_str().unwrap_or("1080x1920")),
     }
 }
@@ -458,6 +534,36 @@ pub fn list_height(ui: &egui::Ui, n: usize) -> f32 {
     let row = sp.interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * sp.button_padding.y);
     // A point a row spare for rounding to pixels.
     (n as f32 * (row + 1.0) + n.saturating_sub(1) as f32 * sp.item_spacing.y).max(sp.combo_height)
+}
+
+/// Pixel art's palettes: the scene's colours, the built-in ones with who made them, and the ones
+/// imported in the palette column's Palettes list.
+fn palette_field(ui: &mut egui::Ui, s: &mut Snapshot, key: &str) -> bool {
+    use magic_prism::palettes::{to_text, Palette, PRESETS, SCENE};
+    let cur = s.string(key, SCENE);
+    let shown = |name: &str| if name == SCENE { "Scene colours".to_string() } else { name.to_string() };
+    let mut pick: Option<(String, String)> = None;
+    egui::ComboBox::from_id_salt(key).selected_text(shown(&cur)).height(list_height(ui, 12)).show_ui(ui, |ui| {
+        // The imported ones are read from disk once each time the list opens.
+        type Kept = (u64, std::sync::Arc<Vec<Palette>>);
+        let (id, now) = (egui::Id::unique("pixel-palettes"), ui.ctx().cumulative_pass_nr());
+        let kept = ui.data(|d| d.get_temp::<Kept>(id)).filter(|(seen, _)| seen + 1 >= now);
+        let imported = kept.map_or_else(|| std::sync::Arc::new(crate::palette_presets::list(&crate::palette_presets::folder())), |k| k.1);
+        ui.data_mut(|d| d.insert_temp::<Kept>(id, (now, imported.clone())));
+        if ui.selectable_label(cur == SCENE, shown(SCENE)).clicked() {
+            pick = Some((SCENE.into(), String::new()));
+        }
+        for p in PRESETS.iter().chain(imported.iter()) {
+            if ui.selectable_label(cur == p.name, format!("{} · {}", p.name, p.credit)).clicked() {
+                pick = Some((p.name.clone(), to_text(&p.colours)));
+            }
+        }
+    });
+    let Some((name, colours)) = pick else { return false };
+    let changed = name != cur || s.string("pixel.colors", "") != colours;
+    s.set(key, json!(name));
+    s.set("pixel.colors", json!(colours));
+    changed
 }
 
 /// The output size: a preset from the list, or "Custom…" for a width and a height of its own.

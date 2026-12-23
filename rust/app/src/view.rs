@@ -301,6 +301,27 @@ impl MirrorApp {
         f
     }
 
+    /// Have ready what the looks take from the scene: pixel art's colours when they are the
+    /// scene's own, and which object each voxel is of for outlines. Only while they are on, and
+    /// only after the scene has changed.
+    pub fn sync_looks(&mut self) {
+        let Some(s) = &self.scene else { return };
+        if self.settings.boolean("pixel.enabled", false) && self.settings.string("pixel.palette", "scene") == "scene" {
+            // (Playing moves objects, but no voxel changes colour.)
+            let now = self.renderer.changes();
+            if self.settings.string("pixel.colors", "").is_empty() || (self.looks_of != now && !self.playing) {
+                self.looks_of = now;
+                if magic_prism::palettes::resolve_scene(&mut self.settings, &s.baker.file) {
+                    self.image_dirty = true;
+                }
+            }
+        }
+        if self.renderer.objects_stale() && settings::post(&self.settings).look.wants_objects() {
+            self.renderer.set_objects(&s.baker.object_ids());
+            self.image_dirty = true;
+        }
+    }
+
     pub fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -362,17 +383,23 @@ impl MirrorApp {
                     self.live_blur = !self.live_blur;
                     self.renderer.samples = 0;
                 }
+                self.sync_looks();
+                let mut post = settings::post(&self.settings);
+                post.look.frame = self.time; // (film grain's)
                 let max = self.settings.num("rt.maxSamples", 1024.0) as u32;
                 if self.renderer.samples < max {
                     // As many samples per screen refresh as keeps the window smooth.
                     let n = (self.per_frame.round() as u32).clamp(1, max - self.renderer.samples);
                     self.renderer.trace(&f, n);
-                    self.renderer.present(&settings::post(&self.settings));
+                    // Outlines and toon shading refine along with the picture.
+                    self.renderer.look(&f, &post, if self.renderer.samples < max { 4 } else { u32::MAX });
+                    self.renderer.present(&post);
                     self.rate_window.1 += n;
                     self.image_dirty = false;
                     ui.ctx().request_repaint();
                 } else if self.image_dirty {
-                    self.renderer.present(&settings::post(&self.settings));
+                    self.renderer.look(&f, &post, u32::MAX);
+                    self.renderer.present(&post);
                     self.image_dirty = false;
                 }
                 // With the ruler on, leave room for it along the top and left.

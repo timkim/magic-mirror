@@ -10,7 +10,7 @@
 //!
 //!   prism render scene.vox out.png [--settings snapshot.json] [--frame N | --frames A-B]
 //!             [--samples N] [--hdr sky.hdr] [--set key=value ...] [--passes depth,normal,...]
-//!             [--dump-settings out.json]
+//!             [--lut grade.cube] [--dump-settings out.json]
 //!       Render frames locally. Without --settings the file's own render settings and camera
 //!       are used; `snapshot.json` is the app's settings (Magic Prism farm panel → "Save
 //!       settings") or a file written by --dump-settings. With --frames, `####` in the output
@@ -19,7 +19,8 @@
 //!       file's camera slot 3, cam.slot=auto frames the whole scene); an unknown name is an error.
 //!       --passes saves depth, normal, albedo, material and object pictures beside out.png, as
 //!       out.depth.png and so on (or `--passes none`), and what they mean in out.passes.json;
-//!       --set out.alpha=true leaves the background transparent.
+//!       --set out.alpha=true leaves the background transparent. --lut grades the colours with a
+//!       3D .cube table. pixel.palette takes scene, pico-8, resurrect-64, sweetie-16 or mulfok32.
 //!
 //!   prism inspect scene.vox
 //!       Print what's in a .vox file: models, layers, materials, render settings, cameras, bounds.
@@ -32,7 +33,7 @@ use magic_prism::{farm, setting_defs, Session};
 use serde_json::Value;
 use std::time::Instant;
 
-const RENDER_USAGE: &str = "usage: prism render <scene.vox> <out.png> [--settings snapshot.json] [--frame N | --frames A-B] [--samples N] [--hdr sky.hdr] [--set key=value] [--passes depth,normal,albedo,material,object] [--dump-settings out.json]";
+const RENDER_USAGE: &str = "usage: prism render <scene.vox> <out.png> [--settings snapshot.json] [--frame N | --frames A-B] [--samples N] [--hdr sky.hdr] [--set key=value] [--passes depth,normal,albedo,material,object] [--lut grade.cube] [--dump-settings out.json]";
 
 /// frames/city_####.png → frames/city_0007.png; without #### the number goes before .png.
 fn frame_name(pattern: &str, f: i32) -> String {
@@ -77,6 +78,14 @@ fn render_cmd(args: &[String]) -> Result<(), String> {
             "--dump-settings" => dump_path = Some(next()?),
             "--hdr" => hdr_path = Some(next()?),
             "--set" => sets.push(next()?),
+            "--lut" => {
+                let p = next()?;
+                let (lut, note) = magic_prism::lut::read_cube(std::path::Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;
+                if let Some(n) = note {
+                    eprintln!("{p}: {n}");
+                }
+                sets.push(format!("post.lut={}", lut.to_setting()));
+            }
             "--passes" => sets.push(passes_set(&next()?)?),
             _ if a.starts_with("--") => return Err(format!("unknown option {a}\n{RENDER_USAGE}")),
             _ => pos.push(a.clone()),

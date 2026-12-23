@@ -9,7 +9,7 @@ use wgpu::util::DeviceExt;
 // The shaders live in rust/shaders/*.wgsl: the single copy, which the web app reads too
 // (src/render/shaders/*.wgsl.ts import the same files).
 const PATHTRACE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/pathtrace.wgsl"));
-const PRESENT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/present.wgsl"));
+pub(crate) const PRESENT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/present.wgsl"));
 const BLOOM: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/bloom.wgsl"));
 const DENOISE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/denoise.wgsl"));
 /// The Model view's own half (focus, selection, shading and entry point); not a whole shader.
@@ -19,7 +19,7 @@ const SHAPES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/
 /// Which parts of the grid are near a voxel, for two of the shapes.
 const NEAR: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/near.wgsl"));
 /// The present pass with a transparent background.
-const PRESENT_ALPHA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/present_alpha.wgsl"));
+pub(crate) const PRESENT_ALPHA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/present_alpha.wgsl"));
 /// The render passes' entry point: the rest of the path tracer's shader, for them.
 const PASSES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/passes.wgsl"));
 /// Where the path tracer's shared part (header, bindings, voxel traversal) ends.
@@ -34,7 +34,7 @@ fn preview_wgsl() -> String {
 
 /// The whole path tracer: one shader for every voxel shape. Which shape is the constant SHAPE of
 /// the pipeline (`shape_pipeline`).
-fn pathtrace_wgsl() -> String {
+pub(crate) fn pathtrace_wgsl() -> String {
     format!("{PATHTRACE}{SHAPES}")
 }
 
@@ -44,25 +44,26 @@ fn passes_wgsl() -> String {
 }
 
 /// Which path tracer: the voxel shape (an index into `settings::SHAPES`), MATTE (0 an ordinary
-/// background, 1 transparent, 2 with the shadow catcher) and whether any object has a render flag.
-type Variant = (usize, u32, bool);
+/// background, 1 transparent, 2 with the shadow catcher), whether any object has a render flag, and
+/// whether there are grid lines.
+type Variant = (usize, u32, bool, bool);
 
 /// The path tracer for one variant. Each has its own pipeline, so the GPU's compiler drops
 /// everything the others need: cubes cost what they did before there were shapes, and nothing is
 /// paid for transparency or object flags while they aren't used.
-fn trace_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, (shape, matte, flags): Variant) -> wgpu::ComputePipeline {
+fn trace_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, (shape, matte, flags, grid): Variant) -> wgpu::ComputePipeline {
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("pathtrace"),
         layout: None,
         module,
         entry_point: Some("main"),
-        compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SHAPE", shape as f64), ("MATTE", matte as f64), ("OBJECT_FLAGS", flags as u32 as f64)], ..Default::default() },
+        compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SHAPE", shape as f64), ("MATTE", matte as f64), ("OBJECT_FLAGS", flags as u32 as f64), ("GRID", grid as u32 as f64)], ..Default::default() },
         cache: None,
     })
 }
 
 /// Every shader exactly as it is handed to the GPU, by name.
-pub fn shader_sources() -> [(&'static str, String); 8] {
+pub fn shader_sources() -> [(&'static str, String); 12] {
     [
         ("pathtrace", pathtrace_wgsl()),
         ("near", NEAR.to_string()),
@@ -72,11 +73,15 @@ pub fn shader_sources() -> [(&'static str, String); 8] {
         ("preview", preview_wgsl()),
         ("present alpha", PRESENT_ALPHA.to_string()),
         ("passes", passes_wgsl()),
+        ("guide", crate::look::guide_wgsl(&pathtrace_wgsl())),
+        ("lines", crate::look::LINES.to_string()),
+        ("tone", crate::look::TONE.to_string()),
+        ("finish", crate::look::FINISH.to_string()),
     ]
 }
 
 const DENOISE_PASSES: usize = 5;
-const PARAMS_BYTES: u64 = 27 * 16;
+pub(crate) const PARAMS_BYTES: u64 = 28 * 16;
 
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -87,11 +92,11 @@ pub struct Renderer {
     trace: std::collections::HashMap<Variant, wgpu::ComputePipeline>,
     trace_module: wgpu::ShaderModule,
     /// What the shaped voxels' surfaces are read from (shape_table.rs), for the material table.
-    shape_table: wgpu::Buffer,
+    pub(crate) shape_table: wgpu::Buffer,
     /// near.wgsl's pass and its size uniform, and what it wrote: made the first time a shape that
     /// needs it is rendered, and again after the voxels change (`near_stale`).
     near_pass: Option<(wgpu::ComputePipeline, wgpu::Buffer)>,
-    near: wgpu::Buffer,
+    pub(crate) near: wgpu::Buffer,
     near_stale: bool,
     present: wgpu::RenderPipeline,
     bloom_prep: wgpu::ComputePipeline,
@@ -101,15 +106,15 @@ pub struct Renderer {
     /// One per bloom pass: prep, then (blur across, blur down, add) per level.
     bloom_uniforms: Vec<wgpu::Buffer>,
     bloom_acc: wgpu::ComputePipeline,
-    materials: wgpu::Buffer,
+    pub(crate) materials: wgpu::Buffer,
     sampler: wgpu::Sampler,
     /// Voxel bricks and the brick map pointing into them (see scene::Grid).
-    pool: Option<wgpu::Buffer>,
+    pub(crate) pool: Option<wgpu::Buffer>,
     /// Bytes of `pool` the bricks may use. While `flagged` (some object has a render flag), a
     /// quarter as much again follows: the voxels' flags (Grid::flags).
     pool_room: u64,
-    flagged: bool,
-    brick_tex: Option<wgpu::Texture>,
+    pub(crate) flagged: bool,
+    pub(crate) brick_tex: Option<wgpu::Texture>,
     env_tex: wgpu::Texture,
     env_table: wgpu::Buffer,
     env_sample: [u32; 2],
@@ -124,9 +129,9 @@ pub struct Renderer {
     /// Magic Mirror's lights (lights::pack), appended to the lamp list.
     lights: Vec<f32>,
     material_table: Vec<f32>,
-    accum: Option<wgpu::Buffer>,
+    pub(crate) accum: Option<wgpu::Buffer>,
     // Denoiser (see src/render/shaders/denoise.wgsl.ts): first-hit guides and two ping-pong buffers.
-    feat: Option<wgpu::Buffer>,
+    pub(crate) feat: Option<wgpu::Buffer>,
     ping_a: Option<wgpu::Buffer>,
     ping_b: Option<wgpu::Buffer>,
     dn_layout: wgpu::BindGroupLayout,
@@ -158,10 +163,10 @@ pub struct Renderer {
     pub width: u32,
     pub height: u32,
     pub samples: u32,
-    grid_origin: [i32; 3],
-    grid_dims: [usize; 3],
+    pub(crate) grid_origin: [i32; 3],
+    pub(crate) grid_dims: [usize; 3],
     /// MATTE of what is being traced (see `Variant`).
-    matte: u32,
+    pub(crate) matte: u32,
     /// What only a transparent background needs, made the first time there is one.
     alpha: Option<AlphaPasses>,
     /// The shadow catcher's image, denoised in a pair of buffers of its own; the first is what is
@@ -171,6 +176,15 @@ pub struct Renderer {
     pass_module: Option<wgpu::ShaderModule>,
     pass_pipelines: std::collections::HashMap<(usize, bool), wgpu::ComputePipeline>,
     pass_buffers: Option<[wgpu::Buffer; 2]>,
+    /// The looks (look.rs), made the first time one is on, and the present passes into the picture
+    /// they carry on from.
+    pub(crate) look: Option<crate::look::LookPasses>,
+    pub(crate) present_half: Option<wgpu::RenderPipeline>,
+    pub(crate) present_alpha_half: Option<wgpu::RenderPipeline>,
+    /// Goes up whenever the voxels, their materials or their objects change.
+    pub(crate) changes: u64,
+    /// The voxels have changed since `set_objects`.
+    pub(crate) objects_stale: bool,
 }
 
 /// The pipelines for a transparent background.
@@ -186,7 +200,7 @@ struct AlphaPasses {
 /// depth], each summed over those samples.
 pub type PassSums = Vec<[f32; 4]>;
 
-fn shader(device: &wgpu::Device, label: &str, code: &str) -> wgpu::ShaderModule {
+pub(crate) fn shader(device: &wgpu::Device, label: &str, code: &str) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(code.into()) })
 }
 
@@ -214,7 +228,7 @@ impl Renderer {
     pub fn with_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
 
         let pt = shader(&device, "pathtrace", &pathtrace_wgsl());
-        let trace = trace_pipeline(&device, &pt, (0, 0, false));
+        let trace = trace_pipeline(&device, &pt, (0, 0, false, false));
         let pr = shader(&device, "present", PRESENT);
         let present = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("present"),
@@ -339,7 +353,7 @@ impl Renderer {
             device,
             queue,
             adapter_name,
-            trace: [((0, 0, false), trace)].into(),
+            trace: [((0, 0, false, false), trace)].into(),
             trace_module: pt,
             present,
             bloom_prep,
@@ -391,6 +405,11 @@ impl Renderer {
             pass_module: None,
             pass_pipelines: Default::default(),
             pass_buffers: None,
+            look: None,
+            present_half: None,
+            present_alpha_half: None,
+            changes: 0,
+            objects_stale: true,
         };
         r.samples = 0;
         r
@@ -401,7 +420,7 @@ impl Renderer {
     }
 
     /// Work out which parts of the grid are near a voxel (near.wgsl), if that has changed.
-    fn update_near(&mut self) {
+    pub(crate) fn update_near(&mut self) {
         if !std::mem::take(&mut self.near_stale) {
             return;
         }
@@ -542,6 +561,8 @@ impl Renderer {
         self.brick_tex = Some(bt);
         self.upload_pool(grid, true, &[]);
         self.near_stale = true;
+        self.changes += 1;
+        self.objects_stale = true;
         self.grid_origin = grid.origin;
         self.grid_dims = grid.dims;
         self.queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
@@ -558,6 +579,7 @@ impl Renderer {
         self.material_table = materials.to_vec();
         self.upload_see_through();
         self.update_lamps(grid);
+        self.changes += 1;
         self.samples = 0;
     }
 
@@ -637,6 +659,8 @@ impl Renderer {
             self.upload_pool(grid, all, &slots);
         }
         self.near_stale = true;
+        self.changes += 1;
+        self.objects_stale = true;
         self.update_lamps(grid);
         self.samples = 0;
     }
@@ -691,18 +715,24 @@ impl Renderer {
         self.bloom_d = Some(tex("bloom d", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
         self.bloom_e = Some(tex("bloom e", bw, bh, wgpu::TextureFormat::Rgba16Float, bloom_usage));
         self.target = Some(output_texture(&self.device, "output", width, height));
+        if let Some(l) = &mut self.look {
+            l.resized();
+        }
         self.samples = 0;
     }
 
     /// `cut`: the grid z below which the tracer leaves voxels out (0 for none; see `ground_cut`).
-    fn params_bytes(&self, f: &Frame, size: [u32; 2], cut: u32) -> Vec<u8> {
+    pub(crate) fn params_bytes(&self, f: &Frame, size: [u32; 2], cut: u32) -> Vec<u8> {
         let c = &f.camera.traced();
         let l = &f.lighting;
-        let mut fv = [0f32; 108];
-        let put = |fv: &mut [f32; 108], slot: usize, v: [f64; 3], w: f64| {
+        let mut fv = [0f32; 112];
+        let put = |fv: &mut [f32; 112], slot: usize, v: [f64; 3], w: f64| {
             fv[slot * 4..slot * 4 + 4].copy_from_slice(&[v[0] as f32, v[1] as f32, v[2] as f32, w as f32]);
         };
-        fv[84..88].copy_from_slice(&[f.shape.mode as f32, f.shape.radius as f32, 0.0, 0.0]);
+        fv[84..88].copy_from_slice(&[f.shape.mode as f32, f.shape.radius as f32, f.grid.map_or(0.0, |g| g.width as f32), 0.0]);
+        if let Some(g) = &f.grid {
+            put(&mut fv, 27, g.color, g.spacing as f64);
+        }
         fv[88..92].copy_from_slice(&[c.blades as f32, c.blade_rotation.to_radians() as f32, if c.panorama { 1.0 } else { 0.0 }, f.sampling.clamp as f32]);
         if let Some(e) = f.camera_close.as_ref().map(|e| e.traced()) {
             put(&mut fv, 23, e.position, e.aperture);
@@ -774,7 +804,7 @@ impl Renderer {
         }
         let shape = frame.shape.mode;
         self.set_matte(if frame.matte.alpha { 1 + frame.matte.shadow_catcher as u32 } else { 0 });
-        let variant = (shape, self.matte, self.flagged);
+        let variant = (shape, self.matte, self.flagged, frame.grid.is_some());
         if !self.trace.contains_key(&variant) {
             self.trace.insert(variant, trace_pipeline(&self.device, &self.trace_module, variant));
         }
@@ -996,7 +1026,8 @@ impl Renderer {
 
     /// Tone-map the current average into the output texture (see `output_view`). A transparent
     /// background is drawn as a checkerboard.
-    pub fn present(&self, p: &Post) {
+    pub fn present(&mut self, p: &Post) {
+        self.prepare_look(p);
         let mut enc = self.device.create_command_encoder(&Default::default());
         self.encode_present(&mut enc, p, true);
         self.queue.submit([enc.finish()]);
@@ -1004,12 +1035,16 @@ impl Renderer {
 
     fn encode_present(&self, enc: &mut wgpu::CommandEncoder, p: &Post, on_screen: bool) {
         let target = self.target.as_ref().unwrap();
+        // With looks on (look.rs), light passes through encode_tone on its way to bloom, and what
+        // is made here is the picture encode_finish carries on from.
+        let unfinished = self.unfinished(p);
         let denoise = p.denoise > 0.0 && self.samples > 0;
         if denoise {
             self.encode_denoise(enc, p.denoise);
         }
         // The denoised image is already an average; the raw one is a sum of samples.
         let (source, samples) = if denoise { (self.ping_a.as_ref().unwrap(), 1.0) } else { (self.accum.as_ref().unwrap(), self.samples.max(1) as f32) };
+        let (source, samples) = self.encode_tone(enc, p, source, samples).map_or((source, samples), |toned| (toned, 1.0));
         if p.bloom_mix > 0.0 {
             self.encode_bloom(enc, p, source, samples);
         }
@@ -1020,6 +1055,9 @@ impl Renderer {
         buf[20..32].copy_from_slice(bytemuck::cast_slice(&[p.gamma as f32, p.vignette as f32, p.bloom_mix as f32]));
         let alpha = self.alpha.as_ref().filter(|_| self.matte > 0).zip(self.shadow.as_ref());
         let (pipeline, uniform) = alpha.map_or((&self.present, &self.post), |(a, _)| (&a.present, &a.post));
+        let half = if alpha.is_some() { &self.present_alpha_half } else { &self.present_half };
+        let pipeline = unfinished.and(half.as_ref()).unwrap_or(pipeline);
+        let checker = if on_screen && alpha.is_some() { (self.width.min(self.height) as f32 / 40.0).round().max(4.0) } else { 0.0 };
         self.queue.write_buffer(uniform, 0, &buf);
         let bloom = self.bloom_d.as_ref().unwrap().create_view(&Default::default());
         let mut entries = vec![
@@ -1033,12 +1071,13 @@ impl Renderer {
                 // The shadow catcher's image is worked out from its sums, denoised or not.
                 self.encode_denoise_with(enc, p.denoise.max(0.0), &a.denoise[1], if denoise { DENOISE_PASSES } else { 0 }, &shadow[0], &shadow[1]);
             }
-            let checker = if on_screen { (self.width.min(self.height) as f32 / 40.0).round().max(4.0) } else { 0.0 };
-            self.queue.write_buffer(uniform, 32, bytemuck::cast_slice(&[checker.to_bits(), (self.matte == 2) as u32, 0, 0]));
+            // (Behind the finished picture: after the looks, if there are any.)
+            let now: f32 = if unfinished.is_none() { checker } else { 0.0 };
+            self.queue.write_buffer(uniform, 32, bytemuck::cast_slice(&[now.to_bits(), (self.matte == 2) as u32, 0, 0]));
             entries.push(wgpu::BindGroupEntry { binding: 4, resource: shadow[0].as_entire_binding() });
         }
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("present"), layout: &pipeline.get_bind_group_layout(0), entries: &entries });
-        let view = target.create_view(&Default::default());
+        let view = unfinished.unwrap_or(target).create_view(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present"),
@@ -1054,11 +1093,15 @@ impl Renderer {
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if unfinished.is_some() {
+            self.encode_finish(enc, p, target, checker);
+        }
     }
 
     /// Tone-map the current average and read it back as RGBA8 rows. With a transparent background
     /// the alpha is straight (the colour isn't multiplied by it); otherwise it is 255.
-    pub fn read_pixels(&self, p: &Post) -> Vec<u8> {
+    pub fn read_pixels(&mut self, p: &Post) -> Vec<u8> {
+        self.prepare_look(p);
         let target = self.target.as_ref().unwrap();
         let mut enc = self.device.create_command_encoder(&Default::default());
         self.encode_present(&mut enc, p, false);
@@ -1066,7 +1109,8 @@ impl Renderer {
     }
 
     /// `read_pixels` as the Render view shows it: a transparent background is a checkerboard.
-    pub fn read_shown(&self, p: &Post) -> Vec<u8> {
+    pub fn read_shown(&mut self, p: &Post) -> Vec<u8> {
+        self.prepare_look(p);
         let mut enc = self.device.create_command_encoder(&Default::default());
         self.encode_present(&mut enc, p, true);
         self.read_texture(enc, self.target.as_ref().unwrap(), self.width, self.height)
@@ -1196,6 +1240,11 @@ impl Renderer {
             out[y * w..(y + 1) * w].copy_from_slice(&data[y * row as usize..y * row as usize + w]);
         }
         out
+    }
+
+    /// A number that goes up whenever the voxels, their materials or their objects change.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// The rendered image for the UI to draw (None before the first resize). The present pass

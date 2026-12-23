@@ -163,6 +163,14 @@ pub fn settings_from_vox(file: &VoxFile) -> Map<String, Value> {
                 Codec::Names(names) => {
                     out.insert(slot.setting.into(), json!(some_of(names, text)));
                 }
+                Codec::Text => {
+                    out.insert(slot.setting.into(), json!(text));
+                }
+                Codec::Light => {
+                    if let Some(c) = light_colour(Some(text)) {
+                        out.insert(slot.setting.into(), c);
+                    }
+                }
                 _ => num(&mut out, slot.setting, Some(text), &id),
             }
         }
@@ -235,6 +243,8 @@ enum Codec {
     Name(&'static [&'static str]),
     /// Some of a list of names, with commas between; none, no key.
     Names(&'static [&'static str]),
+    /// Any text; empty, no key.
+    Text,
 }
 
 /// The names in `text` (with commas between) that are in the list, in its order.
@@ -322,6 +332,32 @@ static SLOTS: &[Slot] = &[
     slot("out.alpha", KEYS_ROBJ, "_alpha", Codec::Flag),
     slot("ground.shadowCatcher", KEYS_ROBJ, "_shadow_catcher", Codec::Flag),
     slot("out.passes", KEYS_ROBJ, "_passes", Codec::Names(&crate::settings::PASSES)),
+    slot("grid.enabled", KEYS_ROBJ, "_lines", Codec::Flag),
+    slot("grid.spacing", KEYS_ROBJ, "_lines_spacing", Codec::Num(1.0)),
+    slot("grid.width", KEYS_ROBJ, "_lines_width", Codec::Num(1.0)),
+    slot("grid.color", KEYS_ROBJ, "_lines_color", Codec::Light),
+    slot("outline.enabled", KEYS_ROBJ, "_outline", Codec::Flag),
+    slot("outline.width", KEYS_ROBJ, "_outline_width", Codec::Num(1.0)),
+    slot("outline.color", KEYS_ROBJ, "_outline_color", Codec::Light),
+    slot("outline.objects", KEYS_ROBJ, "_outline_objects", Codec::Flag),
+    slot("outline.depth", KEYS_ROBJ, "_outline_depth", Codec::Flag),
+    slot("outline.creases", KEYS_ROBJ, "_outline_creases", Codec::Flag),
+    slot("toon.enabled", KEYS_ROBJ, "_toon", Codec::Flag),
+    slot("toon.bands", KEYS_ROBJ, "_toon_bands", Codec::Num(1.0)),
+    slot("toon.softness", KEYS_ROBJ, "_toon_soft", Codec::Num(1.0)),
+    slot("post.temperature", KEYS_ROBJ, "_temperature", Codec::Num(1.0)),
+    slot("post.tint", KEYS_ROBJ, "_tint", Codec::Num(1.0)),
+    slot("post.distortion", KEYS_ROBJ, "_distortion", Codec::Num(1.0)),
+    slot("post.chromatic", KEYS_ROBJ, "_chromatic", Codec::Num(1.0)),
+    slot("post.lut", KEYS_ROBJ, "_lut", Codec::Text),
+    slot("post.lutStrength", KEYS_ROBJ, "_lut_strength", Codec::Num(1.0)),
+    slot("pixel.enabled", KEYS_ROBJ, "_pixel", Codec::Flag),
+    slot("pixel.size", KEYS_ROBJ, "_pixel_size", Codec::Num(1.0)),
+    slot("pixel.palette", KEYS_ROBJ, "_pixel_palette", Codec::Text),
+    slot("pixel.colors", KEYS_ROBJ, "_pixel_colors", Codec::Text),
+    slot("pixel.dither", KEYS_ROBJ, "_pixel_dither", Codec::Num(1.0)),
+    slot("post.grain", KEYS_ROBJ, "_grain", Codec::Num(1.0)),
+    slot("post.grainSize", KEYS_ROBJ, "_grain_size", Codec::Num(1.0)),
     // The ground's height when it isn't the scene's lowest voxel (settings::GROUND_HEIGHT).
     slot(crate::settings::GROUND_HEIGHT, KEYS_ROBJ, "_ground_z", Codec::Opt),
 ];
@@ -361,6 +397,10 @@ fn slot_text(slot: &Slot, s: &crate::settings::Snapshot) -> String {
         Codec::Is(what) => flag(text() == what),
         Codec::Opt => s.0.get(slot.setting).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).map(num_text).unwrap_or_default(),
         Codec::Name(_) => text(),
+        // The scene's own colours are worked out from the scene each time, not saved.
+        Codec::Text if slot.setting == "pixel.colors" && s.string("pixel.palette", "scene") == "scene" => String::new(),
+        // (No "|": `settings_fingerprint` puts one between settings.)
+        Codec::Text => text().replace('|', "/"),
         Codec::Names(names) => some_of(names, &text()),
         Codec::Sky => match text().as_str() {
             "uniform" => "0".into(),
@@ -419,7 +459,7 @@ fn put(d: &mut Dict, slot: &Slot, text: String) {
             parts[i] = text;
             d.insert(slot.key.into(), parts.join(" "));
         }
-        Codec::Opt | Codec::Names(_) if text.is_empty() => {
+        Codec::Opt | Codec::Names(_) | Codec::Text if text.is_empty() => {
             d.remove(slot.key);
         }
         _ => {
@@ -746,6 +786,7 @@ mod tests {
             Is(what) => json!(if s.string(slot.setting, "") == what { "none" } else { what }),
             Names(names) => json!(if s.string(slot.setting, "").is_empty() { names[1..3].join(",") } else { String::new() }),
             Name(names) => json!(names.iter().find(|n| **n != s.string(slot.setting, names[0])).unwrap()),
+            Text => json!(format!("{}x", s.string(slot.setting, ""))),
             Sky => json!(match s.string(slot.setting, "").as_str() {
                 "uniform" => "atmosphere",
                 "atmosphere" => "hdr",
@@ -847,7 +888,8 @@ mod tests {
         for (name, bytes) in all.iter().filter(|(n, _)| ["sky-atm-sun25.vox", "fog-d030.vox", "sky-uni-blue-sun.vox"].contains(&n.as_str())) {
             let original = crate::vox::parse(bytes).unwrap();
             let before = opened(&original);
-            for slot in super::SLOTS {
+            // (Pixel art's colours are saved only with a palette other than the scene's own: tests/look.rs.)
+            for slot in super::SLOTS.iter().filter(|s| s.setting != "pixel.colors") {
                 let at = format!("{name} {}", slot.setting);
                 let mut file = original.clone();
                 let mut s = crate::settings::Snapshot(before.0.clone());

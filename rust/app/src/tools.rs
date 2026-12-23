@@ -509,12 +509,18 @@ impl MirrorApp {
                             schema::Kind::Color => json!("[r, g, b] 0-1"),
                             schema::Kind::Vec3 { .. } => json!("[x, y, z]"),
                             schema::Kind::Set(o) => json!({ "any_of": o.iter().map(|x| x.0).collect::<Vec<_>>(), "as": "text, with commas between" }),
+                            schema::Kind::Palette => json!({ "names": std::iter::once("scene").chain(magic_prism::palettes::PRESETS.iter().map(|p| p.name.as_str())).collect::<Vec<_>>(), "also": "an imported palette's name" }),
                             schema::Kind::Size(o) => json!({ "presets": o.iter().map(|x| x.0).collect::<Vec<_>>(), "custom": format!("any \"WIDTHxHEIGHT\", {} to {} pixels a side", crate::units::MIN_SIDE, crate::units::max_side()) }),
                         };
                         // In the user's terms (exposure as MagicaVoxel's multiplier).
                         let value = crate::units::shown(f.key, &self.settings.0.get(f.key).cloned().unwrap_or((f.default)()));
                         out.push(json!({ "key": f.key, "label": f.label, "group": g.title, "value": value, "range": range, "help": f.help }));
                     }
+                }
+                // (The table itself is far too long to read; its name says which it is.)
+                if "post.lut".starts_with(filter) || "image".contains(&filter.to_lowercase()) {
+                    let name = magic_prism::lut::Lut::name_in(&self.settings.string("post.lut", ""));
+                    out.push(json!({ "key": "post.lut", "label": "Colour grade (LUT)", "group": "Image", "value": name.unwrap_or_default(), "range": "the path of a 3D .cube file to load, or \"\" for none", "help": "A colour table applied to the finished picture, kept in the scene" }));
                 }
                 Ok(text(Value::Array(out)))
             }
@@ -870,9 +876,12 @@ impl MirrorApp {
             magic_prism::settings::output_size(&s)
         };
         self.sync_ground();
+        self.sync_looks();
         let f = self.traced_frame();
         self.sync_lights();
-        let (pw, ph, px) = preview_pixels(&mut self.renderer, &f, &magic_prism::settings::post(&self.settings), samples, full, max, (w, h));
+        let mut post = magic_prism::settings::post(&self.settings);
+        post.look.frame = self.time;
+        let (pw, ph, px) = preview_pixels(&mut self.renderer, &f, &post, samples, full, max, (w, h));
         let png = magic_prism::renderer::encode_png(pw, ph, &px)?;
         self.changed();
         use base64::Engine;
@@ -880,6 +889,19 @@ impl MirrorApp {
             { "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" },
             { "type": "text", "text": format!("{pw}×{ph}, {samples} samples, frame {}", self.time) }
         ] }))
+    }
+}
+
+/// Pixel art's palette by name, for set_settings: what goes in `pixel.palette` and `pixel.colors`.
+fn pixel_palette(name: &str) -> Result<(String, String), String> {
+    use magic_prism::palettes::{choose, to_text};
+    let mut s = magic_prism::settings::Snapshot(Default::default());
+    match choose(&mut s, name) {
+        Ok(()) => Ok((s.string("pixel.palette", "scene"), s.string("pixel.colors", ""))),
+        Err(e) => {
+            let imported = crate::palette_presets::list(&crate::palette_presets::folder());
+            imported.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| (p.name.clone(), to_text(&p.colours))).ok_or(e)
+        }
     }
 }
 
@@ -899,8 +921,12 @@ pub fn preview_pixels(renderer: &mut magic_prism::renderer::Renderer, f: &magic_
         renderer.wait();
         done += n;
     }
+    // Lines, blocks and grain as big in this picture as in the full-size one.
+    let mut post = post.clone();
+    post.look.scale = pw as f64 / full.0.max(1) as f64;
+    renderer.look(f, &post, u32::MAX);
     // (A transparent background as the checkerboard the Render view shows.)
-    let px = renderer.read_shown(post);
+    let px = renderer.read_shown(&post);
     // Back to the Render view's size (it starts over).
     renderer.resize(view.0, view.1);
     (pw, ph, px)
@@ -1149,6 +1175,22 @@ impl SceneTools<'_> {
                 for (k, v) in given {
                     if (k == "cam.aperture" || k == "cam.focus") && magic_prism::settings::lens_key(self.settings, k) != k {
                         notes.push(format!("The camera keys set {k} at this frame, so the view doesn't change: this is the scene's own value, used by keys without one. Use set_camera_keyframes to change the keyed value"));
+                    }
+                    if k == "pixel.palette" {
+                        let (name, colours) = pixel_palette(v.as_str().unwrap_or(""))?;
+                        values.insert(k.clone(), json!(name));
+                        values.insert("pixel.colors".into(), json!(colours));
+                        continue;
+                    }
+                    if k == "post.lut" {
+                        let path = v.as_str().ok_or("post.lut takes the path of a .cube file, or \"\" for none")?;
+                        let setting = if path.is_empty() { String::new() } else {
+                            let (lut, note) = magic_prism::lut::read_cube(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+                            notes.extend(note);
+                            lut.to_setting()
+                        };
+                        values.insert(k.clone(), json!(setting));
+                        continue;
                     }
                     let (v, note) = crate::units::from_user(k, v)?;
                     values.insert(k.clone(), v);
@@ -2098,6 +2140,30 @@ mod tests {
         assert!(b.run("set_settings", json!({ "values": { "out.resolution": "big" } })).is_err());
         assert_eq!(b.settings.num("cam.yaw", 0.0), yaw);
         assert_eq!(b.editor.undo_len(), 2);
+    }
+
+    /// set_settings takes pixel art's palette by name, its colours with it, and a colour grade by its
+    /// file's path; what it can't find sets nothing.
+    #[test]
+    fn set_settings_finds_palettes_and_colour_grades() {
+        let mut b = Bench::new();
+        b.ok("set_settings", json!({ "values": { "pixel.enabled": true, "pixel.palette": "pico-8" } }));
+        assert_eq!(b.settings.string("pixel.palette", ""), "PICO-8");
+        assert_eq!(magic_prism::palettes::chosen(&b.settings).len(), 16);
+        assert!(b.run("set_settings", json!({ "values": { "pixel.palette": "no such palette" } })).err().unwrap().contains("PICO-8"));
+        b.ok("set_settings", json!({ "values": { "pixel.palette": "scene" } }));
+        assert_eq!(b.settings.string("pixel.colors", "-"), "");
+        let dir = tmp_dir("grade");
+        let (good, bad) = (dir.join("warm.cube"), dir.join("bad.cube"));
+        std::fs::write(&good, format!("LUT_3D_SIZE 2\r\n{}", "0.5 0.25 0\r\n".repeat(8))).unwrap();
+        std::fs::write(&bad, "LUT_3D_SIZE 2\n0 0 0\n").unwrap();
+        b.ok("set_settings", json!({ "values": { "post.lut": good.to_string_lossy() } }));
+        assert_eq!(magic_prism::lut::Lut::name_in(&b.settings.string("post.lut", "")).as_deref(), Some("warm"));
+        assert!(b.run("set_settings", json!({ "values": { "post.lut": bad.to_string_lossy() } })).err().unwrap().contains("8 rows"));
+        b.ok("set_settings", json!({ "values": { "post.lut": "" } }));
+        assert!(magic_prism::settings::post(&b.settings).look.lut.is_none());
+        assert_eq!(b.editor.undo_len(), 4);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // ---- open_file, new_scene, import_file, the selection and the view ----

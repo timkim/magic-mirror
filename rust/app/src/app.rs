@@ -223,6 +223,8 @@ pub struct MirrorApp {
     pub making_of_found: Option<(PathBuf, Instant, Vec<crate::making_of::Save>)>,
     /// The Render view's picture so far has the camera's motion blur (view.rs traced_frame).
     pub live_blur: bool,
+    /// The renderer's `changes` that pixel art's scene colours were last worked out at (sync_looks).
+    pub looks_of: u64,
 }
 
 fn load(path: &Path) -> Result<Loaded, String> {
@@ -335,6 +337,7 @@ impl MirrorApp {
             making_of_saved: Default::default(),
             making_of_found: None,
             live_blur: false,
+            looks_of: u64::MAX,
         };
         app.prefs = crate::prefs::Store::load(app.prefs_defaults());
         app.prefs_apply();
@@ -736,6 +739,8 @@ impl MirrorApp {
         self.log.detail("frame", format!("Frame {t}{}", if follow { " (camera follows keys)" } else { "" }));
         self.time = t;
         self.upload(&boxes);
+        // (Film grain is another frame's, even when nothing moved.)
+        self.image_dirty = true;
         if let Some(s) = &self.scene {
             self.editor.sync_editing(&s.baker);
         }
@@ -1090,6 +1095,9 @@ impl MirrorApp {
             None if self.editor_dragging_object() => self.regrid_pending = true,
             None => self.regrid(),
         }
+        // (Grouping changes what outlines go round without moving a voxel.)
+        self.renderer.forget_objects();
+        self.image_dirty = true;
         let s = self.scene.as_mut().unwrap();
         s.bounds = node_bounds(&s.baker.file, self.time);
         self.tl.generation += 1;
