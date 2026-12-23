@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.24.0 (Magic Prism 0.4.0)
+
+All four are off by default; existing scenes render exactly as before.
+
+- **Motion blur** (new section under Camera): keyed camera moves and moving objects smear in saved images, animations and farm renders. **Shutter** is how much of a frame the shutter is open for; **Steps** is how many moments moving objects are drawn at. The Render view shows the camera's part when it is at rest on a frame. Objects move in whole voxels, so a fast object shows as Steps overlapping copies; rotations and flipbooks don't blur.
+- **Bokeh shape** (Camera): out-of-focus lights can be a polygon of 3 to 12 sides, with **Bokeh turn** to rotate it. Needs Aperture above 0.
+- **Panorama** (Projection): a 360° × 180° picture from where the camera stands, with a level horizon. Use a size twice as wide as tall (Custom, e.g. 2160 × 1080). Pitch, roll, field of view and aperture don't affect it. The Model view stays in perspective.
+- **Clamp** (Sampling): limits how bright one sample's bounced light may be, which takes out bright specks in scenes with glass and lamps. 0 is off; try 4. Most useful with Energy at 0 or raised.
+- Command line: `--set mb.enabled=true`, `mb.shutter`, `mb.steps`, `cam.blades`, `cam.bladeRotation`, `cam.projection=pano`, `rt.clamp`.
+- **The renderer changed, so every farm PC needs this build.**
+
 ## 0.23.0 (Magic Prism 0.3.0)
 
 - **Voxel shapes:** the Render view can draw each voxel as **Round**, **Sphere**, **Cylinder**, **Lego**, **Marching cubes** or **Clay** instead of a cube (Render settings > Shape). Unlike MagicaVoxel's smooth modes, they work with every material: diffuse, metal, glass, emit, blend, clouds and subsurface. Round has an amount slider, from cube to sphere.
