@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0 (Magic Prism 0.3.0)
+
+- **Voxel shapes:** the Render view can draw each voxel as **Round**, **Sphere**, **Cylinder**, **Lego**, **Marching cubes** or **Clay** instead of a cube (Render settings > Shape). Unlike MagicaVoxel's smooth modes, they work with every material: diffuse, metal, glass, emit, blend, clouds and subsurface. Round has an amount slider, from cube to sphere.
+- Cube stays the default and renders exactly as before. The Model view always shows cubes.
+- The shape is saved with the scene, works on the render farm and in `prism render --set shape.mode=clay`.
+- Known limits: two different see-through materials touching meet at flat voxel faces in Marching cubes and Clay; Marching cubes and Clay are the slowest (roughly 2.5× and 5 to 9× a cube render on the software renderer; a real card will differ); Pixelated has no effect on shaped voxels.
+- **The renderer changed, so every farm PC needs this build.**
+
 ## 0.22.4 (Magic Prism 0.2.16)
 
 - **Fix (Render view and farm, orthographic): the near part of the scene is no longer cut off.** The path tracer had the same fault as the Model view in 0.22.3: in an orthographic view with a short orbit distance, everything nearer than that distance (voxels and ground) was left out below a straight line across the picture. Rays now start before the scene whatever the distance, so stills, animations and farm frames come out whole.
