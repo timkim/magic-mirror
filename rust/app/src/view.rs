@@ -254,6 +254,63 @@ fn press_kept(before: Option<Pos2>, press: Option<Pos2>, held: bool) -> Option<P
     press.or(before.filter(|_| held))
 }
 
+/// The way the pointer has gone with the primary button down, for the brushes (edit/stroke.rs):
+/// every place the mouse reported, not only where it is when a frame is drawn.
+#[derive(Default)]
+pub struct Held {
+    down: bool,
+    path: Vec<[f32; 2]>,
+    /// The press was on the view (not on something over it), and egui has made it a drag.
+    on: bool,
+    dragged: bool,
+    /// A drag over so quickly that egui reports neither a drag nor a click: pressed, moved and
+    /// let go again before the next frame. True in the frame it ends.
+    flicked: bool,
+}
+
+impl Held {
+    /// A frame's events. `down`: whether egui has the button down after them.
+    fn follow(&mut self, events: &[egui::Event], down: bool) {
+        if !self.down {
+            self.path.clear();
+        }
+        for e in events {
+            match e {
+                egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } => {
+                    if *pressed {
+                        self.path.clear();
+                        (self.on, self.dragged) = (false, false);
+                    }
+                    if *pressed || self.down {
+                        self.path.push([pos.x, pos.y]);
+                    }
+                    self.down = *pressed;
+                }
+                egui::Event::PointerMoved(pos) if self.down => self.path.push([pos.x, pos.y]),
+                _ => {}
+            }
+        }
+        self.down &= down;
+    }
+
+    /// After `follow`: what egui makes of the button on the view.
+    fn note(&mut self, view: &egui::Response, released: bool) {
+        self.on |= view.is_pointer_button_down_on();
+        self.dragged |= view.drag_started_by(PointerButton::Primary);
+        let far = self.path.first().is_some_and(|a| self.path.iter().any(|b| (a[0] - b[0]).hypot(a[1] - b[1]) > 6.0));
+        self.flicked = released && self.on && !self.dragged && far && !view.clicked_by(PointerButton::Primary);
+        if released && !self.down {
+            self.on = false;
+        }
+    }
+
+    /// The way gone since the last take, starting where that one ended.
+    fn take(&mut self) -> Vec<[f32; 2]> {
+        let rest = self.path.last().copied().into_iter().collect();
+        std::mem::replace(&mut self.path, rest)
+    }
+}
+
 /// Where a click on the view is: where the button went down (a click is a press let go without
 /// moving away), else wherever egui has the pointer.
 fn click_pos(click: bool, press_at: Option<Pos2>, hover: Option<Pos2>, interact: Option<Pos2>) -> Option<Pos2> {
@@ -322,12 +379,14 @@ impl MirrorApp {
         }
     }
 
-    pub fn viewport(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+    pub fn viewport(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         // Remember where the button went down: that is where a click is (see `press_in`).
         let (press, held) = ui.input(|i| (press_in(&i.events), i.pointer.primary_down() || i.pointer.primary_released()));
         self.press_at = press_kept(self.press_at, press, held);
+        ui.input(|i| self.held.follow(&i.events, i.pointer.primary_down()));
+        self.held.note(&response, ui.input(|i| i.pointer.primary_released()));
         self.over_view = response.hovered() || response.dragged();
         ui.painter().rect_filled(rect, 0.0, theme::WELL);
         let center_text = |ui: &egui::Ui, t: String| {
@@ -339,6 +398,10 @@ impl MirrorApp {
             return;
         }
 
+        // While editing, show each frame as soon as it is drawn: a second one queued up behind it
+        // is a refresh more between the mouse and what it does. The Render view keeps the queue,
+        // for more samples a second.
+        frame.set_wgpu_surface_config(if self.view == View::Model { egui_wgpu::SurfaceConfig::LOW_LATENCY } else { egui_wgpu::SurfaceConfig::HIGH_THROUGHPUT });
         self.camera_input(ui, &response, rect);
         // The Model view's camera keeps yaw straight down (camera::frame); the Render view's is
         // the path tracer's own.
@@ -576,7 +639,7 @@ impl MirrorApp {
         let Some((k, a0, start)) = self.ring_drag else {
             // A plain click on a ring shouldn't paint or select through it.
             // (egui has forgotten the press by the time it reports the click: `press_at`.)
-            return response.clicked_by(PointerButton::Primary) && self.press_at.is_some_and(|p| Self::ring_near(&r, p).is_some());
+            return (response.clicked_by(PointerButton::Primary) || self.held.flicked) && self.press_at.is_some_and(|p| Self::ring_near(&r, p).is_some());
         };
         let pos = response.interact_pointer_pos();
         let mut angles = start;
@@ -687,7 +750,7 @@ impl MirrorApp {
             return self.cam_drag.is_some();
         }
         let Some(h) = self.cam_drag else {
-            return response.clicked_by(PointerButton::Primary) && self.press_at.is_some_and(|p| Self::cam_handle(&g, p).is_some());
+            return (response.clicked_by(PointerButton::Primary) || self.held.flicked) && self.press_at.is_some_and(|p| Self::cam_handle(&g, p).is_some());
         };
         if response.drag_stopped() {
             self.cam_drag = None;
@@ -765,7 +828,7 @@ impl MirrorApp {
         if self.lights_locked {
             return false;
         }
-        if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) {
+        if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) || self.held.flicked {
             // Where the button went down (a drag only starts once the pointer has moved a bit).
             let Some(p) = ui.input(|i| i.pointer.press_origin()).or(self.press_at).or(response.interact_pointer_pos()) else { return false };
             let hit = self.light_spots(lens).into_iter().filter(|(_, q)| q.distance(p) < 12.0).min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)));
@@ -919,10 +982,11 @@ impl MirrorApp {
 
     fn edit_input(&mut self, ui: &egui::Ui, response: &egui::Response, lens: &Lens) {
         let arrows = if response.drag_started_by(PointerButton::Primary) { self.arrows(lens) } else { vec![] };
+        let starting = response.drag_started_by(PointerButton::Primary) || self.held.flicked;
         // Every model has a voxel key at frame 0. A change at a frame without a key adds one there
         // first, so the frames before keep their voxels; a change at a keyed frame says which key
         // it changes.
-        if self.editor.tool.changes_voxels() && !ui.input(|i| i.modifiers.alt) && (response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging())) {
+        if self.editor.tool.changes_voxels() && !ui.input(|i| i.modifiers.alt) && (starting || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging())) {
             if let (Some(e), Some(s)) = (&self.editor.editing, &self.scene) {
                 let keys = crate::objects::voxel_keys(&s.baker.file, e.node);
                 let t = self.time;
@@ -938,7 +1002,8 @@ impl MirrorApp {
         let Some(scene) = &mut self.scene else { return };
         // A click picks where the button went down, not where the pointer was last seen.
         let clicked = response.clicked_by(PointerButton::Primary) || response.double_clicked();
-        let pointer = click_pos(clicked, self.press_at, response.hover_pos(), response.interact_pointer_pos());
+        // So does a drag that starts now (only once the pointer has moved a few points).
+        let pointer = click_pos(clicked || starting, self.press_at, response.hover_pos(), response.interact_pointer_pos());
         if let Some(e) = &self.editor.editing {
             // Double-click outside the model's box: back to the world (or the open group).
             if response.double_clicked_by(PointerButton::Primary) {
@@ -966,7 +1031,7 @@ impl MirrorApp {
                 edit::Ray { o, d, ortho: lens.cam.orthographic }
             };
             // Alt + click takes the colour under the pointer, whatever the tool.
-            if alt && !shift && (response.clicked_by(PointerButton::Primary) || response.drag_started_by(PointerButton::Primary)) {
+            if alt && !shift && (response.clicked_by(PointerButton::Primary) || starting) {
                 if let (Some(t), Some(e)) = (target, &self.editor.editing) {
                     let c = e.color_at(&scene.baker.file, t.hit);
                     if c != 0 {
@@ -979,10 +1044,10 @@ impl MirrorApp {
             let tool = self.editor.tool;
             let selecting = matches!(tool, edit::Tool::Marquee | edit::Tool::RegionSelect);
             // Marquee Rect, or a selecting drag that starts off the model: a screen rectangle.
-            if response.drag_started_by(PointerButton::Primary) && selecting && (self.editor.opts.marquee == edit::MarqueeKind::Rect && tool == edit::Tool::Marquee || target.is_none()) {
+            if starting && selecting && (self.editor.opts.marquee == edit::MarqueeKind::Rect && tool == edit::Tool::Marquee || target.is_none()) {
                 // From where the button went down (a drag only starts once the pointer has moved
                 // a few points).
-                if let Some(p) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()) {
+                if let Some(p) = ui.input(|i| i.pointer.press_origin()).or(self.press_at).or(response.interact_pointer_pos()) {
                     self.marquee = Some(Marquee { start: p, voxels: self.editor.selection.clone(), objects: vec![] });
                 }
             }
@@ -1003,15 +1068,18 @@ impl MirrorApp {
                 self.editor.version += 1;
                 return;
             }
+            // Brushes draw along the whole way the pointer went since the last frame, up to where
+            // the button was let go.
             let mut boxes = vec![];
-            if response.drag_started_by(PointerButton::Primary) || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging()) {
-                if let (Some(t), Some(p)) = (target, pointer) {
-                    boxes = self.editor.press(&mut scene.baker, t, ray(p), mods);
+            let ray = |p: [f32; 2]| ray(Pos2::new(p[0], p[1]));
+            if starting || (response.clicked_by(PointerButton::Primary) && !self.editor.dragging()) {
+                let mut path = self.held.take();
+                if !starting || path.is_empty() {
+                    path = pointer.map(|p| [p.x, p.y]).into_iter().collect();
                 }
-            } else if response.dragged_by(PointerButton::Primary) && self.editor.dragging() {
-                if let Some(p) = pointer {
-                    boxes = self.editor.drag(&mut scene.baker, target, ray(p), mods);
-                }
+                boxes = self.editor.press_path(&mut scene.baker, &path, &ray, mods);
+            } else if self.editor.dragging() && (response.dragged_by(PointerButton::Primary) || ui.input(|i| i.pointer.primary_released())) {
+                boxes = self.editor.drag_path(&mut scene.baker, &self.held.take(), &ray, mods);
             }
             if ui.input(|i| i.pointer.primary_released()) {
                 self.editor.release();
@@ -1331,6 +1399,9 @@ impl MirrorApp {
         // While editing a model, only its own voxels are bright: other objects inside its box
         // are dimmed like those outside, so they don't look editable.
         let own: Option<Vec<[i32; 3]>> = match (&self.editor.editing, self.editor.edit_placement(&scene.baker)) {
+            // (With no other object's box reaching into its own there is nothing to tell apart, and
+            // listing a big model's voxels on every step of a stroke is slow.)
+            (Some(_), Some(_)) if self.editor.alone(&scene.baker) => None,
             (Some(e), Some(pl)) => {
                 let file = &scene.baker.file;
                 Some(file.models[e.model].voxels.iter().map(|v| transform_voxel(file, &pl, v[0] as i32, v[1] as i32, v[2] as i32)).collect())
@@ -1561,6 +1632,48 @@ mod click_tests {
 
     fn button(x: f32, y: f32, button: PointerButton, pressed: bool) -> egui::Event {
         egui::Event::PointerButton { pos: Pos2::new(x, y), button, pressed, modifiers: Default::default() }
+    }
+
+    /// The brushes get every place the mouse reported while the button was down, joined from
+    /// frame to frame, the first few points before egui calls it a drag and the last ones in the
+    /// frame the button is let go included.
+    #[test]
+    fn the_whole_way_of_a_drag_is_kept() {
+        let ctx = egui::Context::default();
+        let mut held = Held::default();
+        let (mut got, mut starts, mut time) = (vec![], 0, 0.0);
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.016;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))), events, time: Some(time), ..Default::default() };
+            let mut path = vec![];
+            let _ = ctx.run_ui(input, |ui| {
+                let r = ui.allocate_rect(ui.max_rect(), Sense::click_and_drag());
+                ui.input(|i| held.follow(&i.events, i.pointer.primary_down()));
+                held.note(&r, ui.input(|i| i.pointer.primary_released()));
+                if r.drag_started_by(PointerButton::Primary) || held.flicked {
+                    starts += 1;
+                    path = held.take();
+                } else if r.dragged_by(PointerButton::Primary) || r.drag_stopped() {
+                    path = held.take();
+                }
+            });
+            got.push(path.iter().map(|p| p[0]).collect::<Vec<_>>());
+        };
+        let to = |x: f32| egui::Event::PointerMoved(Pos2::new(x, 50.0));
+        frame(vec![to(90.0)]);
+        frame(vec![button(100.0, 50.0, PointerButton::Primary, true)]);
+        frame(vec![to(102.0)]);
+        frame(vec![to(120.0), to(160.0)]);
+        frame(vec![to(300.0), to(420.0)]);
+        frame(vec![to(500.0), button(510.0, 50.0, PointerButton::Primary, false), to(600.0)]);
+        frame(vec![to(700.0)]);
+        // A flick that is over by the next frame, then a click, which is no drag.
+        frame(vec![button(100.0, 80.0, PointerButton::Primary, true)]);
+        frame(vec![to(200.0), button(300.0, 50.0, PointerButton::Primary, false)]);
+        frame(vec![button(400.0, 300.0, PointerButton::Primary, true)]);
+        frame(vec![button(400.0, 300.0, PointerButton::Primary, false)]);
+        assert_eq!(starts, 2);
+        assert_eq!(got.concat(), vec![100.0, 102.0, 120.0, 160.0, 160.0, 300.0, 420.0, 420.0, 500.0, 510.0, 100.0, 200.0, 300.0]);
     }
 
     #[test]

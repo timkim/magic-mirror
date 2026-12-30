@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.26.1
+
+Dragging in the Model view keeps up with the mouse.
+
+- **Brush strokes have no gaps.** The Voxel brush (Attach, Erase, Paint), the Pattern brush and the Select brush draw along the whole way the mouse went, not only where it was at each screen refresh, so a quick drag is one continuous line. A stroke also starts exactly where you pressed and runs to where you let go.
+- **Erase takes one layer per stroke.** A drag stays on the surface it started on, as Attach already did, instead of boring deeper wherever the mouse lingers. Let go and drag again for the next layer.
+- **Less delay.** While you edit, a frame is shown as soon as it is drawn instead of waiting behind another one. This goes for every drag in the Model view: Box, Face, Geometry, Transform, moving objects, orbiting.
+- **Big models.** A step of a stroke writes only the voxels it changed instead of placing the whole model again. Box, Face, Geometry and Transform are drawn again only when the mouse has moved far enough to change them. Where another object's box overlaps the stroke, or an object has render flags, it still goes the slower way.
+- Fixed: dragging the Select brush kept only the voxels under it at that moment; it now keeps adding.
+- The renderer didn't change: farm PCs can stay on 0.26.0.
+
 ## 0.26.0 (Magic Prism 0.6.0)
 
 Stylised looks and film finishing. All off by default; existing scenes render exactly as before.
