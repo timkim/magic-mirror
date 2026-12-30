@@ -205,6 +205,8 @@ pub struct MirrorApp {
     pub prefs: crate::prefs::Store,
     /// Where the primary button last went down (view.rs `press_in`): where a click is.
     pub press_at: Option<egui::Pos2>,
+    /// The way the pointer has gone with the button down (view.rs).
+    pub held: crate::view::Held,
     /// The render settings that are saved in the .vox, as they were when the scene was opened or
     /// last saved (`vox_settings::settings_fingerprint`): different now means unsaved.
     saved_look: String,
@@ -328,6 +330,7 @@ impl MirrorApp {
             untitled: false,
             prefs: crate::prefs::Store::at(PathBuf::new(), Default::default()),
             press_at: None,
+            held: Default::default(),
             saved_look: String::new(),
             was_unsaved: false,
             outl: Default::default(),
