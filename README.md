@@ -77,7 +77,7 @@ cargo build --release -p magic-mirror
 - **World and model:** click selects an object, double-click goes in to edit its voxels, Esc or Tab comes back out.
 - **Edit voxels:** Attach, Erase, Paint and Select (A, E, P, S) with the Voxel, Face and Box brushes (V, G, B).
 - **Animate:** the timeline at the bottom plays the scene; the diamond keys the camera at the current frame.
-- **Export:** in the Output section, **Save image** renders a PNG and **Render animation** renders numbered frames, plus an MP4 if ffmpeg is installed.
+- **Export:** in the Output section, **Save image** renders a PNG and **Render animation** renders numbered frames, plus an MP4 if ffmpeg is installed. ffmpeg is a separate install (`winget install ffmpeg` in PowerShell); the app shows this when it is missing.
 - **Save:** Ctrl+S. Files stay readable by MagicaVoxel, render settings included.
 
 Everything the app does is listed in the [full reference](docs/native-app.md). Changes by version are in the [changelog](CHANGELOG.md).

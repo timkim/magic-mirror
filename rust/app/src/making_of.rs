@@ -430,9 +430,7 @@ pub fn write_intro(drawn: &Drawn, traced_png: &[u8], traced: &[u8], dir: &Path, 
     Ok(Some(plan.total))
 }
 
-fn has_ffmpeg() -> bool {
-    magic_prism::coordinator::quiet_command("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
-}
+use magic_prism::coordinator::has_ffmpeg;
 
 /// Make the video: the intro's `intro` frames, then (`anim`: first frame and count) the
 /// animation's `<name>_####.png` frames, into `<name>.mp4`; the intro alone into
@@ -441,7 +439,7 @@ fn has_ffmpeg() -> bool {
 /// (coordinator::video_background).
 pub fn stitch(dir: &Path, name: &str, fps: f64, intro: usize, anim: Option<(i32, usize)>, background: Option<&str>) -> Result<PathBuf, String> {
     if !has_ffmpeg() {
-        return Err("ffmpeg isn't installed (or isn't on PATH)".into());
+        return Err(magic_prism::coordinator::ffmpeg_missing());
     }
     let fps = fps.to_string();
     let over = background.map_or(String::new(), |c| format!(",{}", magic_prism::coordinator::over_colour(c)));

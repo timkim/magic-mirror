@@ -8,7 +8,7 @@ Spread an animation's frames across the PCs on your network, from the app or the
 2. **On each PC that should help,** open Magic Mirror and turn on **Work for the farm**, or run `prism http://192.168.1.20:8080`.
 3. **Send a job:** open the scene, set it up, choose frames and samples, and press **Send to farm**.
 
-Workers take one frame at a time, so faster PCs simply do more. A frame that isn't returned within 10 minutes goes to another worker. Finished frames and the video (if `ffmpeg` is installed) go to Documents/Magic Mirror farm. The farm has no login, so only run it on a network you trust.
+Workers take one frame at a time, so faster PCs simply do more. A frame that isn't returned within 10 minutes goes to another worker. Finished frames and the video (if `ffmpeg` is installed on the controller PC: `winget install ffmpeg`) go to Documents/Magic Mirror farm. The farm has no login, so only run it on a network you trust.
 
 ## The `prism` command
 

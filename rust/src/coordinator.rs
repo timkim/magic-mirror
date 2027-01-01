@@ -730,8 +730,22 @@ fn video_filter(background: Option<&str>) -> String {
     background.map_or(EVEN_SIZE.to_string(), |c| format!("{},{EVEN_SIZE}", over_colour(c)))
 }
 
-fn has_ffmpeg() -> bool {
+/// Whether an `ffmpeg` on PATH runs. Magic Mirror doesn't ship one: it is the user's own install.
+pub fn has_ffmpeg() -> bool {
     quiet_command("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// The command that installs ffmpeg on Windows (winget comes with Windows 10 and 11).
+pub const FFMPEG_INSTALL: &str = "winget install ffmpeg";
+
+/// What to tell someone whose video was skipped: how to get ffmpeg. A running program keeps the
+/// PATH it started with, hence the restart.
+pub fn ffmpeg_missing() -> String {
+    if cfg!(windows) {
+        format!("ffmpeg isn't installed: run \"{FFMPEG_INSTALL}\" in PowerShell, then restart Magic Mirror")
+    } else {
+        "ffmpeg isn't installed (or isn't on PATH): install it with your package manager".to_string()
+    }
 }
 
 /// Stitch `dir/name_####.png` (from frame `first`) into `dir/name.mp4` with ffmpeg, when it's
@@ -739,7 +753,7 @@ fn has_ffmpeg() -> bool {
 /// video's path.
 pub fn stitch_frames(dir: &Path, name: &str, fps: f64, first: i32, background: Option<&str>) -> Result<PathBuf, String> {
     if !has_ffmpeg() {
-        return Err("ffmpeg isn't installed (or isn't on PATH)".into());
+        return Err(ffmpeg_missing());
     }
     let video = dir.join(format!("{name}.mp4"));
     let ok = quiet_command("ffmpeg")
@@ -763,7 +777,7 @@ fn stitch(queue: &Arc<Mutex<Queue>>, id: &str, log: &Log) {
         (j.dir.clone(), safe_name(&j.name), fps, j.first, j.name.clone(), video_background(&settings))
     };
     if !has_ffmpeg() {
-        log(format!("[prism] {label}: done (install ffmpeg to get an .mp4 automatically)"));
+        log(format!("[prism] {label}: done, frames only (no video: {})", ffmpeg_missing()));
         return;
     }
     let video = format!("{name}.mp4");
@@ -1026,6 +1040,14 @@ mod tests {
         j.status = "active";
         q.jobs.push(j);
         id
+    }
+
+    /// The message for a skipped video says how to get ffmpeg.
+    #[test]
+    fn missing_ffmpeg_message_says_how_to_install() {
+        let m = ffmpeg_missing();
+        assert!(m.starts_with("ffmpeg isn't installed"));
+        assert_eq!(m.contains(FFMPEG_INSTALL), cfg!(windows));
     }
 
     /// Any output size makes a video: odd sides are padded to even for H.264 (skipped without

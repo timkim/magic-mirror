@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.2
+
+How to get ffmpeg, where you need it.
+
+- **A note when ffmpeg is missing.** Magic Mirror makes its MP4s with ffmpeg, which stays your own install (it is not part of Magic Mirror). When it isn't on the PC, the Output section and the farm panel now say so before you render, with the command that installs it on Windows, `winget install ffmpeg`, and a Copy button. The note goes away once ffmpeg is there.
+- The message after a render without ffmpeg, and the farm's log line, give the same command instead of only "ffmpeg isn't installed". Restart Magic Mirror after installing, so it sees the new program.
+- Nothing else changed: with ffmpeg installed, videos are made exactly as before. The renderer didn't change: farm PCs can stay on 0.26.0.
+
 ## 0.26.1
 
 Dragging in the Model view keeps up with the mouse.

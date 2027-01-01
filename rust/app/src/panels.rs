@@ -1103,6 +1103,7 @@ impl MirrorApp {
             s
         });
         ui.label(theme::dim(format!("Exports are {w} × {h} pixels")));
+        crate::ffmpeg::missing_ui(ui, "ffmpeg-output");
         self.making_of_ui(ui);
         if let Some(e) = &self.export {
             ui.add(egui::ProgressBar::new(e.fraction).text(e.status()).desired_height(18.0));

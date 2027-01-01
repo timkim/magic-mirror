@@ -353,6 +353,7 @@ impl Farm {
                 reveal(&self.out);
             }
         });
+        crate::ffmpeg::missing_ui(ui, "ffmpeg-farm");
         if self.coordinator.is_some() {
             let ip = magic_prism::coordinator::lan_address().unwrap_or_else(|| "this-pc".into());
             ui.label(theme::dim(format!("Other PCs: prism http://{ip}:{}", self.port)));
